@@ -245,4 +245,15 @@ function frame() {
 frame();
 
 // handig om te debuggen in de console
-window.game = { climber, wall, scene, camera, isHand };
+window.game = {
+  climber, wall, scene, camera, controls, isHand,
+  render: () => renderer.render(scene, camera),
+  // camera direct op de klimmer richten (voor testen)
+  look: () => {
+    const t = new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);
+    camera.position.add(t.clone().sub(controls.target));
+    controls.target.copy(t);
+    controls.update();
+    renderer.render(scene, camera);
+  },
+};

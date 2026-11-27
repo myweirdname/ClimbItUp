@@ -29,12 +29,13 @@ const OFF = {                 // schouder/heupgewricht t.o.v. bekkencentrum
 const SEG = { lh: [0.31, 0.31], rh: [0.31, 0.31], lf: [0.44, 0.45], rf: [0.44, 0.45] };
 const LEN = (n) => SEG[n][0] + SEG[n][1];
 const POLE = {                // richting waarin elleboog/knie buigt
-  lh: V(-0.6, -1, 0.6), rh: V(0.6, -1, 0.6),
-  lf: V(-0.9, 0.1, 1),  rf: V(0.9, 0.1, 1),
+  lh: V(-0.35, -0.6, 1), rh: V(0.35, -0.6, 1),   // ellebogen omlaag/naar achter, niet opzij
+  lf: V(-0.8, 0.7, 0.9), rf: V(0.8, 0.7, 0.9),   // knieën naar buiten en omhoog (kikkerstand)
 };
 const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const FOOT_ABOVE_HIP = 0.1;   // hoogste "high step": voet tot net boven heuphoogte
 const MOVE_COST = { hand: 1.5, foot: 0.5 };
+const MAX_DISCOMFORT = 0.8;   // houdingen die "duurder" zijn mag je niet aannemen
 
 const GRAVITY = -9.81;
 const SUBSTEPS = 4;
@@ -144,7 +145,8 @@ export class Climber {
       l.pos.copy(contactPoint(start[n], n));
     }
     this.shift.set(0, 0, 0);
-    const r = this.solve(this.contacts(), this.shift);
+    this.planned = this.plan(this.contacts(), null);
+    const r = this.solve(this.contacts(), this.shift, this.planned);
     this.hipTarget.copy(r.p);
     this.placeBody(r.p);
     this.stamina = 100;
@@ -169,12 +171,68 @@ export class Climber {
     return LIMBS.filter((n) => this.limbs[n].hold).map((n) => ({ name: n, pos: this.limbs[n].pos }));
   }
 
+  // Houdingsplanner: welke bekkenpositie zou een klimmer kiezen?
+  // Klimregels als "kosten": armen zo gestrekt mogelijk, benen niet diep gehurkt,
+  // voet niet boven de heup, zwaartepunt boven de voeten. We zoeken het minimum.
+  plan(contacts, start) {
+    const hands = contacts.filter((c) => isHand(c.name));
+    const feet = contacts.filter((c) => !isHand(c.name));
+    // Balanspunt: boven de voeten (dubbel gewicht), tussen de handen als je hangt
+    let bx = 0, bw = 0;
+    for (const c of contacts) {
+      const w = isHand(c.name) ? 1 : 2;
+      bx += c.pos.x * w;
+      bw += w;
+    }
+    bx /= Math.max(bw, 1);
+    const cost = (x, y) => {
+      let c = 0;
+      for (const h of hands) {
+        const L = LEN(h.name) * REACH;
+        const d = Math.hypot(h.pos.x - (x + OFF[h.name].x), h.pos.y - (y + TORSO), h.pos.z - GOAL_Z);
+        const bend = L * 0.97 - d;                 // hoeveel de arm gebogen is
+        if (bend > 0) c += 4 * bend * bend;
+        if (d > L) c += 500 * (d - L) * (d - L);
+        const press = y + TORSO - h.pos.y;          // schouder boven de hand = opdrukken
+        if (press > 0) c += 3 * press * press;
+      }
+      for (const f of feet) {
+        const L = LEN(f.name) * REACH;
+        const d = Math.hypot(f.pos.x - (x + OFF[f.name].x), f.pos.y - y, f.pos.z - GOAL_Z);
+        const squat = 0.75 * LEN(f.name) - d;     // hoe diep gehurkt
+        if (squat > 0) c += 3 * squat * squat;
+        if (d > L) c += 500 * (d - L) * (d - L);
+        const above = f.pos.y - FOOT_ABOVE_HIP - y;
+        if (above > 0) c += 500 * above * above;
+      }
+      c += (feet.length ? 4 : 0.5) * (x - bx) * (x - bx);
+      return c;
+    };
+    // Eenvoudige patroonzoektocht (robuust en snel genoeg)
+    let x = start ? start.x : bx, y = start ? start.y : 1;
+    let best = cost(x, y), s = 0.25;
+    for (let it = 0; it < 250 && s > 0.003; it++) {
+      let moved = false;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) {
+        const c = cost(x + dx * s, y + dy * s);
+        if (c < best) { best = c; x += dx * s; y += dy * s; moved = true; break; }
+      }
+      if (!moved) s *= 0.5;
+    }
+    const p = V(x, Math.max(y, 0.6), GOAL_Z);
+    p.cost = best; // hoe "ongemakkelijk" de beste houding is
+    return p;
+  }
+
   // Zoek een bekkenpositie waarbij elk vastgezet ledemaat zijn greep kan bereiken.
-  // Dit is het "plan" van de klimmer; de fysica bepaalt waar het lichaam echt hangt.
-  solve(contacts, shift) {
+  // `base` is de gewenste houding (planner); zonder base gebruiken we een snelle schatting.
+  solve(contacts, shift, givenBase = null) {
     const base = V();
-    for (const c of contacts) base.add(preferredHip(c.name, c.pos));
-    base.divideScalar(Math.max(contacts.length, 1));
+    if (givenBase) base.copy(givenBase);
+    else {
+      for (const c of contacts) base.add(preferredHip(c.name, c.pos));
+      base.divideScalar(Math.max(contacts.length, 1));
+    }
     base.z = GOAL_Z;
     const p = base.clone().add(shift);
     p.z = GOAL_Z;
@@ -234,7 +292,11 @@ export class Climber {
     const reach = this.rootPos(name).distanceTo(target);
     if (reach > LEN(name) * REACH + 0.06) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
     // En is de nieuwe houding haalbaar voor alle ledematen samen?
-    const r = this.solve([...others, { name, pos: target }], this.shift);
+    const after = [...others, { name, pos: target }];
+    const r = this.solve(after, this.shift);
+    if (r.viol < 0.03 && this.plan(after, this.planned).cost > MAX_DISCOMFORT) {
+      return { ok: false, reason: 'Te onnatuurlijke houding (spagaat?)' };
+    }
     if (r.viol > 0.03) {
       const high = !isHand(name) && target.y - FOOT_ABOVE_HIP > r.p.y + 0.02;
       return { ok: false, reason: high ? 'Voet te hoog – duw je lichaam eerst omhoog' : 'Die houding gaat niet met je andere ledematen' };
@@ -328,7 +390,8 @@ export class Climber {
     // meebeweegt en niet "schokt" als de hand/voet aankomt.
     const planned = [...cs];
     for (const n of LIMBS) if (this.limbs[n].move) planned.push({ name: n, pos: this.limbs[n].move.to });
-    const r = this.solve(planned, this.shift);
+    this.planned = this.plan(planned, this.planned);
+    const r = this.solve(planned, this.shift, this.planned);
     this.hipTarget.copy(r.p);
     this.shift.copy(r.p).sub(r.base);
     this.shift.z = 0;
@@ -457,7 +520,7 @@ export class Climber {
       const l = this.limbs[n];
       // Hang je zonder voeten aan een greep, dan mag de arm het lichaam niet "vasthouden"
       const free = !l.hold && !l.move;
-      this.nudge(J, ideal, (l.hold || free) && feet === 0 ? 0.01 : 0.15, R);
+      this.nudge(J, ideal, (l.hold || free) && feet === 0 ? 0.01 : 0.35, R);
       if (free) {
         const rest = isHand(n) ? V(SIDE[n] * 0.12, -0.5, 0.15) : V(SIDE[n] * 0.1, -0.8, 0.12);
         this.nudge(E, rest.add(R.pos), feet === 0 ? 0.002 : 0.03, R);
