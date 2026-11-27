@@ -1,23 +1,28 @@
 import * as THREE from 'three';
 
 /*
- * Vereenvoudigd klimmermodel ("hybride" aanpak):
- *  - Handen/voeten die op een greep staan zijn vaste punten.
- *  - De heup (= het lichaam) wordt berekend zodat alle ledematen hun greep
- *    kunnen bereiken (constraint-solver).
- *  - Armen en benen worden getekend met two-bone inverse kinematics.
- *  - Kracht (stamina) daalt afhankelijk van hoeveel gewicht op de handen staat,
- *    het type grepen en de balans.
+ * Klimmer als fysisch lichaam: "punten en stokjes" met position-based dynamics (PBD).
+ *
+ *  - Elk gewricht is een punt met een massa (hoofd, schouders, ellebogen, handen, ...).
+ *  - Botten zijn stokjes met een vaste lengte; de romp is een stijf blok.
+ *  - Zwaartekracht trekt alles naar beneden; de wand en de grond duwen terug.
+ *  - Handen/voeten op een greep zijn vastgepind.
+ *  - "Spieren" zijn zachte duwtjes: de romp wil naar een doelpositie (die de speler
+ *    met de pijltjes verschuift), knieën/ellebogen buigen de goede kant op, vrije
+ *    ledematen nemen een rusthouding aan. Spieren zijn sterker met voeten op de wand
+ *    en zwakker als je kracht op raakt.
+ *  - Bij een val gaan de spieren uit en wordt het lichaam vanzelf een ragdoll.
  */
 
 export const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 export const isHand = (n) => n === 'lh' || n === 'rh';
-const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 
-const HIP_Z = 0.3;            // afstand heup tot de wand
+// ---------- Afmetingen & instellingen ----------
+const GOAL_Z = 0.3;           // gewenste afstand heup tot de wand
 const TORSO = 0.52;           // heup -> schouders
 const REACH = 0.97;           // maximaal % gestrekt
-const OFF = {                 // schouder/heupgewricht t.o.v. heupcentrum
+const OFF = {                 // schouder/heupgewricht t.o.v. bekkencentrum
   lh: V(-0.19, TORSO, 0), rh: V(0.19, TORSO, 0),
   lf: V(-0.11, 0, 0),     rf: V(0.11, 0, 0),
 };
@@ -31,22 +36,47 @@ const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const FOOT_ABOVE_HIP = 0.1;   // hoogste "high step": voet tot net boven heuphoogte
 const MOVE_COST = { hand: 1.5, foot: 0.5 };
 
+const GRAVITY = -9.81;
+const SUBSTEPS = 4;
+const ITERS = 3;
+
+// Punten van het lichaam: rustpositie t.o.v. bekkencentrum (wand ligt richting -z), massa, straal
+const BODY = {
+  lH:    { rest: V(-0.11, 0, 0),      m: 9, r: 0.10 },
+  rH:    { rest: V(0.11, 0, 0),       m: 9, r: 0.10 },
+  lS:    { rest: V(-0.19, TORSO, 0),  m: 8, r: 0.08 },
+  rS:    { rest: V(0.19, TORSO, 0),   m: 8, r: 0.08 },
+  chest: { rest: V(0, 0.3, -0.09),    m: 10, r: 0.12 },
+  head:  { rest: V(0, 0.74, -0.02),   m: 5, r: 0.12 },
+  lE: { m: 2, r: 0.05 }, rE: { m: 2, r: 0.05 },
+  lHand: { m: 0.8, r: 0.04 }, rHand: { m: 0.8, r: 0.04 },
+  lK: { m: 4, r: 0.07 }, rK: { m: 4, r: 0.07 },
+  lFoot: { m: 1.5, r: 0.05 }, rFoot: { m: 1.5, r: 0.05 },
+};
+const TORSO_PTS = ['lH', 'rH', 'lS', 'rS', 'chest'];
+const LIMB_P = {
+  lh: { root: 'lS', joint: 'lE', end: 'lHand' },
+  rh: { root: 'rS', joint: 'rE', end: 'rHand' },
+  lf: { root: 'lH', joint: 'lK', end: 'lFoot' },
+  rf: { root: 'rH', joint: 'rK', end: 'rFoot' },
+};
+
 export function contactPoint(hold, name) {
   return hold.pos.clone().add(isHand(name) ? V(0, 0.03, 0.05) : V(0, 0.05, 0.07));
 }
 
-// Waar de heup "graag" hangt t.o.v. een greep (arm bijna gestrekt omhoog, been licht gebogen)
+// Waar het bekken "graag" hangt t.o.v. een greep (arm bijna gestrekt omhoog, been licht gebogen)
 function preferredHip(name, p) {
   const h = p.clone().sub(OFF[name]);
-  if (isHand(name)) h.y -= 0.45;
+  if (isHand(name)) h.y -= 0.52;
   else h.y += 0.72;
   return h;
 }
 
-// Two-bone IK: geeft gewricht (elleboog/knie) en eindpunt terug.
-const _d = new THREE.Vector3(), _b = new THREE.Vector3();
-function solveIK(root, target, l1, l2, pole, outJoint, outEnd) {
-  _d.subVectors(target, root);
+// Two-bone IK: waar het gewricht (elleboog/knie) idealiter zit.
+const _d = V(), _b = V();
+function idealJoint(root, end, l1, l2, pole, out) {
+  _d.subVectors(end, root);
   const dist = Math.max(_d.length(), 1e-4);
   _d.divideScalar(dist);
   const D = THREE.MathUtils.clamp(dist, 0.05, l1 + l2 - 1e-3);
@@ -55,29 +85,57 @@ function solveIK(root, target, l1, l2, pole, outJoint, outEnd) {
   _b.copy(pole).addScaledVector(_d, -pole.dot(_d));
   if (_b.lengthSq() < 1e-6) _b.set(0, 0, 1);
   _b.normalize();
-  outJoint.copy(root).addScaledVector(_d, l1 * cosA).addScaledVector(_b, l1 * sinA);
-  outEnd.copy(root).addScaledVector(_d, D);
+  return out.copy(root).addScaledVector(_d, l1 * cosA).addScaledVector(_b, l1 * sinA);
 }
 
 export class Climber {
   constructor(scene) {
-    this.hip = V(0, 1, HIP_Z);
-    this.hipTarget = this.hip.clone();
-    this.shift = V(0, 0, 0);
-    this.limbs = {};
-    for (const n of LIMBS) {
-      this.limbs[n] = { name: n, hold: null, pos: V(0, 0, 0), move: null, joint: V(0, 0, 0), end: V(0, 0, 0) };
+    // Punten
+    this.p = {};
+    for (const [name, def] of Object.entries(BODY)) {
+      this.p[name] = {
+        name, pos: V(), prev: V(), w: 1 / def.m, m: def.m, r: def.r, pin: null,
+        torso: TORSO_PTS.includes(name) || name === 'head',
+      };
     }
+    this.totalMass = Object.values(BODY).reduce((s, d) => s + d.m, 0);
+
+    // Stokjes
+    this.sticks = [];
+    const stick = (a, b, rest, opts = {}) => this.sticks.push({ a: this.p[a], b: this.p[b], rest, ...opts });
+    for (let i = 0; i < TORSO_PTS.length; i++) {
+      for (let j = i + 1; j < TORSO_PTS.length; j++) {
+        const a = TORSO_PTS[i], b = TORSO_PTS[j];
+        stick(a, b, BODY[a].rest.distanceTo(BODY[b].rest));
+      }
+    }
+    for (const a of ['lS', 'rS', 'chest']) stick(a, 'head', BODY[a].rest.distanceTo(BODY.head.rest));
+    for (const n of LIMBS) {
+      const { root, joint, end } = LIMB_P[n];
+      stick(root, joint, SEG[n][0], { limb: n, rootSide: true });
+      stick(joint, end, SEG[n][1], { limb: n });
+      // niet helemaal dichtvouwen
+      stick(root, end, isHand(n) ? 0.2 : 0.3, { limb: n, rootSide: true, min: true });
+    }
+
+    this.limbs = {};
+    for (const n of LIMBS) this.limbs[n] = { name: n, hold: null, pos: V(), move: null };
+
+    this.hip = V(0, 1, GOAL_Z);       // bekkencentrum (afgeleid van de punten)
+    this.hipTarget = this.hip.clone(); // doel voor de "spieren"
+    this.com = V();
+    this.comVel = V();
+    this.shift = V();
     this.stamina = 100;
     this.balance = 0;
     this.load = 0;
     this.state = 'climbing';
     this.fallReason = '';
-    this.vel = V(0, 0, 0);
-    this.spin = 0;
+    this.fallTime = 0;
     this.buildMesh(scene);
   }
 
+  // ---------- Start ----------
   reset(start) {
     for (const n of LIMBS) {
       const l = this.limbs[n];
@@ -87,27 +145,40 @@ export class Climber {
     }
     this.shift.set(0, 0, 0);
     const r = this.solve(this.contacts(), this.shift);
-    this.hip.copy(r.p);
     this.hipTarget.copy(r.p);
+    this.placeBody(r.p);
     this.stamina = 100;
     this.state = 'climbing';
-    this.spin = 0;
-    this.root.rotation.set(0, 0, 0);
+    this.fallTime = 0;
+    this.updateDerived(1 / 60);
+    this.comVel.set(0, 0, 0);
+  }
+
+  placeBody(center) {
+    for (const name of [...TORSO_PTS, 'head']) this.p[name].pos.copy(center).add(BODY[name].rest);
+    for (const n of LIMBS) {
+      const { root, joint, end } = LIMB_P[n];
+      const R = this.p[root].pos;
+      const E = this.p[end].pos.copy(this.limbs[n].pos);
+      idealJoint(R, E, SEG[n][0], SEG[n][1], POLE[n], this.p[joint].pos);
+    }
+    for (const pt of Object.values(this.p)) pt.prev.copy(pt.pos);
   }
 
   contacts() {
     return LIMBS.filter((n) => this.limbs[n].hold).map((n) => ({ name: n, pos: this.limbs[n].pos }));
   }
 
-  // Zoek een heuppositie waarbij elk vastgezet ledemaat zijn greep kan bereiken.
+  // Zoek een bekkenpositie waarbij elk vastgezet ledemaat zijn greep kan bereiken.
+  // Dit is het "plan" van de klimmer; de fysica bepaalt waar het lichaam echt hangt.
   solve(contacts, shift) {
-    const base = V(0, 0, 0);
+    const base = V();
     for (const c of contacts) base.add(preferredHip(c.name, c.pos));
     base.divideScalar(Math.max(contacts.length, 1));
-    base.z = HIP_Z;
+    base.z = GOAL_Z;
     const p = base.clone().add(shift);
-    p.z = HIP_Z;
-    const a = new THREE.Vector3();
+    p.z = GOAL_Z;
+    const a = V();
     let viol = 0;
     for (let it = 0; it < 40; it++) {
       viol = 0;
@@ -124,7 +195,6 @@ export class Climber {
           p.y += dy * k;
           viol = Math.max(viol, dxy - maxXY);
         }
-        // Een voet kan niet (veel) hoger staan dan de heup
         if (!isHand(c.name) && p.y < c.pos.y - FOOT_ABOVE_HIP) {
           viol = Math.max(viol, c.pos.y - FOOT_ABOVE_HIP - p.y);
           p.y = c.pos.y - FOOT_ABOVE_HIP;
@@ -133,7 +203,6 @@ export class Climber {
       if (viol < 1e-4) break;
     }
     if (p.y < 0.6) p.y = 0.6;
-    // eindcontrole
     viol = 0;
     for (const c of contacts) {
       a.copy(p).add(OFF[c.name]);
@@ -143,11 +212,11 @@ export class Climber {
     return { p, viol, base };
   }
 
-  anchor(name, hip = this.hip) {
-    return hip.clone().add(OFF[name]);
+  rootPos(name) {
+    return this.p[LIMB_P[name].root].pos;
   }
 
-  // Kan dit ledemaat deze greep pakken? Geeft {ok, reason}.
+  // ---------- Regels: kan dit ledemaat deze greep pakken? ----------
   check(name, hold) {
     if (this.state !== 'climbing') return { ok: false, reason: '' };
     const l = this.limbs[name];
@@ -161,9 +230,9 @@ export class Climber {
       return { ok: false, reason: 'Houd minstens één hand vast!' };
     }
     const target = contactPoint(hold, name);
-    // Bereikbaar vanuit de huidige lichaamspositie?
-    const reach = this.anchor(name, this.hipTarget).distanceTo(target);
-    if (reach > LEN(name) * REACH + 0.04) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
+    // Bereikbaar vanuit waar het lichaam nu echt hangt?
+    const reach = this.rootPos(name).distanceTo(target);
+    if (reach > LEN(name) * REACH + 0.06) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
     // En is de nieuwe houding haalbaar voor alle ledematen samen?
     const r = this.solve([...others, { name, pos: target }], this.shift);
     if (r.viol > 0.03) {
@@ -173,14 +242,13 @@ export class Climber {
     return { ok: true };
   }
 
-  // Kies automatisch het beste ledemaat voor een greep.
   autoPick(hold) {
     const high = hold.pos.y > this.hip.y + 0.1;
     const order = high ? [['lh', 'rh'], ['lf', 'rf']] : [['lf', 'rf'], ['lh', 'rh']];
     for (const group of order) {
       const ok = group
         .filter((n) => this.check(n, hold).ok)
-        .sort((a, b) => this.anchor(a).distanceTo(hold.pos) - this.anchor(b).distanceTo(hold.pos));
+        .sort((a, b) => this.rootPos(a).distanceTo(hold.pos) - this.rootPos(b).distanceTo(hold.pos));
       if (ok.length) return ok[0];
     }
     return null;
@@ -191,9 +259,9 @@ export class Climber {
     if (!res.ok) return res;
     const l = this.limbs[name];
     const to = contactPoint(hold, name);
-    const dist = l.pos.distanceTo(to);
+    const from = this.p[LIMB_P[name].end].pos.clone();
     l.hold = null;
-    l.move = { from: l.pos.clone(), to, hold, t: 0, dur: 0.3 + dist * 0.35 };
+    l.move = { from, to, hold, t: 0, dur: 0.3 + from.distanceTo(to) * 0.35 };
     this.stamina -= isHand(name) ? MOVE_COST.hand : MOVE_COST.foot;
     return { ok: true };
   }
@@ -202,28 +270,38 @@ export class Climber {
     if (this.state !== 'climbing') return;
     this.state = 'falling';
     this.fallReason = reason;
+    this.fallTime = 0;
     for (const n of LIMBS) {
       this.limbs[n].hold = null;
       this.limbs[n].move = null;
     }
-    this.vel.set((Math.random() - 0.5) * 0.6, 0.3, 1.0);
-    this.spin = (Math.random() - 0.5) * 2;
+    // klein duwtje van de wand af
+    for (const pt of Object.values(this.p)) pt.prev.z -= 0.004;
   }
 
+  // ---------- Simulatie ----------
   update(dt, input) {
-    if (this.state === 'climbing') this.updateClimbing(dt, input);
-    else if (this.state === 'falling') this.updateFalling(dt);
-    else if (this.state === 'top') this.hip.lerp(this.hipTarget, 1 - Math.exp(-6 * dt));
-    this.updateLimbPoses(dt);
+    if (!(dt > 0)) return;
+    if (this.state === 'climbing') this.updatePlan(dt, input);
+    if (this.state === 'falling') {
+      this.fallTime += dt;
+      if (this.fallTime > 1 && this.com.y < 0.6 && this.comVel.length() < 0.25) this.state = 'fallen';
+    }
+
+    this.updatePins();
+    const h = dt / SUBSTEPS;
+    for (let s = 0; s < SUBSTEPS; s++) this.substep(h);
+    this.updateDerived(dt);
+
+    if (this.state === 'climbing') this.updateStamina(dt);
     this.updateMesh();
   }
 
-  updateClimbing(dt, input) {
-    // Lichaam verschuiven met pijltjes
+  // Wat de klimmer "wil": ledematen verplaatsen en doelpositie voor de romp.
+  updatePlan(dt, input) {
     this.shift.x += input.x * dt * 0.9;
     this.shift.y += input.y * dt * 0.9;
 
-    // Ledematen in beweging
     for (const n of LIMBS) {
       const l = this.limbs[n];
       if (!l.move) continue;
@@ -231,79 +309,236 @@ export class Climber {
       m.t = Math.min(1, m.t + dt / m.dur);
       const e = m.t < 0.5 ? 2 * m.t * m.t : 1 - Math.pow(-2 * m.t + 2, 2) / 2;
       l.pos.lerpVectors(m.from, m.to, e);
-      l.pos.z += Math.sin(Math.PI * m.t) * 0.18; // boogje weg van de wand
+      l.pos.z += Math.sin(Math.PI * m.t) * 0.18;
       if (m.t >= 1) {
         l.pos.copy(m.to);
         l.hold = m.hold;
         l.move = null;
-        if (m.hold.type === 'top' && isHand(n)) {
-          this.state = 'top';
-          return;
-        }
+        if (m.hold.type === 'top' && isHand(n)) this.state = 'top';
       }
     }
+    if (this.state !== 'climbing') return;
 
     const cs = this.contacts();
     if (!cs.some((c) => isHand(c.name))) {
       this.startFall('Geen hand meer aan de wand');
       return;
     }
-
-    // Lichaamspositie oplossen
-    const r = this.solve(cs, this.shift);
+    // Het doel houdt al rekening met ledematen die onderweg zijn, zodat het lichaam
+    // meebeweegt en niet "schokt" als de hand/voet aankomt.
+    const planned = [...cs];
+    for (const n of LIMBS) if (this.limbs[n].move) planned.push({ name: n, pos: this.limbs[n].move.to });
+    const r = this.solve(planned, this.shift);
     this.hipTarget.copy(r.p);
     this.shift.copy(r.p).sub(r.base);
     this.shift.z = 0;
-    this.hip.lerp(this.hipTarget, 1 - Math.exp(-7 * dt));
+  }
 
-    // --- Kracht & balans ---
+  updatePins() {
+    const alive = this.state === 'climbing' || this.state === 'top';
+    for (const n of LIMBS) {
+      const l = this.limbs[n];
+      const end = this.p[LIMB_P[n].end];
+      end.pin = alive && (l.hold || l.move) ? l.pos : null;
+    }
+  }
+
+  substep(h) {
+    const alive = this.state === 'climbing' || this.state === 'top';
+    const damp = alive ? 0.995 : 0.999;
+    const g = GRAVITY * h * h;
+    const muscle = alive ? this.torsoMuscle(h) : null;
+    // 1. Verlet-integratie
+    for (const pt of Object.values(this.p)) {
+      if (pt.pin) {
+        pt.prev.copy(pt.pos);
+        pt.pos.copy(pt.pin);
+        continue;
+      }
+      const vx = (pt.pos.x - pt.prev.x) * damp;
+      const vy = (pt.pos.y - pt.prev.y) * damp;
+      const vz = (pt.pos.z - pt.prev.z) * damp;
+      pt.prev.copy(pt.pos);
+      pt.pos.x += vx;
+      pt.pos.y += vy + g;
+      pt.pos.z += vz;
+      if (muscle && pt.torso) {
+        pt.pos.x += muscle.x * h * h;
+        pt.pos.y += muscle.y * h * h;
+        pt.pos.z += muscle.z * h * h;
+      }
+    }
+    // 2. Constraints
+    for (let it = 0; it < ITERS; it++) {
+      for (const s of this.sticks) this.solveStick(s);
+      if (alive) this.muscles();
+      else this.ragdollJoints();
+      this.collide();
+    }
+  }
+
+  solveStick(s) {
+    const { a, b } = s;
+    let wa = a.pin ? 0 : a.w;
+    const wb = b.pin ? 0 : b.w;
+    // Een bewegend ledemaat volgt het lichaam, maar draagt het niet
+    if (s.rootSide && this.limbs[s.limb].move) wa = 0;
+    const W = wa + wb;
+    if (W === 0) return;
+    const dx = b.pos.x - a.pos.x, dy = b.pos.y - a.pos.y, dz = b.pos.z - a.pos.z;
+    const len = Math.hypot(dx, dy, dz) || 1e-6;
+    if (s.min && len >= s.rest) return;
+    const k = (len - s.rest) / (len * W);
+    a.pos.x += dx * k * wa; a.pos.y += dy * k * wa; a.pos.z += dz * k * wa;
+    b.pos.x -= dx * k * wb; b.pos.y -= dy * k * wb; b.pos.z -= dz * k * wb;
+  }
+
+  // Spierkracht op de romp: een veer-demper naar de doelpositie, met een maximum.
+  // Geeft een versnelling (m/s²) terug.
+  torsoMuscle(h) {
+    const p = this.p;
+    const feet = LIMBS.filter((n) => !isHand(n) && this.limbs[n].hold).length;
+    const tired = 0.4 + 0.6 * (this.stamina / 100);
+    const kp = (feet === 2 ? 70 : feet === 1 ? 45 : 18) * tired;
+    const kd = 2 * Math.sqrt(kp);
+    const cx = (p.lH.pos.x + p.rH.pos.x) / 2, cy = (p.lH.pos.y + p.rH.pos.y) / 2, cz = (p.lH.pos.z + p.rH.pos.z) / 2;
+    const vx = ((p.lH.pos.x - p.lH.prev.x) + (p.rH.pos.x - p.rH.prev.x)) / (2 * h);
+    const vy = ((p.lH.pos.y - p.lH.prev.y) + (p.rH.pos.y - p.rH.prev.y)) / (2 * h);
+    const vz = ((p.lH.pos.z - p.lH.prev.z) + (p.rH.pos.z - p.rH.prev.z)) / (2 * h);
+    // Zonder voeten kan je je lichaam niet zijwaarts "duwen": dan bepaalt de zwaartekracht
+    // de positie (slinger onder je handen, barn door bij één hand).
+    const side = feet === 0 ? 0 : 1;
+    // Benen (en armen bij optrekken) dragen een deel van het gewicht: compenseer de zwaartekracht
+    const carry = (feet === 2 ? 1.0 : feet === 1 ? 0.75 : 0.35) * -GRAVITY * tired;
+    const a = V(
+      side * (kp * (this.hipTarget.x - cx) - kd * vx),
+      carry + kp * (this.hipTarget.y - cy) - kd * vy,
+      2 * kp * (this.hipTarget.z - cz) - kd * vz
+    );
+    const maxA = 30 * tired;
+    if (a.length() > maxA) a.setLength(maxA);
+    return a;
+  }
+
+  // Zachte "spierkrachten" voor houding (intern, geven het lichaam geen netto duw)
+  muscles() {
+    const p = this.p;
+    const cx = (p.lH.pos.x + p.rH.pos.x) / 2, cz = (p.lH.pos.z + p.rH.pos.z) / 2;
+
+    // Romp rechtop houden en met de borst naar de wand. Dat kan alleen als je je ergens
+    // tegen af kan zetten: met voeten op de wand. Hang je enkel aan je handen, dan draait
+    // het lichaam vrij (barn door).
+    const feet = LIMBS.filter((n) => !isHand(n) && this.limbs[n].hold).length;
+    const up = 0.0075 * feet;
+    const sx = (p.lS.pos.x + p.rS.pos.x) / 2, sz = (p.lS.pos.z + p.rS.pos.z) / 2;
+    const ux = (cx - sx) * up, uz = (cz + 0.02 - sz) * up;
+    for (const name of ['lS', 'rS', 'chest', 'head']) {
+      p[name].pos.x += ux;
+      p[name].pos.z += uz;
+    }
+    const ratio = (31 / 18);  // massa bovenlijf / massa bekken
+    for (const name of ['lH', 'rH']) {
+      p[name].pos.x -= ux * ratio;
+      p[name].pos.z -= uz * ratio;
+    }
+    const tw = 0.015 * feet;
+    const twist = (p.rS.pos.z - p.lS.pos.z) * tw;
+    p.lS.pos.z += twist; p.rS.pos.z -= twist;
+    const twistH = (p.rH.pos.z - p.lH.pos.z) * tw;
+    p.lH.pos.z += twistH; p.rH.pos.z -= twistH;
+
+    // Ellebogen/knieën de goede kant op, vrije ledematen in rusthouding.
+    // Elk duwtje krijgt een tegenduw op schouder/heup, zodat het een interne kracht blijft.
+    const ideal = V();
+    for (const n of LIMBS) {
+      const { root, joint, end } = LIMB_P[n];
+      const R = p[root], J = p[joint], E = p[end];
+      idealJoint(R.pos, E.pos, SEG[n][0], SEG[n][1], POLE[n], ideal);
+      const l = this.limbs[n];
+      // Hang je zonder voeten aan een greep, dan mag de arm het lichaam niet "vasthouden"
+      const free = !l.hold && !l.move;
+      this.nudge(J, ideal, (l.hold || free) && feet === 0 ? 0.01 : 0.15, R);
+      if (free) {
+        const rest = isHand(n) ? V(SIDE[n] * 0.12, -0.5, 0.15) : V(SIDE[n] * 0.1, -0.8, 0.12);
+        this.nudge(E, rest.add(R.pos), feet === 0 ? 0.002 : 0.03, R);
+      }
+    }
+  }
+
+  // Duw punt `pt` een fractie richting `target`, met een gelijke tegenduw op `counter`.
+  nudge(pt, target, frac, counter) {
+    if (pt.pin) return;
+    const dx = (target.x - pt.pos.x) * frac, dy = (target.y - pt.pos.y) * frac, dz = (target.z - pt.pos.z) * frac;
+    pt.pos.x += dx; pt.pos.y += dy; pt.pos.z += dz;
+    if (counter.pin) return;
+    const k = pt.m / counter.m;
+    counter.pos.x -= dx * k; counter.pos.y -= dy * k; counter.pos.z -= dz * k;
+  }
+
+  // Tijdens een val: alleen voorkomen dat knieën/ellebogen verkeerd om knikken
+  ragdollJoints() {
+    const ideal = V();
+    for (const n of LIMBS) {
+      const { root, joint, end } = LIMB_P[n];
+      idealJoint(this.p[root].pos, this.p[end].pos, SEG[n][0], SEG[n][1], POLE[n], ideal);
+      this.p[joint].pos.lerp(ideal, 0.04);
+    }
+  }
+
+  collide() {
+    for (const pt of Object.values(this.p)) {
+      if (pt.pin) continue;
+      // wand (vlak z = 0)
+      if (pt.pos.y < 13 && pt.pos.z < pt.r) pt.pos.z = pt.r;
+      // grond / valmat
+      const floor = Math.abs(pt.pos.x) < 1.5 && pt.pos.z < 1.35 ? 0.12 : 0;
+      if (pt.pos.y < floor + pt.r) {
+        pt.pos.y = floor + pt.r;
+        // wrijving
+        pt.prev.x = pt.pos.x - (pt.pos.x - pt.prev.x) * 0.6;
+        pt.prev.z = pt.pos.z - (pt.pos.z - pt.prev.z) * 0.6;
+      }
+    }
+  }
+
+  updateDerived(dt) {
+    const p = this.p;
+    this.hip.addVectors(p.lH.pos, p.rH.pos).multiplyScalar(0.5);
+    const prevCom = this.com.clone();
+    this.com.set(0, 0, 0);
+    for (const pt of Object.values(p)) this.com.addScaledVector(pt.pos, pt.m);
+    this.com.divideScalar(this.totalMass);
+    const vel = V().subVectors(this.com, prevCom).divideScalar(Math.max(dt, 1e-4));
+    this.comVel.lerp(vel, 0.2); // afgevlakt
+    for (const n of LIMBS) {
+      const l = this.limbs[n];
+      if (!l.hold && !l.move) l.pos.copy(p[LIMB_P[n].end].pos);
+    }
+  }
+
+  // ---------- Kracht & balans ----------
+  updateStamina(dt) {
+    const cs = this.contacts();
     const hands = cs.filter((c) => isHand(c.name));
+    if (!hands.length) return;
     const feet = cs.length - hands.length;
     const grip = hands.reduce((s, c) => s + this.limbs[c.name].hold.grip, 0) / hands.length;
     const footSupport = feet === 0 ? 0 : feet === 1 ? 0.5 : 0.78;
-    // Steunvlak: x-bereik van alle contacten; zwaartepunt ≈ heup
+    // Steunvlak: x-bereik van de contacten; zwaartepunt buiten dat bereik = uit balans
     const xs = cs.map((c) => c.pos.x);
     const minX = Math.min(...xs) - 0.05, maxX = Math.max(...xs) + 0.05;
-    const out = Math.max(0, minX - this.hip.x, this.hip.x - maxX);
-    // Met één hand en voeten aan één kant draai je weg ("barn door")
+    const out = Math.max(0, minX - this.com.x, this.com.x - maxX);
     this.balance = out;
-    let load = (1 - footSupport) * (hands.length === 1 ? 1.7 : 1) * grip + out * 5;
-    // Hoe hoger de heup t.o.v. de handen, hoe meer je "duwt" i.p.v. hangt → lichter
+    // Gebogen armen kosten meer kracht dan gestrekte armen
+    let bend = 0;
+    for (const c of hands) bend += Math.max(0, 1 - this.rootPos(c.name).distanceTo(c.pos) / LEN(c.name));
+    const swing = Math.min(this.comVel.length(), 2);
+    const load = (1 - footSupport) * ((hands.length === 1 ? 1.7 : 1) * grip + bend * 0.8) + out * 5 + swing * 0.4;
     this.load = load;
-    if (load > 0.3) this.stamina -= (load - 0.3) * 14 * dt + 0.5 * dt;
-    else this.stamina += (0.3 - load) * 14 * dt;
+    if (load > 0.3) this.stamina -= (load - 0.3) * 14 * dt + 0.3 * dt;
+    else this.stamina += (0.3 - load) * 25 * dt;
     this.stamina = THREE.MathUtils.clamp(this.stamina, 0, 100);
     if (this.stamina <= 0) this.startFall('Je armen zijn op!');
-  }
-
-  updateFalling(dt) {
-    this.vel.y -= 9.81 * dt;
-    this.vel.z *= 1 - 1.5 * dt;
-    this.hip.addScaledVector(this.vel, dt);
-    this.root.rotation.z += this.spin * dt;
-    const groundY = 0.55;
-    if (this.hip.y <= groundY) {
-      this.hip.y = groundY;
-      this.state = 'fallen';
-    }
-  }
-
-  // Vrije ledematen laten hangen / zwaaien
-  updateLimbPoses(dt) {
-    for (const n of LIMBS) {
-      const l = this.limbs[n];
-      if (l.hold || l.move) continue;
-      const a = this.anchor(n);
-      let target;
-      if (this.state === 'falling' || this.state === 'fallen') {
-        target = isHand(n) ? a.clone().add(V(SIDE[n] * 0.35, this.state === 'fallen' ? -0.3 : 0.35, 0.2))
-                           : a.clone().add(V(SIDE[n] * 0.2, -0.75, 0.3));
-      } else {
-        target = isHand(n) ? a.clone().add(V(SIDE[n] * 0.12, -0.5, 0.15))
-                           : a.clone().add(V(SIDE[n] * 0.1, -0.8, 0.1));
-      }
-      l.pos.lerp(target, 1 - Math.exp(-8 * dt));
-    }
   }
 
   // ---------- Weergave ----------
@@ -347,7 +582,6 @@ export class Climber {
         end: ball(hand ? skin : shoe, hand ? 0.045 : 0.06),
       };
     }
-    // Markering voor het geselecteerde ledemaat
     this.marker = new THREE.Mesh(
       new THREE.TorusGeometry(0.09, 0.015, 8, 24),
       new THREE.MeshBasicMaterial({ color: 0xffc400 })
@@ -361,45 +595,38 @@ export class Climber {
   }
 
   updateMesh() {
+    const p = this.p;
     const place = (m, a, b) => {
-      const d = new THREE.Vector3().subVectors(b, a);
+      const d = V().subVectors(b, a);
       const len = Math.max(d.length(), 1e-4);
       m.position.addVectors(a, b).multiplyScalar(0.5);
       m.scale.set(m.userData.r, len, m.userData.r);
       m.quaternion.setFromUnitVectors(V(0, 1, 0), d.divideScalar(len));
     };
-    // In de val draaien we de hele groep rond de heup; we tekenen dus lokaal t.o.v. heup.
-    const falling = this.state === 'falling' || this.state === 'fallen';
-    const hip = falling ? V(0, 0, 0) : this.hip;
-    this.root.position.copy(falling ? this.hip : V(0, 0, 0));
-    if (!falling) this.root.rotation.set(0, 0, 0);
-
-    const neck = hip.clone().add(V(0, TORSO + 0.05, 0));
-    const lS = hip.clone().add(OFF.lh), rS = hip.clone().add(OFF.rh);
-    const lH = hip.clone().add(OFF.lf), rH = hip.clone().add(OFF.rf);
-    place(this.m.torso, hip.clone().add(V(0, 0.08, 0)), hip.clone().add(V(0, TORSO - 0.06, 0)));
-    place(this.m.shoulders, lS, rS);
-    place(this.m.pelvis, lH, rH);
-    place(this.m.neck, neck, neck.clone().add(V(0, 0.08, 0)));
-    // hoofd kijkt licht omhoog/naar de wand
-    this.m.head.position.copy(neck).add(V(0, 0.17, -0.02));
+    const pelvisC = V().addVectors(p.lH.pos, p.rH.pos).multiplyScalar(0.5);
+    const shoulderC = V().addVectors(p.lS.pos, p.rS.pos).multiplyScalar(0.5);
+    const up = V().subVectors(shoulderC, pelvisC).normalize();
+    place(this.m.torso, pelvisC.clone().addScaledVector(up, 0.08), shoulderC.clone().addScaledVector(up, -0.06));
+    place(this.m.shoulders, p.lS.pos, p.rS.pos);
+    place(this.m.pelvis, p.lH.pos, p.rH.pos);
+    const neckBase = shoulderC.clone().addScaledVector(up, 0.04);
+    place(this.m.neck, neckBase, neckBase.clone().lerp(p.head.pos, 0.6));
+    this.m.head.position.copy(p.head.pos);
 
     for (const n of LIMBS) {
-      const l = this.limbs[n];
-      const root = hip.clone().add(OFF[n]);
-      const target = falling ? l.pos.clone().sub(this.hip) : l.pos;
-      solveIK(root, target, SEG[n][0], SEG[n][1], POLE[n], l.joint, l.end);
+      const { root, joint, end } = LIMB_P[n];
       const mm = this.m[n];
-      place(mm.upper, root, l.joint);
-      place(mm.lower, l.joint, l.end);
-      mm.root.position.copy(root);
-      mm.joint.position.copy(l.joint);
-      mm.end.position.copy(l.end);
+      place(mm.upper, p[root].pos, p[joint].pos);
+      place(mm.lower, p[joint].pos, p[end].pos);
+      mm.root.position.copy(p[root].pos);
+      mm.joint.position.copy(p[joint].pos);
+      mm.end.position.copy(p[end].pos);
     }
 
-    if (this.selected && !falling) {
+    const alive = this.state === 'climbing';
+    if (this.selected && alive) {
       this.marker.visible = true;
-      this.marker.position.copy(this.limbs[this.selected].end).add(V(0, 0, 0.06));
+      this.marker.position.copy(p[LIMB_P[this.selected].end].pos).add(V(0, 0, 0.06));
     } else this.marker.visible = false;
   }
 }
