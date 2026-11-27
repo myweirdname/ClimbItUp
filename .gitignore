@@ -1,0 +1,11 @@
+# Claude / editor-instellingen en notities: niet online zetten
+.claude/
+CLAUDE.md
+*.local.*
+.vscode/
+.idea/
+
+# Systeembestanden
+Thumbs.db
+desktop.ini
+.DS_Store

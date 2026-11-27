@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClimbItUp – prototype</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud">
+    <div class="panel stats">
+      <div class="title">ClimbItUp</div>
+      <div class="label">Kracht</div>
+      <div class="bar"><div id="stamina"></div></div>
+      <div class="row"><span>Hoogte</span><span id="height">0.0 m</span></div>
+      <div class="row"><span>Beste</span><span id="best">0.0 m</span></div>
+      <div class="row"><span>Tijd</span><span id="time">0.0 s</span></div>
+      <div class="row"><span>Balans</span><span id="balance">–</span></div>
+    </div>
+
+    <div class="panel limbs">
+      <div class="limb" data-limb="lh"><kbd>Q</kbd> L hand</div>
+      <div class="limb" data-limb="rh"><kbd>E</kbd> R hand</div>
+      <div class="limb" data-limb="lf"><kbd>A</kbd> L voet</div>
+      <div class="limb" data-limb="rf"><kbd>D</kbd> R voet</div>
+    </div>
+
+    <div class="panel help">
+      <b>Klik</b> op een greep → het beste ledemaat gaat ernaartoe<br />
+      <b>Q E A D</b> kies zelf een ledemaat (groene grepen = bereikbaar)<br />
+      <b>Pijltjes</b> verschuif je lichaam (bv. opdrukken op je voeten)<br />
+      <b>Rechtermuis</b> camera draaien · <b>scroll</b> zoom · <b>R</b> opnieuw
+      <div class="legend">
+        <span><i style="background:#f28c28"></i>jug</span>
+        <span><i style="background:#3fbf5f"></i>richel</span>
+        <span><i style="background:#3b7bd8"></i>crimp</span>
+        <span><i style="background:#9b59b6"></i>sloper</span>
+        <span><i style="background:#ffd23f"></i>top</span>
+      </div>
+    </div>
+
+    <div id="msg"></div>
+    <div id="toast"></div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
