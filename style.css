@@ -29,6 +29,17 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 .legend { margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 
+/* Debugscherm: 3x klikken op de titel linksboven */
+#debugZone { pointer-events: auto; user-select: none; cursor: default; }
+.debug {
+  top: 178px; left: 12px; display: none; min-width: 220px;
+  background: rgba(20, 24, 32, 0.88); color: #cfe3ff;
+  font: 12px/1.5 Consolas, "Courier New", monospace;
+}
+.debug.show { display: block; }
+.debug b { color: #fff; }
+.debug .k { display: inline-block; width: 82px; opacity: 0.7; }
+
 #msg {
   position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%);
   font-size: 34px; font-weight: 800; color: #fff; text-align: center;

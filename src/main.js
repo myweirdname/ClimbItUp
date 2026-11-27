@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createWall, WALL } from './wall.js';
 import { Climber, LIMBS, isHand } from './climber.js';
+import { VERSION } from './version.js';
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -125,6 +126,42 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
+// ---------- Debugscherm (3x klikken rechtsboven) ----------
+let debugClicks = 0, debugClickTimer = 0, debugRefresh = 0, fps = 60;
+$('debugZone').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  debugClicks = performance.now() - debugClickTimer < 500 ? debugClicks + 1 : 1;
+  debugClickTimer = performance.now();
+  if (debugClicks >= 3) {
+    debugClicks = 0;
+    $('debug').classList.toggle('show');
+  }
+});
+function updateDebug(dt) {
+  fps += (1 / Math.max(dt, 1e-3) - fps) * 0.1;
+  if (!$('debug').classList.contains('show') || (debugRefresh -= dt) > 0) return;
+  debugRefresh = 0.2;
+  const v = (p) => `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
+  const row = (k, val) => `<span class="k">${k}</span>${val}<br>`;
+  const limbs = LIMBS.map((n) => {
+    const l = climber.limbs[n];
+    return `${n}:${l.hold ? l.hold.type : l.move ? '→' : '–'}`;
+  }).join(' ');
+  $('debug').innerHTML =
+    row('versie', `<b>${VERSION}</b>`) +
+    row('fps', fps.toFixed(0)) +
+    row('toestand', climber.state) +
+    row('kracht', climber.stamina.toFixed(1)) +
+    row('belasting', climber.load.toFixed(2)) +
+    row('balans', climber.balance.toFixed(2)) +
+    row('heup', v(climber.hip)) +
+    row('doel', v(climber.hipTarget)) +
+    row('zwaartept', v(climber.com)) +
+    row('snelheid', climber.comVel.length().toFixed(2) + ' m/s') +
+    row('ledematen', limbs) +
+    row('geselect.', selected || '–');
+}
+
 // ---------- Greep-markering ----------
 const GREEN = new THREE.Color(0x2fbf4f), RED = new THREE.Color(0xd03030), BLACK = new THREE.Color(0);
 function updateHighlights() {
@@ -200,6 +237,7 @@ function frame() {
     limbEls[n].className = 'limb' + (l.hold ? ' attached' : '') + (l.move ? ' moving' : '') + (selected === n ? ' selected' : '');
   }
   if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').classList.remove('show');
+  updateDebug(dt);
 
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
