@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <title>Personages omzetten naar compacte GLB</title>
+  <style>body { font: 13px Consolas, monospace; padding: 12px; white-space: pre-wrap; }</style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+<b>FBX → GLB (textures max 1024 px, JPEG waar geen transparantie nodig is)</b>
+Werkt alleen via tools/save_server.py (die bewaart in assets/models/).
+<div id="log"></div>
+<script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+// Geometriecompressie (standaard glTF-tools): kwantiseren + meshopt
+import { WebIO } from 'https://esm.sh/@gltf-transform/core@4';
+import { ALL_EXTENSIONS } from 'https://esm.sh/@gltf-transform/extensions@4';
+import { dedup, prune, meshopt } from 'https://esm.sh/@gltf-transform/functions@4';
+import { MeshoptEncoder } from 'https://esm.sh/meshoptimizer@0.21';
+await MeshoptEncoder.ready;
+const io = new WebIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder });
+async function compress(glb) {
+  const doc = await io.readBinary(new Uint8Array(glb));
+  await doc.transform(dedup(), prune(), meshopt({ encoder: MeshoptEncoder, level: 'medium' }));
+  return io.writeBinary(doc);
+}
+// alleen textures met echte, geladen beelddata meenemen
+const validTex = (t) => {
+  const i = t && t.image;
+  if (!i) return null;
+  if (i instanceof HTMLImageElement) return i.complete && i.naturalWidth > 0 ? t : null;
+  return i.width > 0 ? t : null;
+};
+
+// bronbestand (assets/mixamo) → doelnaam (assets/models)
+const CHARS = [
+  ['Megan.fbx', 'Megan.glb'], ['Sophie.fbx', 'Sophie.glb'], ['ErikaArcher.fbx', 'ErikaArcher.glb'],
+  ['Amy.fbx', 'Amy.glb'], ['XBot.fbx', 'XBot.glb'], ['Ch24_nonPBR.fbx', 'Ninja.glb'],
+];
+const only = new URLSearchParams(location.search).get('only');
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const loader = new FBXLoader();
+const exporter = new GLTFExporter();
+
+const TEX_SLOTS = ['map', 'normalMap', 'emissiveMap', 'alphaMap', 'roughnessMap', 'metalnessMap', 'aoMap'];
+async function texturesReady(root) {
+  // FBXLoader vult texture.image pas later in: wachten tot elke texture een volledig geladen beeld heeft
+  const texs = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    for (const m of [].concat(o.material)) for (const k of TEX_SLOTS) if (m[k]) texs.push(m[k]);
+  });
+  const loaded = (t) => t.image && (!(t.image instanceof HTMLImageElement) || (t.image.complete && t.image.naturalWidth > 0));
+  const t0 = performance.now();
+  while (texs.some((t) => !loaded(t))) {
+    if (performance.now() - t0 > 20000) { log('  let op: niet alle textures geladen'); break; }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+// FBX geeft Phong/Lambert-materialen; glTF werkt met PBR (MeshStandardMaterial)
+function toStandard(m) {
+  const transparent = m.transparent || m.alphaTest > 0 || !!m.alphaMap || /lash|hair|brow/i.test(m.name);
+  const s = new THREE.MeshStandardMaterial({
+    name: m.name, color: m.color ? m.color.clone() : 0xffffff, map: validTex(m.map), normalMap: validTex(m.normalMap),
+    emissive: m.emissive ? m.emissive.clone() : 0x000000, emissiveMap: validTex(m.emissiveMap), alphaMap: validTex(m.alphaMap),
+    transparent: m.transparent, opacity: m.opacity, alphaTest: transparent && !m.alphaTest ? 0.5 : m.alphaTest,
+    side: m.side, roughness: 0.8, metalness: 0,
+  });
+  // JPEG voor textures zonder transparantie (veel kleiner dan PNG)
+  for (const k of ['map', 'normalMap', 'emissiveMap']) {
+    if (s[k]) s[k].userData.mimeType = transparent && k === 'map' ? 'image/png' : 'image/jpeg';
+  }
+  return s;
+}
+
+for (const [src, dst] of CHARS) {
+  if (only && !src.startsWith(only)) continue;
+  try {
+    const t0 = performance.now();
+    const fbx = await loader.loadAsync('../assets/mixamo/' + encodeURIComponent(src));
+    fbx.traverse((o) => { o.name = o.name.replace(/^mixamorig\d*:?/, 'mixamorig'); });
+    await texturesReady(fbx);
+    fbx.traverse((o) => {
+      if (o.isMesh) o.material = Array.isArray(o.material) ? o.material.map(toStandard) : toStandard(o.material);
+    });
+    const raw = await exporter.parseAsync(fbx, { binary: true, maxTextureSize: 1024, onlyVisible: true });
+    const glb = await compress(raw);
+    const res = await fetch('/save?name=' + dst, { method: 'POST', body: glb });
+    log(`${src} → ${dst}: ${(raw.byteLength / 1e6).toFixed(1)} MB → ${(glb.byteLength / 1e6).toFixed(1)} MB (${((performance.now() - t0) / 1000).toFixed(1)} s) – ${await res.text()}`);
+  } catch (e) {
+    log(`${src}: FOUT ${e.message}`);
+  }
+}
+log('klaar');
+</script>
+</body>
+</html>

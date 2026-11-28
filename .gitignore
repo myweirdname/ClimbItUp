@@ -5,6 +5,11 @@ CLAUDE.md
 .vscode/
 .idea/
 
+# Originele Mixamo-downloads (groot, en niet los verspreiden): alleen wat het spel echt laadt gaat mee.
+# De personages staan compact in assets/models/*.glb (gemaakt met tools/convert.html).
+assets/mixamo/*
+!assets/mixamo/Braced Hang.fbx
+
 # Systeembestanden
 Thumbs.db
 desktop.ini

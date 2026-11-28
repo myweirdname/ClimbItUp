@@ -66,13 +66,6 @@ export function contactPoint(hold, name) {
   return hold.pos.clone().add(isHand(name) ? V(0, 0.03, 0.05) : V(0, 0.05, 0.07));
 }
 
-// Waar het bekken "graag" hangt t.o.v. een greep (arm bijna gestrekt omhoog, been licht gebogen)
-function preferredHip(name, p) {
-  const h = p.clone().sub(OFF[name]);
-  if (isHand(name)) h.y -= 0.52;
-  else h.y += 0.72;
-  return h;
-}
 
 // Two-bone IK: waar het gewricht (elleboog/knie) idealiter zit.
 const _d = V(), _b = V();
@@ -188,18 +181,20 @@ export class Climber {
     const cost = (x, y) => {
       let c = 0;
       for (const h of hands) {
-        const L = LEN(h.name) * REACH;
-        const d = Math.hypot(h.pos.x - (x + OFF[h.name].x), h.pos.y - (y + TORSO), h.pos.z - GOAL_Z);
+        const o = this.off(h.name);
+        const L = this.len(h.name) * REACH;
+        const d = Math.hypot(h.pos.x - (x + o.x), h.pos.y - (y + o.y), h.pos.z - GOAL_Z);
         const bend = L * 0.97 - d;                 // hoeveel de arm gebogen is
         if (bend > 0) c += 4 * bend * bend;
         if (d > L) c += 500 * (d - L) * (d - L);
-        const press = y + TORSO - h.pos.y;          // schouder boven de hand = opdrukken
+        const press = y + o.y - h.pos.y;            // schouder boven de hand = opdrukken
         if (press > 0) c += 3 * press * press;
       }
       for (const f of feet) {
-        const L = LEN(f.name) * REACH;
-        const d = Math.hypot(f.pos.x - (x + OFF[f.name].x), f.pos.y - y, f.pos.z - GOAL_Z);
-        const squat = 0.75 * LEN(f.name) - d;     // hoe diep gehurkt
+        const o = this.off(f.name);
+        const L = this.len(f.name) * REACH;
+        const d = Math.hypot(f.pos.x - (x + o.x), f.pos.y - (y + o.y), f.pos.z - GOAL_Z);
+        const squat = 0.75 * this.len(f.name) - d; // hoe diep gehurkt
         if (squat > 0) c += 3 * squat * squat;
         if (d > L) c += 500 * (d - L) * (d - L);
         const above = f.pos.y - FOOT_ABOVE_HIP - y;
@@ -230,7 +225,7 @@ export class Climber {
     const base = V();
     if (givenBase) base.copy(givenBase);
     else {
-      for (const c of contacts) base.add(preferredHip(c.name, c.pos));
+      for (const c of contacts) base.add(this.preferredHip(c.name, c.pos));
       base.divideScalar(Math.max(contacts.length, 1));
     }
     base.z = GOAL_Z;
@@ -241,9 +236,9 @@ export class Climber {
     for (let it = 0; it < 40; it++) {
       viol = 0;
       for (const c of contacts) {
-        a.copy(p).add(OFF[c.name]);
+        a.copy(p).add(this.off(c.name));
         const dz = c.pos.z - a.z;
-        const max = LEN(c.name) * REACH;
+        const max = this.len(c.name) * REACH;
         const maxXY = Math.sqrt(Math.max(max * max - dz * dz, 0.01));
         const dx = c.pos.x - a.x, dy = c.pos.y - a.y;
         const dxy = Math.hypot(dx, dy);
@@ -263,11 +258,31 @@ export class Climber {
     if (p.y < 0.6) p.y = 0.6;
     viol = 0;
     for (const c of contacts) {
-      a.copy(p).add(OFF[c.name]);
-      viol = Math.max(viol, a.distanceTo(c.pos) - LEN(c.name) * REACH);
+      a.copy(p).add(this.off(c.name));
+      viol = Math.max(viol, a.distanceTo(c.pos) - this.len(c.name) * REACH);
       if (!isHand(c.name)) viol = Math.max(viol, c.pos.y - FOOT_ABOVE_HIP - p.y);
     }
     return { p, viol, base };
+  }
+
+  // ---------- Lichaamsmaten ----------
+  // Standaard de maten van het eenvoudige spel-lichaam; een echt personage kan zijn eigen
+  // gemeten maten geven met setBody({ off: {lh,rh,lf,rf: Vector3 t.o.v. heup}, len: {lh,rh,lf,rf} }).
+  setBody(body) {
+    this.body = body;
+  }
+  off(name) {
+    return (this.body && this.body.off[name]) || OFF[name];
+  }
+  len(name) {
+    return (this.body && this.body.len[name]) || LEN(name);
+  }
+  preferredHip(name, p) {
+    const h = p.clone().sub(this.off(name));
+    // hand: arm bijna gestrekt omhoog; voet: been licht gebogen
+    if (isHand(name)) h.y -= 0.84 * this.len(name);
+    else h.y += 0.81 * this.len(name);
+    return h;
   }
 
   rootPos(name) {

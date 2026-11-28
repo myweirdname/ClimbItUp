@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <title>ClimbItUp – IK proef</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, sans-serif; }
+    #ui { position: fixed; top: 10px; left: 10px; background: rgba(255,255,255,.9); padding: 10px 12px;
+          border-radius: 8px; font-size: 13px; max-width: 360px; }
+    #ui button { margin: 2px; }
+    #info { font: 12px Consolas, monospace; white-space: pre; margin-top: 6px; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="ui">
+    <b>IK-proef: full-body IK met gewrichtsgrenzen</b><br />
+    <div id="buttons"></div>
+    <label><input type="checkbox" id="compare" checked /> oude houding (grijs) tonen</label>
+    <div id="info"></div>
+  </div>
+  <script type="module" src="ik.js"></script>
+</body>
+</html>
