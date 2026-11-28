@@ -14,6 +14,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, 
 .stats { top: 12px; left: 12px; width: 190px; }
 .title { font-weight: 700; font-size: 17px; margin-bottom: 6px; }
 .label { font-size: 12px; opacity: 0.7; }
+.charpick { display: block; margin: 0 0 8px; font-size: 12px; pointer-events: auto; }
+.charpick select { margin-left: 4px; font-size: 12px; }
 .bar { height: 12px; background: #ddd; border-radius: 6px; overflow: hidden; margin: 3px 0 8px; }
 #stamina { height: 100%; width: 100%; background: #3fbf5f; transition: background 0.3s; }
 .row { display: flex; justify-content: space-between; margin: 2px 0; font-variant-numeric: tabular-nums; }
@@ -32,7 +34,7 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 /* Debugscherm: 3x klikken op de titel linksboven */
 #debugZone { pointer-events: auto; user-select: none; cursor: default; }
 .debug {
-  top: 178px; left: 12px; display: none; min-width: 220px;
+  top: 205px; left: 12px; display: none; min-width: 220px;
   background: rgba(20, 24, 32, 0.88); color: #cfe3ff;
   font: 12px/1.5 Consolas, "Courier New", monospace;
 }

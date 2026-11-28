@@ -2,7 +2,15 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createWall, WALL } from './wall.js';
 import { Climber, LIMBS, isHand } from './climber.js';
+import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
+
+// Personages: echte (Mixamo) personages met animatie + IK, of ons eerste fysische stokpoppetje
+const CHARACTERS = [
+  ['Megan', 'Megan.glb'], ['Sophie', 'Sophie.glb'], ['Erika Archer', 'ErikaArcher.glb'],
+  ['Ninja', 'Ninja.glb'], ['Amy', 'Amy.glb'], ['X Bot (testpop)', 'XBot.glb'], ['Stokpoppetje', 'stick'],
+];
+const charFile = new URLSearchParams(location.search).get('char') || 'Megan.glb';
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -42,8 +50,14 @@ sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
 const wall = createWall(scene);
-const climber = new Climber(scene);
+const climber = charFile === 'stick' ? new Climber(scene) : new RigClimber(scene, charFile);
 climber.reset(wall.start);
+
+// Keuzelijst: ander personage = pagina herladen met ?char=...
+const charSel = document.getElementById('char');
+for (const [label, file] of CHARACTERS) charSel.add(new Option(label, file, false, file === charFile));
+charSel.onchange = () => { location.search = '?char=' + encodeURIComponent(charSel.value); };
+charSel.addEventListener('keydown', (e) => e.stopPropagation()); // Q/E/A/D niet naar het spel sturen
 const holdMeshes = wall.holds.map((h) => h.mesh);
 
 // ---------- HUD ----------
@@ -96,7 +110,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 });
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || climber.state !== 'climbing') return;
+  if (e.button !== 0 || climber.state !== 'climbing' || climber.ready === false) return;
   mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   const hold = pickHold();
   if (!hold) return;
@@ -188,6 +202,7 @@ function updateHighlights() {
 
 // ---------- Loop ----------
 const clock = new THREE.Clock();
+let wasLoading = false;
 function frame() {
   const dt = Math.min(clock.getDelta(), 1 / 30);
 
@@ -196,9 +211,13 @@ function frame() {
     y: (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0),
   };
   const wasState = climber.state;
+  const loading = climber.ready === false;
+  if (loading) showMsg(climber.loadError ? `Laden mislukt<small>${climber.loadError}</small>` : 'Personage laden…');
+  else if (wasLoading) showMsg('');
+  wasLoading = loading;
   climber.setSelected(selected);
   climber.update(dt, input);
-  if (climber.state === 'climbing') time += dt;
+  if (climber.state === 'climbing' && !loading) time += dt;
 
   if (wasState !== climber.state) {
     if (climber.state === 'top') {

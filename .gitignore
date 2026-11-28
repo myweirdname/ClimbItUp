@@ -9,6 +9,7 @@ CLAUDE.md
 # De personages staan compact in assets/models/*.glb (gemaakt met tools/convert.html).
 assets/mixamo/*
 !assets/mixamo/Braced Hang.fbx
+!assets/mixamo/Braced Hang Drop.fbx
 
 # Systeembestanden
 Thumbs.db

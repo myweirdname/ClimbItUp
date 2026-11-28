@@ -91,14 +91,22 @@ export function limitTwist(bone, bind, max) {
 export const holdBox = (hold) => new THREE.Box3().setFromObject(hold.mesh);
 
 // Polspositie: knokkels bij de bovenrand van de greep, zodat de vingers erover haken
-export function wristTarget(hold) {
+// Delen twee handen (of voeten) dezelfde greep ("matchen"), dan krijgt elk zijn eigen helft:
+// side = -1 links, +1 rechts, shared = true als de andere hand/voet op dezelfde greep zit.
+function sideX(box, side, shared) {
+  const cx = (box.min.x + box.max.x) / 2;
+  if (!shared) return cx;
+  const quarter = Math.max((box.max.x - box.min.x) / 4, 0.045);
+  return cx + side * quarter;
+}
+export function wristTarget(hold, side = 0, shared = false) {
   const box = holdBox(hold);
-  return new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y - 0.075, box.max.z + 0.04);
+  return new THREE.Vector3(sideX(box, side, shared), box.max.y - 0.075, box.max.z + 0.04);
 }
 // Voet: tenen op de bovenkant van de greep, enkel erboven en iets van de wand af
-export function footTargets(hold) {
+export function footTargets(hold, side = 0, shared = false) {
   const box = holdBox(hold);
-  const cx = (box.min.x + box.max.x) / 2;
+  const cx = sideX(box, side, shared);
   return {
     ankle: new THREE.Vector3(cx, box.max.y + 0.08, box.max.z + 0.1),
     toe: new THREE.Vector3(cx, box.max.y + 0.02, box.max.z - 0.01),

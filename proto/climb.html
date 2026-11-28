@@ -2,36 +2,9 @@
 <html lang="nl">
 <head>
   <meta charset="UTF-8" />
-  <title>ClimbItUp – klimlus proef</title>
-  <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, sans-serif; }
-    #ui { position: fixed; top: 10px; left: 10px; background: rgba(255,255,255,.9); padding: 10px 12px;
-          border-radius: 8px; font-size: 13px; max-width: 380px; line-height: 1.5; }
-    #msg { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(20,24,32,.85);
-           color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 14px; display: none; }
-    #info { font: 12px Consolas, monospace; white-space: pre-wrap; margin-top: 6px; }
-    kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font-size: 11px; }
-    .sel { background: #ffe08a; }
-  </style>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-      }
-    }
-  </script>
+  <title>ClimbItUp</title>
+  <!-- De klimlus zit nu in het spel zelf; deze pagina stuurt door (met dezelfde ?char=...). -->
+  <script>location.replace('../index.html' + location.search);</script>
 </head>
-<body>
-  <div id="ui">
-    <b>Klimlus-proef</b>
-    <label style="float:right">Personage: <select id="char"></select></label><br />
-    <b>Klik</b> op een greep → hand of voet gaat ernaartoe<br />
-    <kbd>Q</kbd> <kbd>E</kbd> <kbd>A</kbd> <kbd>D</kbd> kies zelf: <span id="limbs"></span><br />
-    <b>Rechtermuis</b> camera · <b>scroll</b> zoom · <kbd>R</kbd> opnieuw
-    <div id="info">laden…</div>
-  </div>
-  <div id="msg"></div>
-  <script type="module" src="climb.js"></script>
-</body>
+<body>De klimlus zit nu in het spel: <a href="../index.html">ClimbItUp</a>.</body>
 </html>

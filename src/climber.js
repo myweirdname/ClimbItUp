@@ -305,7 +305,7 @@ export class Climber {
     const target = contactPoint(hold, name);
     // Bereikbaar vanuit waar het lichaam nu echt hangt?
     const reach = this.rootPos(name).distanceTo(target);
-    if (reach > LEN(name) * REACH + 0.06) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
+    if (reach > this.len(name) * REACH + 0.06) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
     // En is de nieuwe houding haalbaar voor alle ledematen samen?
     const after = [...others, { name, pos: target }];
     const r = this.solve(after, this.shift);
@@ -609,7 +609,7 @@ export class Climber {
     this.balance = out;
     // Gebogen armen kosten meer kracht dan gestrekte armen
     let bend = 0;
-    for (const c of hands) bend += Math.max(0, 1 - this.rootPos(c.name).distanceTo(c.pos) / LEN(c.name));
+    for (const c of hands) bend += Math.max(0, 1 - this.rootPos(c.name).distanceTo(c.pos) / this.len(c.name));
     const swing = Math.min(this.comVel.length(), 2);
     const load = (1 - footSupport) * ((hands.length === 1 ? 1.7 : 1) * grip + bend * 0.8) + out * 5 + swing * 0.4;
     this.load = load;
