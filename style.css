@@ -29,12 +29,14 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 
 .help { bottom: 12px; left: 12px; line-height: 1.6; max-width: 460px; }
 .legend { margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
+.shapes { font-size: 11px; opacity: 0.75; margin-top: 4px; }
+.stats { width: 230px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 
 /* Debugscherm: 3x klikken op de titel linksboven */
 #debugZone { pointer-events: auto; user-select: none; cursor: default; }
 .debug {
-  top: 205px; left: 12px; display: none; min-width: 220px;
+  top: 262px; left: 12px; display: none; min-width: 220px;
   background: rgba(20, 24, 32, 0.88); color: #cfe3ff;
   font: 12px/1.5 Consolas, "Courier New", monospace;
 }

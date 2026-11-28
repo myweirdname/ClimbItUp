@@ -21,6 +21,9 @@
     <div class="panel stats">
       <div class="title" id="debugZone">ClimbItUp</div>
       <label class="charpick">Personage <select id="char"></select></label>
+      <label class="charpick">Wand <select id="wall"></select></label>
+      <label class="charpick" id="routePick">Route <select id="route"></select></label>
+      <label class="charpick" id="routeOnlyPick"><input type="checkbox" id="routeOnly" checked /> alleen grepen van mijn route</label>
       <div class="label">Kracht</div>
       <div class="bar"><div id="stamina"></div></div>
       <div class="row"><span>Hoogte</span><span id="height">0.0 m</span></div>
@@ -38,16 +41,11 @@
 
     <div class="panel help">
       <b>Klik</b> op een greep → het beste ledemaat gaat ernaartoe<br />
-      <b>Q E A D</b> kies zelf een ledemaat (groene grepen = bereikbaar)<br />
+      <b>Q E A D</b> kies zelf een ledemaat (oplichtende grepen = bereikbaar)<br />
       <b>Pijltjes</b> verschuif je lichaam (bv. opdrukken op je voeten)<br />
       <b>Rechtermuis</b> camera draaien · <b>scroll</b> zoom · <b>R</b> opnieuw
-      <div class="legend">
-        <span><i style="background:#f28c28"></i>jug</span>
-        <span><i style="background:#3fbf5f"></i>richel</span>
-        <span><i style="background:#3b7bd8"></i>crimp</span>
-        <span><i style="background:#9b59b6"></i>sloper</span>
-        <span><i style="background:#ffd23f"></i>top</span>
-      </div>
+      <div class="legend" id="legend"></div>
+      <div class="shapes" id="shapes"></div>
     </div>
 
     <div id="debug" class="panel debug"></div>

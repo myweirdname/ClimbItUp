@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createWall, WALL } from './wall.js';
+import { createWall, WALL, HOLD_TYPES } from './wall.js';
 import { Climber, LIMBS, isHand } from './climber.js';
 import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
@@ -10,7 +10,12 @@ const CHARACTERS = [
   ['Megan', 'Megan.glb'], ['Sophie', 'Sophie.glb'], ['Erika Archer', 'ErikaArcher.glb'],
   ['Ninja', 'Ninja.glb'], ['Amy', 'Amy.glb'], ['X Bot (testpop)', 'XBot.glb'], ['Stokpoppetje', 'stick'],
 ];
-const charFile = new URLSearchParams(location.search).get('char') || 'Megan.glb';
+const params = new URLSearchParams(location.search);
+const charFile = params.get('char') || 'Megan.glb';
+// Wand: natuurlijk (vrij klimmen, alle grepen) of met routes (kleur = route)
+const WALLS = [['natural', 'Natuurlijk'], ['routes', 'Routes (experimenteel)'], ['mixed', 'Gemengd (experimenteel)']];
+const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wall') : 'natural';
+const seed = +(params.get('seed') || 7);
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -49,15 +54,61 @@ sun.shadow.camera.bottom = -4;
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
-const wall = createWall(scene);
+const wall = createWall(scene, { mode: wallMode, seed, char: charFile });
+const hasRoutes = wall.routes.length > 0;
+let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
+let routeOnly = hasRoutes; // zoals boulderen: alleen grepen van je eigen route
+const startHolds = () => (route ? route.start : wall.startFor(charFile));
 const climber = charFile === 'stick' ? new Climber(scene) : new RigClimber(scene, charFile);
-climber.reset(wall.start);
+climber.reset(startHolds());
 
-// Keuzelijst: ander personage = pagina herladen met ?char=...
+// Keuzelijsten: ander personage of andere wand = pagina herladen (de wand wordt opnieuw gebouwd)
+function reloadWith(key, value) {
+  params.set(key, value);
+  if (key === 'wall') params.delete('route');
+  location.search = params.toString();
+}
 const charSel = document.getElementById('char');
 for (const [label, file] of CHARACTERS) charSel.add(new Option(label, file, false, file === charFile));
-charSel.onchange = () => { location.search = '?char=' + encodeURIComponent(charSel.value); };
-charSel.addEventListener('keydown', (e) => e.stopPropagation()); // Q/E/A/D niet naar het spel sturen
+charSel.onchange = () => reloadWith('char', charSel.value);
+const wallSel = document.getElementById('wall');
+for (const [key, label] of WALLS) wallSel.add(new Option(label, key, false, key === wallMode));
+wallSel.onchange = () => reloadWith('wall', wallSel.value);
+
+// Routekeuze (alleen bij een wand met routes) + legende
+const routeSel = document.getElementById('route');
+document.getElementById('routePick').style.display = hasRoutes ? '' : 'none';
+document.getElementById('routeOnlyPick').style.display = hasRoutes ? '' : 'none';
+for (const r of wall.routes) routeSel.add(new Option(`${r.name} – ${r.grade} (${r.label})`, r.index, false, r === route));
+routeSel.onchange = () => {
+  route = wall.routes[+routeSel.value];
+  params.set('route', route.index);
+  history.replaceState(null, '', '?' + params);
+  applyRouteLook();
+  restart();
+};
+// Q/E/A/D en pijltjes niet naar het spel sturen terwijl een keuzelijst open is
+for (const el of [charSel, wallSel, routeSel]) el.addEventListener('keydown', (e) => e.stopPropagation());
+const onlyBox = document.getElementById('routeOnly');
+onlyBox.onchange = () => { routeOnly = onlyBox.checked; applyRouteLook(); };
+const dot = (color) => `<i style="background:#${color.toString(16).padStart(6, '0')}"></i>`;
+document.getElementById('legend').innerHTML = hasRoutes
+  ? wall.routes.map((r) => `<span>${dot(r.color)}${r.name} ${r.grade}</span>`).join('')
+  : Object.values(HOLD_TYPES).map((t) => `<span>${dot(t.color)}${t.label}</span>`).join('');
+document.getElementById('shapes').textContent = hasRoutes
+  ? 'Kleur = route · vorm = soort greep: bol = jug, balkje = richel, klein balkje = crimp, platte bol = sloper, brede balk = top'
+  : 'Vrij klimmen: alle grepen mogen. Kleur = soort greep (jug = makkelijk, crimp en sloper = zwaar).';
+// Grepen van andere routes doorschijnend tonen als je alleen je eigen route mag gebruiken
+function applyRouteLook() {
+  for (const h of wall.holds) {
+    const mine = !routeOnly || h.route === route.index;
+    h.mesh.material.opacity = mine ? 1 : 0.28;
+    h.mesh.material.depthWrite = mine;
+    h.mesh.castShadow = mine;
+  }
+}
+if (hasRoutes) applyRouteLook();
+const allowed = (hold) => !routeOnly || hold.route === route.index;
 const holdMeshes = wall.holds.map((h) => h.mesh);
 
 // ---------- HUD ----------
@@ -86,7 +137,8 @@ const KEYMAP = { q: 'lh', e: 'rh', a: 'lf', d: 'rf', 1: 'lh', 2: 'rh', 3: 'lf', 
 let time = 0, best = 0;
 
 function restart() {
-  climber.reset(wall.start);
+  climber.reset(startHolds());
+  best = 0;
   selected = null;
   time = 0;
   showMsg('');
@@ -114,6 +166,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   const hold = pickHold();
   if (!hold) return;
+  if (!allowed(hold)) return toast(`Die greep hoort niet bij route ${route.name}`);
   let limb = selected;
   if (!limb) {
     limb = climber.autoPick(hold);
@@ -163,6 +216,7 @@ function updateDebug(dt) {
   }).join(' ');
   $('debug').innerHTML =
     row('versie', `<b>${VERSION}</b>`) +
+    row('wand', `${wallMode} · seed ${seed}` + (wall.info.fillers != null ? ` · +${wall.info.fillers} grepen · ${wall.info.ms} ms` : '')) +
     row('fps', fps.toFixed(0)) +
     row('toestand', climber.state) +
     row('kracht', climber.stamina.toFixed(1)) +
@@ -177,22 +231,26 @@ function updateDebug(dt) {
 }
 
 // ---------- Greep-markering ----------
-const GREEN = new THREE.Color(0x2fbf4f), RED = new THREE.Color(0xd03030), BLACK = new THREE.Color(0);
+const WHITE = new THREE.Color(0xffffff), RED = new THREE.Color(0xd03030), BLACK = new THREE.Color(0);
 function updateHighlights() {
   hovered = climber.state === 'climbing' ? pickHold() : null;
   for (const h of wall.holds) {
     const mat = h.mesh.material;
     let color = BLACK, intensity = 0;
-    if (climber.state === 'climbing') {
+    // Grepen hebben nu routekleuren: bereikbaar = wit oplichten, niet bereikbaar = rood
+    if (climber.state === 'climbing' && allowed(h)) {
       if (selected && climber.check(selected, h).ok) {
-        color = GREEN;
-        intensity = 0.45;
+        color = WHITE;
+        intensity = 0.35;
       }
       if (h === hovered) {
         const ok = selected ? climber.check(selected, h).ok : !!climber.autoPick(h);
-        color = ok ? GREEN : RED;
-        intensity = 0.9;
+        color = ok ? WHITE : RED;
+        intensity = ok ? 0.6 : 0.9;
       }
+    } else if (h === hovered) {
+      color = RED;
+      intensity = 0.6;
     }
     mat.emissive.copy(color);
     mat.emissiveIntensity = intensity;
@@ -202,6 +260,7 @@ function updateHighlights() {
 
 // ---------- Loop ----------
 const clock = new THREE.Clock();
+let overview = false;
 let wasLoading = false;
 function frame() {
   const dt = Math.min(clock.getDelta(), 1 / 30);
@@ -230,11 +289,13 @@ function frame() {
 
   updateHighlights();
 
-  // Camera volgt de klimmer
-  const desired = new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);
-  const newTarget = controls.target.clone().lerp(desired, 1 - Math.exp(-3 * dt));
-  camera.position.add(newTarget.clone().sub(controls.target));
-  controls.target.copy(newTarget);
+  // Camera volgt de klimmer (niet in het overzicht van de hele wand, zie game.overview)
+  if (!overview) {
+    const desired = new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);
+    const newTarget = controls.target.clone().lerp(desired, 1 - Math.exp(-3 * dt));
+    camera.position.add(newTarget.clone().sub(controls.target));
+    controls.target.copy(newTarget);
+  }
   controls.update();
   sun.position.set(climber.hip.x + 4, climber.hip.y + 8, 8);
   sun.target.position.set(climber.hip.x, climber.hip.y, 0);
@@ -263,10 +324,68 @@ function frame() {
 }
 frame();
 
+// Test: speel de beta van de computerklimmer af in het échte spel, met het echte personage en zijn
+// echte schouders, kracht en balans. Geeft terug waar het misloopt (of dat de top gehaald is).
+// Werkt ook als het browserpaneel verborgen is (stapt de simulatie zelf).
+async function replayBeta(beta = wall.betaFor(charFile), { settle = 1.2, dt = 1 / 30 } = {}) {
+  if (climber.loading) await climber.loading;
+  if (!beta) return { ok: false, reason: 'geen beta voor dit personage' };
+  restart();
+  const still = { x: 0, y: 0 };
+  const step = (secs) => { for (let t = 0; t < secs; t += dt) climber.update(dt, still); };
+  step(settle);
+  let low = 100;
+  const err = { hand: 0, foot: 0 }; // grootste afstand pols/enkel ↔ greep (cm), zichtbare echtheid
+  const measure = () => {
+    if (!climber.limbError) return;
+    for (const n of LIMBS) {
+      const k = isHand(n) ? 'hand' : 'foot';
+      err[k] = Math.max(err[k], Math.round(climber.limbError(n) * 100));
+    }
+  };
+  const result = (o) => ({ ...o, of: beta.length, minStamina: +low.toFixed(1), errCm: err });
+  for (let i = 0; i < beta.length; i++) {
+    const [n, hold, wait] = beta[i];
+    const res = climber.startMove(n, hold);
+    if (!res.ok) return result({ ok: false, at: i, limb: n, hold: hold.id, y: +hold.pos.y.toFixed(2), reason: res.reason });
+    for (let t = 0; climber.limbs[n].move && t < 5; t += dt) climber.update(dt, still);
+    step(wait ?? settle); // rusten zoals de computerklimmer plande
+    low = Math.min(low, climber.stamina);
+    if (climber.state !== 'climbing') return result({ ok: climber.state === 'top', at: i, state: climber.state, reason: climber.fallReason });
+    measure();
+  }
+  return result({ ok: false, reason: 'beta af, maar top niet bereikt' });
+}
+
 // handig om te debuggen in de console
 window.game = {
-  climber, wall, scene, camera, controls, isHand,
+  climber, wall, scene, camera, controls, isHand, replayBeta,
   render: () => renderer.render(scene, camera),
+  // bijgezette grepen (wandcontrole) met een witte ring tonen, om ze te kunnen beoordelen
+  markFillers: (on = true) => {
+    if (!window._fillerRings) {
+      window._fillerRings = new THREE.Group();
+      const geo = new THREE.TorusGeometry(0.13, 0.012, 6, 24), mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      for (const h of wall.holds.filter((x) => x.role === 'filler')) {
+        const ring = new THREE.Mesh(geo, mat);
+        ring.position.copy(h.pos).setZ(0.09);
+        window._fillerRings.add(ring);
+      }
+      scene.add(window._fillerRings);
+    }
+    window._fillerRings.visible = on;
+  },
+  // hele wand in beeld (voor screenshots); game.overview(false) = weer de klimmer volgen
+  overview: (on = true) => {
+    overview = on;
+    controls.maxDistance = on ? 30 : 12;
+    if (on) {
+      camera.position.set(0, 6.4, 15.5);
+      controls.target.set(0, 6.3, 0);
+    }
+    controls.update();
+    renderer.render(scene, camera);
+  },
   // camera direct op de klimmer richten (voor testen)
   look: () => {
     const t = new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);

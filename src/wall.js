@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { generateRoutes } from './routes.js';
+import { HOLD_TYPES, TOP_Y } from './holds.js';
+import { naturalLayout, makeClimbable } from './naturalWall.js';
+import { uniqueBodies } from './bodies.js';
+export { HOLD_TYPES };
 
 // Kleine, voorspelbare random-generator zodat dezelfde seed dezelfde route geeft.
 export function makeRng(seed) {
@@ -11,15 +16,8 @@ export function makeRng(seed) {
   };
 }
 
-export const WALL = { width: 4.4, height: 12.6, topY: 12.15 };
-
-export const HOLD_TYPES = {
-  jug:    { color: 0xf28c28, grip: 0.5, label: 'jug' },
-  edge:   { color: 0x3fbf5f, grip: 1.0, label: 'richel' },
-  crimp:  { color: 0x3b7bd8, grip: 1.6, label: 'crimp' },
-  sloper: { color: 0x9b59b6, grip: 1.3, label: 'sloper' },
-  top:    { color: 0xffd23f, grip: 0.4, label: 'top' },
-};
+export const WALL = { width: 4.4, height: 12.6, topY: TOP_Y };
+const NEUTRAL = 0x9a948c; // grijs: greep die bij geen route hoort
 
 function holdGeometry(type) {
   switch (type) {
@@ -42,7 +40,8 @@ function holdGeometry(type) {
   }
 }
 
-export function createWall(scene, seed = 7) {
+// mode: 'natural' = vrije wand (alle grepen, kleur = soort greep), 'routes'/'mixed' = routes (kleur = route)
+export function createWall(scene, { mode = 'natural', seed = 7, char = '' } = {}) {
   const rand = makeRng(seed);
   const group = new THREE.Group();
   scene.add(group);
@@ -133,50 +132,71 @@ export function createWall(scene, seed = 7) {
     scene.add(rock);
   }
 
-  // --- Grepen ---
+  // --- Grepen: per route één kleur (zoals in een klimzaal); de vorm toont het soort greep ---
   const holds = [];
-  function addHold(x, y, type) {
+  function addHold(x, y, type, color, routeIndex, rot) {
     const { geo, depth } = holdGeometry(type);
-    const mat = new THREE.MeshStandardMaterial({ color: HOLD_TYPES[type].color, roughness: 0.6 });
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.6, transparent: true });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, depth / 2);
-    if (type !== 'top') mesh.rotation.z = (rand() - 0.5) * 0.5;
+    if (type !== 'top') mesh.rotation.z = rot ?? (rand() - 0.5) * 0.5;
     mesh.castShadow = true;
     group.add(mesh);
-    const hold = { id: holds.length, type, pos: mesh.position.clone(), mesh, grip: HOLD_TYPES[type].grip };
+    const hold = { id: holds.length, type, pos: mesh.position.clone(), mesh, grip: HOLD_TYPES[type].grip, route: routeIndex };
     mesh.userData.hold = hold;
     holds.push(hold);
     return hold;
   }
 
-  const start = {
-    lh: addHold(-0.22, 1.85, 'jug'),
-    rh: addHold(0.22, 1.85, 'jug'),
-    lf: addHold(-0.2, 0.32, 'edge'),
-    rf: addHold(0.2, 0.32, 'edge'),
-  };
-  const top = addHold(0, WALL.topY, 'top');
-
-  const tooClose = (x, y) => holds.some((h) => Math.hypot(h.pos.x - x, h.pos.y - y) < 0.38);
-  for (let y = 0.6; y < WALL.topY - 0.2; y += 0.32 + rand() * 0.08) {
-    const count = 2 + (rand() < 0.5 ? 1 : 0);
-    for (let k = 0; k < count; k++) {
-      for (let tries = 0; tries < 20; tries++) {
-        const x = (rand() * 2 - 1) * 1.7;
-        const yy = y + (rand() - 0.5) * 0.1;
-        if (tooClose(x, yy)) continue;
-        const h = y / WALL.topY;
-        const w = { jug: 0.55 - 0.35 * h, edge: 0.3, crimp: 0.08 + 0.25 * h, sloper: 0.07 + 0.08 * h };
-        let r = rand() * (w.jug + w.edge + w.crimp + w.sloper);
-        let type = 'jug';
-        for (const t of ['jug', 'edge', 'crimp', 'sloper']) {
-          if ((r -= w[t]) <= 0) { type = t; break; }
-        }
-        addHold(x, yy, type);
-        break;
-      }
+  if (mode === 'natural') {
+    // De allereerste wand (seed 7) of een andere seed; daarna gecontroleerd en waar nodig aangevuld,
+    // zodat elk volwassen personage de top kan halen. Een kind (Amy) krijgt er alleen extra grepen
+    // bij als je met haar klimt, anders zou de wand voor iedereen overvol worden.
+    const t0 = performance.now();
+    const L = naturalLayout(rand);
+    const fillRand = makeRng(seed * 7919 + 13);
+    const bodies = uniqueBodies();
+    const fix = makeClimbable(L.holds, L.start, L.top, fillRand, { bodies: bodies.filter((b) => !b.kid) });
+    const mine = bodies.find((b) => b.kid && b.keys.includes(char));
+    if (mine) {
+      const extra = makeClimbable(L.holds, L.start, L.top, fillRand, { bodies: [mine] });
+      Object.assign(fix.starts, extra.starts);
+      Object.assign(fix.betas, extra.betas);
+      fix.fillers += extra.fillers;
+      fix.report.push(...extra.report);
     }
+    const made = L.holds.map((h) => {
+      const m = addHold(h.x, h.y, h.type, HOLD_TYPES[h.type].color, -1, h.rot);
+      m.role = h.role;
+      return m;
+    });
+    const toHolds = (st) => st && Object.fromEntries(Object.entries(st).map(([n, i]) => [n, made[i]]));
+    return {
+      mode, seed, group, holds: made, routes: [], top: made[L.top], start: toHolds(L.start),
+      startFor: (key) => toHolds(fix.starts[key]) || toHolds(L.start),
+      betaFor: (key) => fix.betas[key] && fix.betas[key].map(([n, i, ...rest]) => [n, made[i], ...rest]),
+      info: { fillers: fix.fillers, ms: Math.round(performance.now() - t0), report: fix.report },
+    };
   }
 
-  return { group, holds, start, top };
+  // Eén natuurlijke wand; routes zijn uitgezet door een "routebouwer" (zie routes.js).
+  // Grepen die bij geen route horen zijn grijs (vrij klimmen).
+  const gen = generateRoutes(rand);
+  const made = gen.holds.map((h) =>
+    addHold(h.x, h.y, h.type, h.route >= 0 ? gen.routes[h.route].def.color : NEUTRAL, h.route));
+  const routes = gen.routes.map((r, ri) => ({
+    ...r.def,
+    index: ri,
+    holds: made.filter((h) => h.route === ri),
+    start: Object.fromEntries(Object.entries(r.start).map(([n, i]) => [n, made[i]])),
+    top: made[r.top],
+    beta: r.beta && r.beta.map(([n, i]) => [n, made[i]]),
+    fillers: r.fillers,
+    checkpoints: r.checkpoints,
+  }));
+
+  return {
+    mode, seed, group, holds, routes, start: routes[0].start, top: routes[0].top,
+    startFor: () => routes[0].start, betaFor: () => null, info: {},
+  };
 }

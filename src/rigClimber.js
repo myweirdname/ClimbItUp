@@ -6,6 +6,7 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Climber, LIMBS, isHand } from './climber.js';
+import { BODIES } from './bodies.js';
 import {
   wp, twoBoneIK, swingJoint, keepOut, aim, wristTarget, footTargets, findBones, grip, limitTwist,
 } from './rig.js';
@@ -51,6 +52,11 @@ export class RigClimber extends Climber {
     this.character = character;
     this.B = findBones(character);
     this.setBody(this.measureBody());
+    // De wandcontrole rekent met de maten uit bodies.js: waarschuw als het model daar niet meer bij past
+    const known = BODIES[file];
+    if (known && Math.abs(known.len.lh - this.body.len.lh) + Math.abs(known.off.rh.y - this.body.off.rh.y) > 0.01) {
+      console.warn(`Lichaamsmaten van ${file} wijken af van bodies.js – pas de tabel aan`, this.body);
+    }
 
     this.mixer = new THREE.AnimationMixer(character);
     const clipOf = async (f) => {
@@ -113,7 +119,17 @@ export class RigClimber extends Climber {
     this.comVel.set(0, 0, 0);
   }
 
-  // Waar zitten schouder/heupgewricht echt (voor de reikregels)
+  // Hoe ver zit de pols/enkel van het personage van waar hij op de greep hoort? (testmaat: echtheid)
+  limbError(n) {
+    const l = this.limbs[n];
+    if (!this.ready || !l.hold) return 0;
+    const PAIR = { lh: 'rh', rh: 'lh', lf: 'rf', rf: 'lf' };
+    const shared = this.limbs[PAIR[n]].hold === l.hold;
+    const want = isHand(n) ? wristTarget(l.hold, SIDE[n], shared) : footTargets(l.hold, SIDE[n], shared).ankle;
+    return wp(this.B[n][2]).distanceTo(want);
+  }
+
+  // Waar zitten schouder/heupgewricht echt (voor kracht en de keuze van het ledemaat)
   rootPos(name) {
     return this.ready ? wp(this.B[name][0]) : super.rootPos(name);
   }
