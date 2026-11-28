@@ -7,7 +7,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { createWall } from '../src/wall.js';
 import { Climber, contactPoint } from '../src/climber.js';
-import { wp, twoBoneIK, swingJoint, keepOut, aim, wristTarget, footTargets, findBones, grip } from './rig.js';
+import { wp, twoBoneIK, swingJoint, keepOut, aim, wristTarget, footTargets, findBones, grip, limitTwist } from './rig.js';
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -254,12 +254,25 @@ function pose(dt) {
     character.updateMatrixWorld(true);
     for (const n of ['lh', 'rh']) if (goal[n]) twoBoneIK(...B[n], goal[n].wrist);
   }
+  // bovenarm kan maar beperkt om zijn as draaien
+  for (const n of ['lh', 'rh']) {
+    if (!goal[n]) continue;
+    limitTwist(B[n][0], B.bind.get(B[n][0]), THREE.MathUtils.degToRad(70));
+    twoBoneIK(...B[n], goal[n].wrist);
+  }
   for (const n of ['lf', 'rf']) {
     const [up, low, foot, toe] = B[n];
     if (goal[n]) {
       twoBoneIK(up, low, foot, goal[n].ankle);
-      // knie naar buiten en van de wand af (kikkerstand), voet blijft staan
-      swingJoint(up, low, foot, new THREE.Vector3(SIDE[n] * 0.7, 0.2, 1), 0.7);
+      // Knie naar buiten en van de wand af (kikkerstand) – alleen zoveel als het been gebogen is:
+      // bij een gestrekt been zou dat enkel het dijbeen om zijn as draaien ("uit de kom").
+      const reach = wp(up).distanceTo(wp(foot)) / bodySizes.len[n];
+      const bend = THREE.MathUtils.clamp((0.97 - reach) / 0.3, 0, 1);
+      swingJoint(up, low, foot, new THREE.Vector3(SIDE[n] * 0.7, 0.2, 1), 0.7 * bend);
+      // Gewrichtsgrenzen: dijbeen max ±40° om zijn as, knie is een scharnier (±10°)
+      limitTwist(up, B.bind.get(up), THREE.MathUtils.degToRad(40));
+      limitTwist(low, B.bind.get(low), THREE.MathUtils.degToRad(10));
+      twoBoneIK(up, low, foot, goal[n].ankle); // voet weer precies op de greep
       aim(foot, toe, goal[n].toe.clone().sub(wp(foot)));
     } else {
       keepOut(up, low, 0.12);

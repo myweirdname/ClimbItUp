@@ -72,6 +72,21 @@ export function aim(bone, child, dir, amount = 1) {
   rotateWorld(bone, new THREE.Quaternion().slerp(q, amount));
 }
 
+// Draaiing van een bot om zijn eigen lengteas (lokale Y bij Mixamo) t.o.v. de rustpositie, in radialen
+export function twistOf(bone, bind) {
+  const rel = bind.clone().invert().multiply(bone.quaternion);
+  return 2 * Math.atan2(rel.y, rel.w);
+}
+// Begrens die draaiing tot ±max (gewrichten kunnen maar beperkt om hun as draaien)
+export function limitTwist(bone, bind, max) {
+  const t = twistOf(bone, bind);
+  const wrapped = Math.atan2(Math.sin(t), Math.cos(t));
+  if (Math.abs(wrapped) <= max) return;
+  const fix = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.sign(wrapped) * max - wrapped);
+  bone.quaternion.multiply(fix);
+  bone.updateMatrixWorld(true);
+}
+
 // ---------- Grepen ----------
 export const holdBox = (hold) => new THREE.Box3().setFromObject(hold.mesh);
 
@@ -102,6 +117,9 @@ export function findBones(character) {
     lf: [g('LeftUpLeg'), g('LeftLeg'), g('LeftFoot'), g('LeftToeBase')],
     rf: [g('RightUpLeg'), g('RightLeg'), g('RightFoot'), g('RightToeBase')],
   };
+  // rustpositie (T-pose) van arm- en beenbotten, om draaiing om de eigen as te kunnen begrenzen
+  B.bind = new Map();
+  for (const n of ['lh', 'rh', 'lf', 'rf']) for (const bone of B[n]) if (bone) B.bind.set(bone, bone.quaternion.clone());
   for (const [k, s] of [['lh', 'Left'], ['rh', 'Right']]) {
     const chains = [];
     for (const f of FINGERS) {
