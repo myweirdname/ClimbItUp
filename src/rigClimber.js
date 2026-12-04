@@ -7,6 +7,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Climber, LIMBS, isHand } from './climber.js';
 import { BODIES } from './bodies.js';
+import { enableDQS } from './dqs.js';
 import {
   wp, twoBoneIK, swingJoint, keepOut, aim, wristTarget, footTargets, findBones, grip, limitTwist,
   pickSwivel, raiseClavicle, twistOf,
@@ -74,7 +75,10 @@ export class RigClimber extends Climber {
     this.leanNow = LEAN_FEET;
     this.fallVel = 0;
     // Houdingsregels (aan/uit om voor/na te kunnen meten met tools/poseAudit.js)
-    this.fix = { knee: true, elbow: true, clav: true };
+    this.fix = { knee: true, elbow: true, clav: true, dqs: true };
+    // hoeveel bovenarm/dij rond de eigen as mogen draaien t.o.v. de T-pose (meer = natuurlijkere elleboog/knie,
+    // maar met lineaire skinning gewrongen huid; met dual quaternion skinning kan er meer)
+    this.twistMax = { arm: DEG(65), leg: DEG(50) };
     this.swiv = {}; // vorige richting van elleboog/knie (voor vloeiende overgangen)
     this.hipVel = new THREE.Vector3();   // snelheid van de heup (gedempte veer)
     this.shortOff = new THREE.Vector3(); // lichaam bijgeschoven omdat de armen tekortschieten
@@ -96,6 +100,7 @@ export class RigClimber extends Climber {
     this.scene.add(character);
     this.character = character;
     this.B = findBones(character);
+    this.dqs = enableDQS(character); // huid zonder plooien aan schouder/heup (zie dqs.js)
     this.setBody(this.measureBody());
     // De wandcontrole rekent met de maten uit bodies.js: waarschuw als het model daar niet meer bij past
     const known = BODIES[file];
@@ -205,6 +210,7 @@ export class RigClimber extends Climber {
 
   update(dt, input) {
     if (!(dt > 0) || !this.ready) return;
+    this.dqs.on = this.fix.dqs;
     if (this.state === 'climbing') this.updatePlan(dt, input);
     this.mixer.update(dt);
     if (this.state === 'falling' || this.state === 'fallen') this.fallPose(dt);
@@ -308,7 +314,7 @@ export class RigClimber extends Climber {
       twoBoneIK(...B[n], goal[n].wrist);
       // Elleboog: omlaag en wat naar buiten/achter (zoals bij hangen en optrekken), niet als een kippenvleugel
       // opzij of omhoog; lukt dat niet zonder wand of romp te raken, dan stap voor stap meer naar buiten.
-      if (this.fix.elbow) this.swivel(n, B[n], ELBOW_DIRS[n], (p) => clearOfBody(p, 0.07), dt, DEG(65));
+      if (this.fix.elbow) this.swivel(n, B[n], ELBOW_DIRS[n], (p) => clearOfBody(p, 0.07), dt, this.twistMax.arm);
     }
 
     // Benen: voet op de greep. De klimmer kijkt naar de wand, dus een knie buigt anatomisch naar de wand toe;
@@ -320,7 +326,7 @@ export class RigClimber extends Climber {
         if (this.fix.knee) {
           limitTwist(low, B.bind.get(low), DEG(10));
           twoBoneIK(up, low, foot, goal[n].ankle);
-          this.swivel(n, B[n], KNEE_DIRS[n], (p) => p.z >= 0.1, dt, DEG(50));
+          this.swivel(n, B[n], KNEE_DIRS[n], (p) => p.z >= 0.1, dt, this.twistMax.leg);
         } else {
           const bend = THREE.MathUtils.clamp((0.97 - wp(up).distanceTo(wp(foot)) / this.len(n)) / 0.3, 0, 1);
           swingJoint(up, low, foot, new THREE.Vector3(SIDE[n] * 0.7, 0.2, 1), 0.7 * bend);

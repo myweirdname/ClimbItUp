@@ -41,6 +41,8 @@ export function measure(c, prevQ, prevHip) {
       const ref = perp(V(SIDE[n] * 0.3, -1, 0.6).normalize(), j.axis);
       out[n + 'Elbow'] = angleTo(j.dir, ref); // 0 = natuurlijk, 90 = dwars, 180 = omgekeerd
     }
+    // Kippenvleugel zoals klimmers hem kennen: elleboog is het hoogste punt van de arm en staat boven de schouder
+    out[n + 'Wing'] = e.y > s.y + 0.04 && e.y > w.y + 0.02 ? 1 : 0;
     out[n + 'ElbowWall'] = e.z;                  // elleboog in de wand?
     out[n + 'HandHead'] = w.distanceTo(head);    // hand door het gezicht?
     out[n + 'ArmTorso'] = Math.min(segDist(e, hips, head), segDist(w, hips, head)); // arm door de romp?
@@ -86,7 +88,8 @@ export function measure(c, prevQ, prevHip) {
 
 // Wat telt als "fout" (drempels bewust ruim: alleen echt vreemde dingen)
 const CHECKS = {
-  kippenvleugel: (m) => ['lh', 'rh'].some((n) => m[n + 'Elbow'] > 100),
+  kippenvleugel: (m) => ['lh', 'rh'].some((n) => m[n + 'Wing']),
+  elleboogVreemd: (m) => ['lh', 'rh'].some((n) => m[n + 'Elbow'] > 100), // oude maat (onbetrouwbaar bij arm schuin omhoog)
   elleboogInWand: (m) => ['lh', 'rh'].some((n) => m[n + 'ElbowWall'] < 0.04),
   handDoorHoofd: (m) => ['lh', 'rh'].some((n) => m[n + 'HandHead'] < 0.13),
   armDoorRomp: (m) => ['lh', 'rh'].some((n) => m[n + 'ArmTorso'] < 0.07),
