@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { generateRoutes } from './routes.js';
 import { HOLD_TYPES, TOP_Y } from './holds.js';
 import { naturalLayout, makeClimbable } from './naturalWall.js';
+import { pickStart } from './beta.js';
 import { uniqueBodies } from './bodies.js';
 export { HOLD_TYPES };
 
@@ -41,7 +42,7 @@ function holdGeometry(type) {
 }
 
 // mode: 'natural' = vrije wand (alle grepen, kleur = soort greep), 'routes'/'mixed' = routes (kleur = route)
-export function createWall(scene, { mode = 'natural', seed = 7, char = '' } = {}) {
+export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
   const rand = makeRng(seed);
   const group = new THREE.Group();
   scene.add(group);
@@ -150,20 +151,16 @@ export function createWall(scene, { mode = 'natural', seed = 7, char = '' } = {}
 
   if (mode === 'natural') {
     // De allereerste wand (seed 7) of een andere seed; daarna gecontroleerd en waar nodig aangevuld,
-    // zodat elk volwassen personage de top kan halen. Een kind (Amy) krijgt er alleen extra grepen
-    // bij als je met haar klimt, anders zou de wand voor iedereen overvol worden.
+    // zodat elk volwassen personage de top kan halen. Een kind (Amy) valt buiten die garantie
+    // (bewuste keuze: later misschien een personage met andere sterktes/niveau); zij krijgt alleen
+    // een startpositie die bij haar lengte past.
     const t0 = performance.now();
     const L = naturalLayout(rand);
-    const fillRand = makeRng(seed * 7919 + 13);
     const bodies = uniqueBodies();
-    const fix = makeClimbable(L.holds, L.start, L.top, fillRand, { bodies: bodies.filter((b) => !b.kid) });
-    const mine = bodies.find((b) => b.kid && b.keys.includes(char));
-    if (mine) {
-      const extra = makeClimbable(L.holds, L.start, L.top, fillRand, { bodies: [mine] });
-      Object.assign(fix.starts, extra.starts);
-      Object.assign(fix.betas, extra.betas);
-      fix.fillers += extra.fillers;
-      fix.report.push(...extra.report);
+    const fix = makeClimbable(L.holds, L.start, L.top, makeRng(seed * 7919 + 13), { bodies: bodies.filter((b) => !b.kid) });
+    for (const b of bodies.filter((x) => x.kid)) {
+      const st = pickStart(L.holds, b.body, L.start);
+      for (const k of b.keys) fix.starts[k] = st || L.start;
     }
     const made = L.holds.map((h) => {
       const m = addHold(h.x, h.y, h.type, HOLD_TYPES[h.type].color, -1, h.rot);

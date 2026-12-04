@@ -51,6 +51,44 @@ export function swingJoint(upper, lower, end, dir, amount) {
   rotateWorld(upper, _q.setFromAxisAngle(axis, ang));
 }
 
+// Kies voor elleboog/knie de eerste richting uit `dirs` (rond de lijn begin→eind) waarvoor ok(positie van het
+// gewricht) klopt (vrij van wand en lichaam) én test(richting) (bv. niet te sterk verdraaid). Lukt test nergens,
+// dan de eerste die ok is; lukt ook dat niet, de laatste. Past niets toe; geeft de richting terug (of null bij
+// een gestrekt ledemaat). Toepassen met swingJoint(..., richting, 1).
+export function pickSwivel(upper, lower, end, dirs, ok, test) {
+  const a = wp(upper), b = wp(lower), c = wp(end);
+  const axis = c.clone().sub(a).normalize();
+  const off = b.clone().sub(a);
+  const along = off.dot(axis);
+  const r = off.addScaledVector(axis, -along).length();
+  if (r < 0.01) return null;
+  const center = a.clone().addScaledVector(axis, along);
+  let last = null, fallback = null;
+  for (const d of dirs) {
+    const p = d.clone().addScaledVector(axis, -d.dot(axis));
+    if (p.lengthSq() < 1e-6) continue;
+    p.normalize();
+    last = p;
+    if (ok && !ok(center.clone().addScaledVector(p, r))) continue;
+    if (!fallback) fallback = p;
+    if (!test || test(p)) return p;
+  }
+  return fallback || last;
+}
+
+// Sleutelbeen: vanaf de rustpositie `bind` omhoog draaien met hoek `raise` (rad), zodat de schouder meegaat
+// als de arm boven het hoofd gaat (scapulohumeraal ritme: ~1/3 van de armheffing boven ~30°).
+export function raiseClavicle(clav, bind, raise) {
+  clav.quaternion.copy(bind);
+  clav.updateMatrixWorld(true);
+  if (raise <= 0) return;
+  const p = wp(clav), arm = wp(clav.children.find((x) => x.isBone) || clav);
+  const v = arm.sub(p).normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const to = v.clone().multiplyScalar(Math.cos(raise)).addScaledVector(up, Math.sin(raise)).normalize();
+  rotateWorld(clav, _q.setFromUnitVectors(v, to));
+}
+
 // Draai `bone` zodat `child` minstens op afstand minZ van de wand blijft.
 export function keepOut(bone, child, minZ) {
   const p = wp(bone), c = wp(child);
@@ -78,11 +116,16 @@ export function twistOf(bone, bind) {
   return 2 * Math.atan2(rel.y, rel.w);
 }
 // Begrens die draaiing tot ±max (gewrichten kunnen maar beperkt om hun as draaien)
+// Rond ±180° is niet te zeggen aan welke kant de grens ligt; dan blijven we aan de kant van het vorige beeld
+// (anders klapt het bot in één beeld van +max naar −max: zichtbaar "verspringen").
 export function limitTwist(bone, bind, max) {
   const t = twistOf(bone, bind);
   const wrapped = Math.atan2(Math.sin(t), Math.cos(t));
-  if (Math.abs(wrapped) <= max) return;
-  const fix = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.sign(wrapped) * max - wrapped);
+  const last = bone.userData.twist;
+  if (Math.abs(wrapped) <= max) { bone.userData.twist = wrapped; return; }
+  const side = last != null && Math.abs(wrapped) > Math.PI - 0.8 ? Math.sign(last) || 1 : Math.sign(wrapped);
+  bone.userData.twist = side * max;
+  const fix = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), side * max - wrapped);
   bone.quaternion.multiply(fix);
   bone.updateMatrixWorld(true);
 }
@@ -126,8 +169,10 @@ export function findBones(character) {
     rf: [g('RightUpLeg'), g('RightLeg'), g('RightFoot'), g('RightToeBase')],
   };
   // rustpositie (T-pose) van arm- en beenbotten, om draaiing om de eigen as te kunnen begrenzen
+  B.clav = { lh: g('LeftShoulder'), rh: g('RightShoulder') };
   B.bind = new Map();
   for (const n of ['lh', 'rh', 'lf', 'rf']) for (const bone of B[n]) if (bone) B.bind.set(bone, bone.quaternion.clone());
+  for (const bone of Object.values(B.clav)) if (bone) B.bind.set(bone, bone.quaternion.clone());
   for (const [k, s] of [['lh', 'Left'], ['rh', 'Right']]) {
     const chains = [];
     for (const f of FINGERS) {

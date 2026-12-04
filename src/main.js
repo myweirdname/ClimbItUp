@@ -4,6 +4,7 @@ import { createWall, WALL, HOLD_TYPES } from './wall.js';
 import { Climber, LIMBS, isHand } from './climber.js';
 import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
+import { KIDS } from './bodies.js';
 
 // Personages: echte (Mixamo) personages met animatie + IK, of ons eerste fysische stokpoppetje
 const CHARACTERS = [
@@ -54,7 +55,7 @@ sun.shadow.camera.bottom = -4;
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
-const wall = createWall(scene, { mode: wallMode, seed, char: charFile });
+const wall = createWall(scene, { mode: wallMode, seed });
 const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
 let routeOnly = hasRoutes; // zoals boulderen: alleen grepen van je eigen route
@@ -97,7 +98,8 @@ document.getElementById('legend').innerHTML = hasRoutes
   : Object.values(HOLD_TYPES).map((t) => `<span>${dot(t.color)}${t.label}</span>`).join('');
 document.getElementById('shapes').textContent = hasRoutes
   ? 'Kleur = route · vorm = soort greep: bol = jug, balkje = richel, klein balkje = crimp, platte bol = sloper, brede balk = top'
-  : 'Vrij klimmen: alle grepen mogen. Kleur = soort greep (jug = makkelijk, crimp en sloper = zwaar).';
+  : 'Vrij klimmen: alle grepen mogen. Kleur = soort greep (jug = makkelijk, crimp en sloper = zwaar).' +
+    (KIDS.includes(charFile) ? ' Let op: deze wand is gemaakt voor volwassenen; voor een kind is de top niet gegarandeerd.' : '');
 // Grepen van andere routes doorschijnend tonen als je alleen je eigen route mag gebruiken
 function applyRouteLook() {
   for (const h of wall.holds) {
