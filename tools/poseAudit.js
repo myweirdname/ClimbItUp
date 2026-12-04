@@ -199,15 +199,21 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   const worst = {}, popBones = {}, hitParts = {}, rom = {};
   const legs = { frames: 0, dij100: 0, enkelBoven: 0 }, hipZ = [];
   const byMove = new Map(); // per zet het slechtste beeld (voor het raster)
-  const stances = { n: 0, onmogelijk: 0, extreem: 0, eigen: 0, kikker: 0, kikkerOnm: 0, kikkerEigen: 0, waar: [] };
+  const stances = { n: 0, onmogelijk: 0, extreem: 0, eigen: 0, kikker: 0, kikkerOnm: 0, kikkerEigen: 0, waar: [],
+    // apart: standen met een enkel boven het heupgewricht (spelregel FOOT_ABOVE_HIP = stap 4) en zonder
+    hoog: 0, hoogOnm: 0, laagOnm: 0, laagWaar: [],
+    // bekken en rug (stap 3): hoe vaak ingedraaid / gekanteld, en de rughoeken
+    bekken: { gedraaid: 0, gekanteld: 0, rugGedraaid: 0, rugOpzij: 0 } };
   // voetstand per voet op een greep (einde rustfase); apart voor een been in kikkerstand (heup voorbij spreiden)
   const voet = { alle: { tenen: 0, binnen: 0, buiten: 0 }, kikkerBeen: { tenen: 0, binnen: 0, buiten: 0 },
     // gehaald? hoek tussen de echte voet (enkel → bal) en de gewenste richting van die stand; op de tenen is ~15–30°
     // normaal (voet steiler gezet zodat de tenen uit de wand blijven, placeFoot)
     afwijkingGem: { tenen: 0, binnen: 0, buiten: 0 }, afwijkingBoven30: { tenen: 0, binnen: 0, buiten: 0 } };
-  let prev = null, prevHip = null, last = null;
+  let prev = null, prevHip = null, last = null, lastF = 0;
+  const standBeelden = []; // beeldnummer aan het einde van elke rustfase (voor een raster van standen)
   const onFrame = (phase, i, fno) => {
     const { m, q } = measure(c, prev, prevHip);
+    lastF = fno;
     prev = q;
     prevHip = { pos: m.hipPos, vel: m.hipVel };
     last = m;
@@ -257,11 +263,23 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   const beyondOwn = (x) => x[1] > (x[1] - x[3]) * (L - 1) + TOL;
   const onStance = (i) => {
     if (!last) return;
+    standBeelden[i] = lastF;
     stances.n++;
     const lvl = Math.max(0, ...last.rom.map((x) => x[2]));
     if (lvl === 2) { stances.onmogelijk++; if (stances.waar.length < 12) stances.waar.push(i); }
     if (lvl >= 1) stances.extreem++;
     if (last.rom.some(beyondOwn)) stances.eigen++;
+    const high = ['lf', 'rf'].some((n) => last[n + 'OnHold'] && last[n + 'AnkleAboveHip'] > 0);
+    if (high) { stances.hoog++; if (lvl === 2) stances.hoogOnm++; }
+    else if (lvl === 2) { stances.laagOnm++; if (stances.laagWaar.length < 16) stances.laagWaar.push(i); }
+    if (c.anat) {
+      // bekken t.o.v. de wand: draaien (rond verticaal) en zijwaarts kantelen; rug t.o.v. het bekken
+      const P = c.anat.axes(c.B.hips), yaw = Math.atan2(-P.r.z, P.r.x) * DEG, roll = Math.asin(Math.max(-1, Math.min(1, P.r.y))) * DEG;
+      if (Math.abs(yaw) > 15) stances.bekken.gedraaid++;
+      if (Math.abs(roll) > 10) stances.bekken.gekanteld++;
+      if (last.ang && Math.abs(last.ang.spine.rot) > 10) stances.bekken.rugGedraaid++;
+      if (last.ang && Math.abs(last.ang.spine.lat) > 10) stances.bekken.rugOpzij++;
+    }
     // kikkerstand = heup gebogen en ver gespreid (spreiden voorbij de norm)
     const frog = last.rom.filter((x) => x[0].endsWith('heup.spreiden'));
     if (frog.length) {
@@ -305,12 +323,32 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       extreemPct: +(100 * stances.extreem / Math.max(stances.n, 1)).toFixed(1), lenig: L,
       voorbijEigenPct: +(100 * stances.eigen / Math.max(stances.n, 1)).toFixed(1),
       kikker: `${stances.kikker} (onmogelijk ${stances.kikkerOnm}, voorbij eigen bereik ${stances.kikkerEigen})`,
-      onmogelijkBij: stances.waar },
+      onmogelijkBij: stances.waar,
+      // doel van stap 3: standen ZONDER enkel boven het heupgewricht (met = spelregel, stap 4)
+      zonderHoog: { aantal: stances.n - stances.hoog, onmogelijk: stances.laagOnm,
+        onmogelijkPct: +(100 * stances.laagOnm / Math.max(stances.n - stances.hoog, 1)).toFixed(1), bij: stances.laagWaar },
+      metHoog: { aantal: stances.hoog, onmogelijk: stances.hoogOnm },
+      bekken: stances.bekken },
     voetstand: voet,
     benen: { beelden: legs.frames, dijVerdraaidPct: +(100 * legs.dij100 / Math.max(legs.frames, 1)).toFixed(1),
       enkelBovenHeupPct: +(100 * legs.enkelBoven / Math.max(legs.frames, 1)).toFixed(1) },
     heupWandCm: { p10: Math.round(100 * quant(hipZ, 0.1)), mediaan: Math.round(100 * quant(hipZ, 0.5)), p90: Math.round(100 * quant(hipZ, 0.9)) },
-    bereik, slechtste, voorbeelden: worst, verspringt: popBones, doorGreepDeel: hitParts,
+    bereik, slechtste, voorbeelden: worst, verspringt: popBones, doorGreepDeel: hitParts, standBeelden,
+  };
+}
+
+// Korte samenvatting van een audit (de cijfers die stap 3 opvolgt), rust/zet waar het per beeld is
+export function kort(r) {
+  const s = r.standen, rz = (k) => `${r.rust[k]}/${r.zet[k]}`;
+  return {
+    onmogelijkZonderHoog: `${s.zonderHoog.onmogelijk}/${s.zonderHoog.aantal} (${s.zonderHoog.onmogelijkPct}%)`,
+    onmogelijkMetHoog: `${s.metHoog.onmogelijk}/${s.metHoog.aantal}`, standenOnmogelijk: s.onmogelijkPct, kikker: s.kikker,
+    bekken: s.bekken, ernstUiterst: `${r.ernst.rust.uiterst.totaal}/${r.ernst.zet.uiterst.totaal}`,
+    ernstNorm: `${r.ernst.rust.norm.totaal}/${r.ernst.zet.norm.totaal}`,
+    onmogelijk: rz('onmogelijk'), dijVerdraaid: rz('dijVerdraaid'), knieNaarBinnen: rz('knieNaarBinnen'),
+    knieAchterstevoren: rz('knieAchterstevoren'), armDoorRomp: rz('armDoorRomp'), doorWand: rz('doorWand'),
+    doorGreep: rz('doorGreep'), knieInWand: rz('knieInWand'), verspringen: rz('verspringen'), schokt: rz('lichaamSchokt'),
+    heupWand: r.heupWandCm, slechtste: r.slechtste.slice(0, 3).map((x) => `zet ${x.zet} ${x.fase} ${x.score}: ${x.waarom}`),
   };
 }
 

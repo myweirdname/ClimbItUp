@@ -8,12 +8,13 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Climber, LIMBS, isHand } from './climber.js';
 import { BODIES } from './bodies.js';
 import { enableDQS } from './dqs.js';
-import { Anatomy, ROM, LENIG } from './anatomy.js';
+import { Anatomy, ROM, LENIG, WANT_W } from './anatomy.js';
 import { HOLD_RADIUS } from './holds.js';
 import {
   wp, twoBoneIK, keepOut, aim, wristTarget, footTargets, findBones, grip, raiseClavicle, rotateWorld, penetration,
   GRIP_FINGERS, gripThumb, footSize, FOOT_VARIANTS,
 } from './rig.js';
+import { measureTorso, solveStance, bodyAt, frameTurn, NEUTRAL } from './stance.js';
 
 const ASSETS = new URL('../assets/', import.meta.url).href;
 const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
@@ -27,13 +28,6 @@ const LEAN_HANG = 0.0;       // zonder voeten recht onder de handen
 const IDLE_CALM = 0.6;       // animatie dempen voor rustig hangen
 const YAW = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 const X_AXIS = new THREE.Vector3(1, 0, 0);
-const Y_AXIS = new THREE.Vector3(0, 1, 0);
-// Draaien van het lichaam (rond de verticale as door het bekken): proberen om de paar beelden een paar hoeken en
-// kiezen de stand waarin armen en benen samen het minst ongemakkelijk zijn (kosten uit anatomy.js).
-// STAAT UIT (fix.yaw): na twee pogingen ruilde het vooral kikkerstand in voor knie naar binnen/arm door romp.
-const YAW_MAX = DEG_(50), YAW_STEP = DEG_(8), YAW_RATE = DEG_(70), YAW_EVERY = 3;
-const YAW_W = 0.6; // voorkeur om recht naar de wand te kijken (kost bij 30° draaien)
-function DEG_(d) { return (d * Math.PI) / 180; }
 const DEG = THREE.MathUtils.degToRad;
 const SWIVEL_RATE = 1.5 * Math.PI; // elleboog/knie draait hoogstens 270°/s naar een nieuwe stand
 const TWIST_RATE = 240;          // scheenbeen en hand draaien hoogstens zoveel °/s naar een nieuwe stand
@@ -70,6 +64,10 @@ function pathLift(from, to, holds, skip, pts, arc) {
   };
 }
 const SHORT_RATE = 10;   // 1/s: hoe snel het lichaam bijschuift als de armen tekortschieten
+const PEL_SMOOTH = 0.35; // s: hoe vloeiend bekken en rug naar de houding van een nieuwe stand gaan (stance.js)
+// Met de houdingsoplosser per stand draait een knie niet langs standen die meer dan zoveel graden (heup + knie samen)
+// buiten het menselijk bereik liggen (anders zwaait hij bij een omdraaiend bekken "achterlangs", dij 130° verdraaid)
+const PATH_HARD = 25;
 // Voetstand (tenen / binnenkant / buitenkant, zie footTargets in rig.js): gekozen per stand, niet per beeld.
 const FOOT_TURN = 0.5;       // s: zo lang draait een staande voet (rond de bal van de voet) naar een andere stand
 const FOOT_REDECIDE = 0.1;   // m: binnen dezelfde stand opnieuw kiezen als het heupdoel zoveel verschoof (pijltjes)
@@ -145,7 +143,10 @@ export class RigClimber extends Climber {
     this.fallVel = 0;
     // Houdingsregels (aan/uit om voor/na te kunnen meten met tools/poseAudit.js). Elleboog, knie, voet en hand
     // volgen altijd het anatomische gewrichtsmodel (anatomy.js).
-    this.fix = { yaw: false, clav: true, dqs: true, torso: true, look: true, space: true, feet: true };
+    // pelvis: bekken + rug per stand samen met armen en benen opgelost (stance.js); uit = bekken vierkant naar de wand
+    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, feet: true, pelvis: true };
+    this.stance = null;  // houding van de huidige stand (solveStance): par, voetstanden, knie-/elleboogdoelen
+    this.pel = null;     // bekken/rug zoals ze nu staan (vloeiend naar stance.par)
     this.footVar = {};   // voetstand per voet: { hold, shared, from, to (psi in graden), t (0..1 draaien) }
     this.footCost = {};  // laatste kosten per voetstand (om te testen)
     this.stanceRefs = null; // grepen (of bestemmingen) van de 4 ledematen bij de laatste voetkeuze
@@ -160,9 +161,6 @@ export class RigClimber extends Climber {
     this.shortOff = new THREE.Vector3(); // lichaam bijgeschoven omdat de armen tekortschieten
     this.outGoal = 0;
     this.outVel = 0;
-    this.yaw = 0;        // draaiing van het lichaam rond de verticale as (rad)
-    this.yawGoal = 0;
-    this.yawTick = 0;
     this.bodyOut = 0;     // lichaam weg van de wand geleund om ruimte te maken (knie, arm, romp vs grepen)
     this.obstacles = [];  // grepen van de wand (main.js zet ze), om er niet door te gaan
     this.loading = this.loadCharacter(file).catch((e) => { this.loadError = e.message; console.error(e); });
@@ -190,6 +188,7 @@ export class RigClimber extends Climber {
     // lenigheid: keuze in het menu (main.js zet this.lenig), anders die van het personage (LENIG), anders 1 = norm
     this.anat.lenig = this.lenig ?? LENIG[file] ?? 1;
     this.footSize = footSize(this.B); // voetmaten (enkel → bal, breedte) voor de voetstanden, in T-pose
+    this.torsoModel = measureTorso(this.B, this.anat); // romp (heup-/schoudergewrichten, rugketen) voor stance.js
     this.dqs = enableDQS(character); // huid zonder plooien aan schouder/heup (zie dqs.js)
     this.setBody(this.measureBody());
     // De wandcontrole rekent met de maten uit bodies.js: waarschuw als het model daar niet meer bij past
@@ -255,6 +254,9 @@ export class RigClimber extends Climber {
     this.footVar = {};
     this.footCost = {};
     this.stanceRefs = null;
+    this.stance = null;
+    this.pel = null;
+    this.stanceFrom = this.stanceMove = null;
     this.footHip = null;
     this.footConfirm = 0;
     this.wasMoving = false;
@@ -262,8 +264,6 @@ export class RigClimber extends Climber {
     this.hipVel.set(0, 0, 0);
     this.shortOff.set(0, 0, 0);
     this.bodyOut = this.outGoal = this.outVel = 0;
-    this.yaw = this.yawGoal = 0;
-    this.yawTick = 0;
     this.hipGoal.copy(this.hipTarget);
     this.leanNow = LEAN_FEET;
     this.fallVel = 0;
@@ -355,6 +355,12 @@ export class RigClimber extends Climber {
     // Gewicht verplaatst zich geleidelijk, als een gedempte veer: rustig optrekken en afremmen, geen schok
     // wanneer het doel plots verspringt (begin of einde van een zet).
     smoothDamp(this.hipGoal, this.hipVel, this.hipTarget, HIP_SMOOTH, dt);
+    const PAIR = { lh: 'rh', rh: 'lh', lf: 'rf', rf: 'lf' };
+    const holdOf = (n) => this.limbs[n].hold || (this.limbs[n].move && this.limbs[n].move.hold);
+    const sharedOf = (n) => { const h = holdOf(n); return !!h && holdOf(PAIR[n]) === h; }; // zelfde greep (matchen)
+    // Houding per stand (stance.js): bekken, rug en voetstand samen, vóór het lichaam geplaatst wordt
+    const pelvis = this.fix.pelvis && !!this.torsoModel;
+    if (pelvis) this.updateFeet(dt, holdOf, sharedOf);
 
     // Actief bovenlijf: bekken, rug en nek grotendeels in de neutrale (rechte) stand i.p.v. de slappe
     // hang-animatie (holle rug, hoofd achterover = "doorhangen alsof er geen spieren in zitten").
@@ -365,15 +371,26 @@ export class RigClimber extends Climber {
     this.leanNow += ((feetOn ? LEAN_FEET : LEAN_HANG) - this.leanNow) * (1 - Math.exp(-4 * dt));
     ch.quaternion.copy(YAW);
     ch.updateMatrixWorld(true);
-    const s = wp(B.lh[0]).add(wp(B.rh[0])).multiplyScalar(0.5).sub(wp(B.hips));
-    ch.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(X_AXIS, this.leanNow - Math.atan2(s.z, s.y)));
-    // Draaiing van het hele lichaam rond de verticale as (heup naar de wand, indraaien bij een kruiszet), zie chooseYaw
-    if (this.fix.yaw) ch.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(Y_AXIS, this.yaw));
+    let pz = HIP_Z, px = 0, py = 0;
+    if (pelvis) {
+      // Bekken precies zoals de oplosser het wil (draaien, kantelen, voor-achter), dan de borst t.o.v. het bekken,
+      // gelijk verdeeld over de rugwervelbotten (de draaiing van de borst is dan exact die van de oplossing)
+      const p = this.pelvisNow(dt), body = bodyAt(this.torsoModel, new THREE.Vector3(), p);
+      ch.quaternion.premultiply(frameTurn(this.anat.axes(B.hips), body.P));
+      ch.updateMatrixWorld(true);
+      const chain = this.torsoModel.chain;
+      const part = new THREE.Quaternion().slerp(frameTurn(this.anat.axes(this.anat.chest), body.T), 1 / chain.length);
+      for (const bone of chain) rotateWorld(bone, part);
+      [px, py, pz] = p;
+    } else {
+      const s = wp(B.lh[0]).add(wp(B.rh[0])).multiplyScalar(0.5).sub(wp(B.hips));
+      ch.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(X_AXIS, this.leanNow - Math.atan2(s.z, s.y)));
+    }
     ch.updateMatrixWorld(true);
     const hp = wp(B.hips);
-    ch.position.x += this.hipGoal.x - hp.x;
-    ch.position.y += this.hipGoal.y - hp.y;
-    ch.position.z += HIP_Z + this.bodyOut - hp.z;
+    ch.position.x += this.hipGoal.x + px - hp.x;
+    ch.position.y += this.hipGoal.y + py - hp.y;
+    ch.position.z += pz + this.bodyOut - hp.z;
     ch.updateMatrixWorld(true);
     let push = 0;
     for (const [bone, minZ] of B.body) push = Math.max(push, minZ - wp(bone).z);
@@ -382,10 +399,7 @@ export class RigClimber extends Climber {
     // Doelen per ledemaat: op de greep, of onderweg in een boog van de wand af
     const goal = {};
     let reach = null;
-    const PAIR = { lh: 'rh', rh: 'lh', lf: 'rf', rf: 'lf' };
-    const holdOf = (n) => this.limbs[n].hold || (this.limbs[n].move && this.limbs[n].move.hold);
-    const sharedOf = (n) => { const h = holdOf(n); return !!h && holdOf(PAIR[n]) === h; }; // zelfde greep (matchen)
-    this.updateFeet(dt, holdOf, sharedOf); // voetstand per stand: tenen / binnenkant / buitenkant
+    if (!pelvis) this.updateFeet(dt, holdOf, sharedOf); // voetstand per stand: tenen / binnenkant / buitenkant
     const feetAt = (n, hold, shared) => footTargets(hold, SIDE[n], shared, this.footPsi(n), this.footSize);
     for (const n of LIMBS) {
       const l = this.limbs[n];
@@ -459,11 +473,6 @@ export class RigClimber extends Climber {
         segDist(sh.clone().lerp(p, 0.5), torsoA, torsoB) >= 0.15 && segDist(p.clone().lerp(wr, 0.5), torsoA, torsoB) >= 0.14 &&
         penetration(sh, p, 0.05, holds).depth < 0.015 && penetration(p, wr, 0.04, holds, own(n)).depth < 0.015;
     };
-    if (this.fix.yaw && ++this.yawTick >= YAW_EVERY) { this.yawTick = 0; this.chooseYaw(goal); }
-    if (this.fix.yaw) {
-      const step = YAW_RATE * dt; // vloeiend (exponentieel) en hoogstens YAW_RATE
-      this.yaw += THREE.MathUtils.clamp((this.yawGoal - this.yaw) * (1 - Math.exp(-5 * dt)), -step, step);
-    }
     // Reikt een gestrekte arm net niet tot de greep, dan schuift het schouderblad mee (protractie/elevatie): het
     // sleutelbeen draait de schouder hoogstens 5 cm (en 20°) naar de greep, zoals bij een echte klimmer.
     if (this.fix.clav) {
@@ -492,7 +501,7 @@ export class RigClimber extends Climber {
       // onderarm en pols (hand op de greep), liefst laag, zonder wand, romp of greep te raken.
       const S = wp(B[n][0]), [l1, l2] = this.seg[n];
       const sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]),
-        { l1, l2, clear: (p) => armClear(n, p), prev: this.swiv[n], prevAnt: this.ant[n] });
+        { l1, l2, clear: (p) => armClear(n, p), prev: this.swiv[n], prevAnt: this.ant[n], ...this.wantOf(n) });
       if (sol) this.placeArm(n, S, goal[n].wrist, sol, dt);
     }
 
@@ -509,7 +518,8 @@ export class RigClimber extends Climber {
           penetration(p, ankle, 0.055, holds, own(n)).depth < 0.015;
         const toeLen = goal[n].toe.distanceTo(ankle);
         const toeDir = goal[n].toe.clone().sub(ankle).normalize();
-        const opts = { l1, l2, clear: legClear, prev: this.swiv[n], prevAnt: this.ant[n] };
+        const opts = { l1, l2, clear: legClear, prev: this.swiv[n], prevAnt: this.ant[n], ...this.wantOf(n),
+          ...(pelvis ? { pathHard: PATH_HARD } : {}) };
         const sol = this.anat.solveLeg(n, hipJ, ankle, toeDir, opts);
         let toeGoal = goal[n].toe;
         if (sol) {
@@ -518,7 +528,8 @@ export class RigClimber extends Climber {
           this.placeFoot(n, (sol.via || sol).toe, dt);
           // Laat deze heupstand geen menselijke beenhouding toe (bv. hoge voet, heup te dicht bij de wand)?
           // Zoek hoeveel verder van de wand de heup moet; makeSpace laat het lichaam daar vloeiend naartoe gaan.
-          if (this.limbs[n].hold && (sol.hard > 3 || !sol.ok)) this.legNeed = Math.max(this.legNeed, this.legRoom(n, hipJ, ankle, toeDir, opts));
+          // (Met de houdingsoplosser per stand niet: die koos de afstand tot de wand al samen met de benen.)
+          if (!pelvis && this.limbs[n].hold && (sol.hard > 3 || !sol.ok)) this.legNeed = Math.max(this.legNeed, this.legRoom(n, hipJ, ankle, toeDir, opts));
         } else {
           twoBoneIK(up, low, foot, ankle);
           aimFoot(foot, toe, toeGoal);
@@ -562,15 +573,19 @@ export class RigClimber extends Climber {
     this.wasMoving = moving;
     let confirm = false;
     if (this.footConfirm > 0 && (this.footConfirm -= dt) <= 0) confirm = true;
-    if (changed || moved || confirm) {
+    // Met de houdingsoplosser per stand (fix.pelvis) kiest stance.js de voetstand samen met bekken en rug; het lichaam
+    // staat dan waar de oplosser het zet, dus bevestigen met de echte heup is niet nodig.
+    const pelvis = this.fix.pelvis && !!this.torsoModel;
+    if (pelvis ? changed || moved : changed || moved || confirm) {
       this.stanceRefs = refs;
       this.footHip = this.hipTarget.clone();
+      if (pelvis) this.solveStanceNow(holdOf, sharedOf);
       for (const n of ['lf', 'rf']) {
         const h = holdOf(n);
         if (!h) { delete this.footVar[n]; continue; }
         const shared = sharedOf(n), fv = this.footVar[n];
         const same = fv && fv.hold === h && fv.shared === shared;
-        const pick = this.chooseFoot(n, h, shared, same ? fv.to : null);
+        const pick = pelvis ? this.stance.feet[n] ?? 0 : this.chooseFoot(n, h, shared, same ? fv.to : null);
         if (same) {
           if (pick !== fv.to) Object.assign(fv, { from: this.footPsi(n), to: pick, t: 0 });
           continue;
@@ -602,25 +617,88 @@ export class RigClimber extends Climber {
   // (zelfde geheugen als de beenoplosser in pose: een knie draait niet zomaar door de wand naar de andere kant), zodat
   // we alleen kiezen wat het been ook echt haalt. Bij matchen (twee voeten op één greep) altijd op de tenen: anders
   // kruisen de enkels.
+  // ---------- Houding per stand: bekken + rug (stance.js) ----------
+  // Bij een nieuwe stand: bekken, rug, voetstanden en knie-/elleboogrichting samen oplossen. Zonder voet op de wand
+  // hangt het lichaam recht onder de handen (zoals vroeger).
+  solveStanceNow(holdOf, sharedOf) {
+    const holds = {}, shared = {}, cur = {}, hist = {};
+    for (const n of LIMBS) { holds[n] = holdOf(n); shared[n] = sharedOf(n); }
+    for (const n of ['lf', 'rf']) {
+      const fv = this.footVar[n];
+      cur[n] = fv && fv.hold === holds[n] && fv.shared === shared[n] ? fv.to : null;
+      // een voet die blijft staan: rekenen met de knie zoals hij nu staat (hij draait niet zomaar naar de andere kant)
+      hist[n] = cur[n] != null ? { prev: this.swiv[n], prevAnt: this.ant[n] } : null;
+    }
+    // Tijdens een zet gaat het bekken mee met de hand/voet die verzet (zie pelvisNow): vertrekken vanuit waar het nu
+    // staat, aankomen in de nieuwe stand wanneer de hand/voet landt
+    this.stanceFrom = this.pel ? this.pel.x.slice() : null;
+    this.stanceMove = LIMBS.map((n) => this.limbs[n].move).find(Boolean) || null;
+    if (!holds.lf && !holds.rf) { this.stance = { par: NEUTRAL(HIP_Z), feet: {}, want: {}, tech: 'hangen' }; return; }
+    const prev = this.stance && this.stance.tech !== 'hangen' ? this.stance.par : null;
+    this.stance = solveStance(this, { holds, shared, cur, hist, pathHard: PATH_HARD, prev, hip: this.hipTarget.clone() });
+    if (this.stanceLog) this.stanceLog.push(this.stance);
+  }
+
+  // Bekken en rug zoals ze nu staan: elk getal als kritisch gedempte veer naar de houding van de stand. Tijdens een
+  // zet schuift het doel mee met de voortgang van de zet (0 tijdens het gewicht verplaatsen, dan vloeiend tot 1 bij
+  // het landen): de oude stand past bij de hand/voet die nog op de oude greep staat, de nieuwe bij de nieuwe greep.
+  // (De overgang zelf wordt nog niet gecontroleerd: stap 5.)
+  pelvisNow(dt) {
+    let goal = this.stance ? this.stance.par : NEUTRAL(HIP_Z);
+    const m = this.stanceMove, from = this.stanceFrom;
+    if (m && m.t < 1 && from && LIMBS.some((n) => this.limbs[n].move === m)) {
+      const s = m.t * m.t * (3 - 2 * m.t);
+      goal = goal.map((g, i) => from[i] + (g - from[i]) * s);
+    }
+    if (!this.pel) this.pel = { x: goal.slice(), v: goal.map(() => 0) };
+    const { x, v } = this.pel, w = 2 / PEL_SMOOTH, k = w * dt, e = 1 / (1 + k + 0.48 * k * k + 0.235 * k * k * k);
+    for (let i = 0; i < x.length; i++) {
+      const change = x[i] - goal[i], temp = (v[i] + w * change) * dt;
+      v[i] = (v[i] - w * temp) * e;
+      x[i] = goal[i] + (change + temp) * e;
+    }
+    return x;
+  }
+
+  // Knie-/elleboogrichting die de oplosser per stand koos (wereld): doel voor de oplosser per beeld. Voor een ledemaat
+  // dat onderweg is telt het doel pas mee naarmate de zet vordert (t²): bij het vertrek staat de hand/voet nog op de
+  // oude greep, en daar past de knie-/elleboogstand van de nieuwe greep niet (anders zwaait de knie rond).
+  wantOf(n) {
+    const w = this.fix.pelvis && this.stance && this.stance.want[n];
+    if (!w) return {};
+    const m = this.limbs[n].move, k = m ? m.t * m.t : 1;
+    return k > 0 ? { want: w, wantW: WANT_W * k } : {};
+  }
+
+  // Kost van voetstand psi voor voet n op greep `hold`, met het heupgewricht in H (bekkenassen P, standaard zoals het
+  // bekken nu staat). Gedeeld door chooseFoot (bekken vast) en de houdingsoplosser per stand (stance.js).
+  footStanceCost(n, H, hold, shared, psi, { P, hist = null, steps, holds = this.obstacles, ft, pathHard } = {}) {
+    const [l1, l2] = this.seg[n], own = [hold];
+    ft = ft || footTargets(hold, SIDE[n], shared, psi, this.footSize);
+    const A = ft.ankle;
+    const clear = (p) => p.z >= 0.1 && penetration(H, p, 0.075, holds).depth < 0.015 &&
+      penetration(p, A, 0.055, holds, own).depth < 0.015;
+    const want = ft.toe.clone().sub(A).normalize();
+    const h = hist || { prev: null, prevAnt: null };
+    const sol = this.anat.solveLeg(n, H, A, want, { l1, l2, clear, ...h, P, steps, pathHard });
+    let c = sol.cost + FOOT_MISS * (sol.toe.angleTo(want) / (Math.PI / 6)) ** 2 + (psi ? EDGE_BIAS : 0);
+    c += this.steepCost(n, A, sol);
+    const short = H.distanceTo(A) - (l1 + l2) * 0.995; // reikt het been niet tot deze enkelstand
+    if (short > 0) c += 2 + 40 * (short / 0.1) ** 2;
+    if (psi && penetration(A, ft.ball, 0.04, holds, own).depth > 0.015) c += FOOT_COLLIDE;
+    return { c, sol };
+  }
+
   chooseFoot(n, hold, shared, cur) {
     if (shared || !this.fix.feet || !this.footSize) { this.footCost[n] = { shared }; return 0; }
-    const B = this.B, [l1, l2] = this.seg[n], holds = this.obstacles, own = [hold];
+    const B = this.B;
     // heupgewricht na de zet ≈ nu + (doel − huidige stand van het gewicht), in het wandvlak
     const H = wp(B[n][0]).add(new THREE.Vector3(this.hipTarget.x - this.hipGoal.x, this.hipTarget.y - this.hipGoal.y, 0));
     const costs = {};
     let best = 0, bc = Infinity;
     for (const psi of Object.values(FOOT_VARIANTS)) {
-      const ft = footTargets(hold, SIDE[n], shared, psi, this.footSize), A = ft.ankle;
-      const clear = (p) => p.z >= 0.1 && penetration(H, p, 0.075, holds).depth < 0.015 &&
-        penetration(p, A, 0.055, holds, own).depth < 0.015;
-      const want = ft.toe.clone().sub(A).normalize();
-      const hist = cur != null ? { prev: this.swiv[n], prevAnt: this.ant[n] } : { prev: null, prevAnt: null };
-      const sol = this.anat.solveLeg(n, H, A, want, { l1, l2, clear, ...hist });
-      let c = sol.cost + FOOT_MISS * (sol.toe.angleTo(want) / (Math.PI / 6)) ** 2 + (psi ? EDGE_BIAS : 0);
-      c += this.steepCost(n, A, sol);
-      const short = H.distanceTo(A) - (l1 + l2) * 0.995; // reikt het been niet tot deze enkelstand
-      if (short > 0) c += 2 + 40 * (short / 0.1) ** 2;
-      if (psi && penetration(A, ft.ball, 0.04, holds, own).depth > 0.015) c += FOOT_COLLIDE;
+      const hist = cur != null ? { prev: this.swiv[n], prevAnt: this.ant[n] } : null;
+      const { c } = this.footStanceCost(n, H, hold, shared, psi, { hist });
       costs[psi] = +c.toFixed(2);
       if (c < bc) { bc = c; best = psi; }
     }
@@ -643,47 +721,6 @@ export class RigClimber extends Climber {
     const fyaw = THREE.MathUtils.radToDeg(Math.atan2(t.dot(med), t.dot(as))) - z.fyaw;
     const out = (x, [lo, hi]) => { const o = x > hi ? x - hi : x < lo ? lo - x : 0; return o > 0 ? 1 + 5 * (o / 10) ** 2 : 0; };
     return out(dorsi, R.dorsi) + out(fyaw, R.fyaw);
-  }
-
-  // Welke draaiing van het lichaam (rond de verticale as door het bekken) maakt armen en benen samen het minst
-  // ongemakkelijk? We draaien de schouder-/heupgewrichten en de assen van romp en bekken in gedachten mee en
-  // rekenen de kosten van elk ledemaat (anatomy.js, grover: om de 30°). Alleen wisselen bij duidelijke winst.
-  chooseYaw(goal) {
-    const B = this.B, an = this.anat, c = wp(B.hips);
-    const P = an.axes(B.hips), T = an.axes(an.chest);
-    const S = {}, H = {};
-    for (const n of ['lh', 'rh']) S[n] = wp(B[n][0]);
-    for (const n of ['lf', 'rf']) H[n] = wp(B[n][0]);
-    const costAt = (yaw) => {
-      const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, yaw - this.yaw);
-      const rot = (p) => p.clone().sub(c).applyQuaternion(q).add(c);
-      const rotF = (F) => ({ r: F.r.clone().applyQuaternion(q), u: F.u.clone().applyQuaternion(q), f: F.f.clone().applyQuaternion(q) });
-      let cost = YAW_W * (yaw / DEG_(30)) ** 2;
-      const T2 = rotF(T), P2 = rotF(P);
-      for (const n of ['lh', 'rh']) {
-        if (!goal[n]) continue;
-        const [l1, l2] = this.seg[n];
-        const sol = an.solveArm(n, rot(S[n]), goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: T2, steps: 24 });
-        if (sol) cost += sol.cost;
-      }
-      for (const n of ['lf', 'rf']) {
-        if (!goal[n] || !this.limbs[n].hold) continue;
-        const [l1, l2] = this.seg[n];
-        const toe = goal[n].toe.clone().sub(goal[n].ankle).normalize();
-        const sol = an.solveLeg(n, rot(H[n]), goal[n].ankle, toe, { l1, l2, P: P2, steps: 24 });
-        // benen: alleen wat buiten het menselijk bereik valt telt (draaien mag een been niet verder forceren)
-        if (sol) cost += 0.15 * sol.hard;
-      }
-      return cost;
-    };
-    const here = costAt(this.yawGoal);
-    let best = this.yawGoal, bestC = here;
-    for (const y of [this.yawGoal - 2 * YAW_STEP, this.yawGoal - YAW_STEP, this.yawGoal + YAW_STEP, this.yawGoal + 2 * YAW_STEP, 0]) {
-      const yy = THREE.MathUtils.clamp(y, -YAW_MAX, YAW_MAX);
-      const cst = costAt(yy);
-      if (cst < bestC) { bestC = cst; best = yy; }
-    }
-    if (bestC < here - 0.15) this.yawGoal = best;
   }
 
   // Richting `want` volgen vanaf `prev`, hoogstens `max` radialen per beeld (en loodrecht op `axis` houden)

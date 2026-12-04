@@ -200,6 +200,10 @@ const FOOT_YAW = 15;
 // Botsing (knie/elleboog in wand, romp of greep) kost meer dan een gewricht ~50° buiten zijn normale bereik:
 // een lenige klimmer haalt een extreme kikkerstand, maar een knie door de wand ziet iedereen.
 const COLLIDE = 150;
+// Knie-/elleboogrichting die de houdingsoplosser per stand koos (stance.js), als doel voor de oplosser per beeld:
+// kost per (afwijking / 90°)². Groter dan de hysterese van choose (0,3 + 10%), anders blijft een knie hangen in de
+// stand van de vorige zet (les uit stap 2: het kniegeheugen maakte betere keuzes per stand ongedaan).
+export const WANT_W = 2;
 
 // Kost van een gewrichtshoek: 0 in de comfortabele stand (mid), zacht stijgend naar de grenzen, steil erbuiten.
 // Zelfde idee als de "discomfort"-functie bij houdingsvoorspelling (Marler e.a. 2005; Yang e.a. 2004): hoeken
@@ -210,7 +214,10 @@ const excess = (x, lo, hi) => (x > hi ? x - hi : x < lo ? lo - x : 0);
 // blijf bij de stand die het dichtst bij de vorige ligt, tenzij een andere duidelijk beter is (anders springt een
 // knie heen en weer tussen twee ongeveer even slechte standen). `via` = waar het gewricht nu naartoe draait
 // (langs het vrije pad, hoogstens 3 stappen verder), als dat niet de kortste weg is.
-function choose(cands, prevAnt) {
+// maxHard (benen, met de houdingsoplosser per stand): een knie draait ook niet langs standen die ver buiten het
+// menselijk bereik liggen (bv. "achterlangs" met de dij 130° verdraaid) – vroeger alleen niet door de wand. Relatief:
+// meer dan maxHard graden slechter dan de huidige stand of de best haalbare (bij een hoge voet ligt alles erbuiten).
+function choose(cands, prevAnt, maxHard = Infinity) {
   const N = cands.length;
   let bi = 0;
   for (let i = 1; i < N; i++) if (cands[i].cost < cands[bi].cost) bi = i;
@@ -218,10 +225,13 @@ function choose(cands, prevAnt) {
   let ni = 0, na = Infinity;
   for (let i = 0; i < N; i++) { const a = cands[i].ant.angleTo(prevAnt); if (a < na) { na = a; ni = i; } }
   const near = cands[ni];
-  if (!near.ok) return near.cost <= cands[bi].cost + 0.3 + 0.1 * cands[bi].cost ? near : cands[bi];
+  let lim = Infinity;
+  if (maxHard < Infinity) lim = Math.max(near.hard, Math.min(...cands.map((c) => c.hard))) + maxHard;
+  const pass = (c) => c.ok && !(c.hard > lim);
+  if (!pass(near)) return near.cost <= cands[bi].cost + 0.3 + 0.1 * cands[bi].cost ? near : cands[bi];
   const walk = (step) => {
     const out = [];
-    for (let k = 1; k < N; k++) { const i = (ni + step * k + N * k) % N; if (!cands[i].ok) break; out.push(i); }
+    for (let k = 1; k < N; k++) { const i = (ni + step * k + N * k) % N; if (!pass(cands[i])) break; out.push(i); }
     return out;
   };
   const fwd = walk(1), bwd = walk(-1);
@@ -258,6 +268,8 @@ export const carry = (v, a, b) => v.clone().applyQuaternion(_q.setFromUnitVector
 // v loodrecht op as (genormaliseerd)
 export const perp = (v, axis) => v.clone().addScaledVector(axis, -v.dot(axis)).normalize();
 const comb = (fr, v) => fr.r.clone().multiplyScalar(v.x).addScaledVector(fr.u, v.y).addScaledVector(fr.f, v.z);
+// gewenste richting van knie/elleboog loodrecht op de lijn begin→eind (null als ze er bijna langs ligt)
+const wantOn = (w, axis) => { const v = w.clone().addScaledVector(axis, -w.dot(axis)); return v.lengthSq() > 1e-4 ? v.normalize() : null; };
 
 export class Anatomy {
   // Aanroepen terwijl het skelet in T-pose staat en het personage naar de wand kijkt.
@@ -455,10 +467,11 @@ export class Anatomy {
   // Been n: heupgewricht H, enkeldoel A, gewenste teenrichting toe (van enkel naar tenen).
   // Geeft { dir (kniestand, loodrecht op heup→enkel; null bij gestrekt been), ant (voorkant van de dij),
   // toe (teenrichting binnen het bereik), krot (scheenbeendraaiing), cost, ok (vrij), hard (graden buiten bereik), via }.
-  solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS }) {
+  solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS, want, wantW = WANT_W, pathHard }) {
     const s = SIDE[n];
     const L = P.r.clone().multiplyScalar(s), M = L.clone().negate();
     const c = this.circle(H, A, l1, l2);
+    const wantP = want && wantOn(want, c.axis);
     // Gestrekt been: de knie ligt vast, maar de dij kan nog om haar as draaien (heuprotatie) – dan kiezen we
     // die draaiing (voorkant van de dij = kandidaatrichting) i.p.v. een kniestand.
     const straight = c.r < 0.02;
@@ -506,21 +519,23 @@ export class Anatomy {
       if (!ok) cost += COLLIDE;
       if (!straight && prev) cost += 0.4 * (dir.angleTo(prev) / (Math.PI / 2)) ** 2; // liever geen grote wissel
       if (prevAnt) cost += 0.4 * (at.angleTo(prevAnt) / (Math.PI / 2)) ** 2;
+      if (wantP) cost += wantW * (dir.angleTo(wantP) / (Math.PI / 2)) ** 2; // stand die de oplosser per stand koos
       // hoeveel graden samen buiten het bereik (heup + knie): > 0 = deze heupstand laat geen menselijke houding toe
       const hard = excess(flex, R.flex[0], R.flex[1]) + excess(abd, R.abd[0], R.abd[1]) +
         excess(rot, R.rot[0], R.rot[1]) + excess(kflex, 0, R.kflex[1]);
       // (sd, refS, medS: scheenbeen zonder draaiing, zodat de voetkeuze de echte enkelhoeken kan narekenen)
       cands.push({ dir: straight ? null : dir, ant: at, toe: toeOut, krot, cost, ok, hard, angles: { flex, abd, rot, kflex }, sd, refS, medS });
     }
-    return choose(cands, prevAnt);
+    return choose(cands, prevAnt, pathHard);
   }
 
   // Arm n: schoudergewricht S, polsdoel W, gewenste vingerrichting en duimkant van de hand (grip).
   // Geeft { dir (elleboogstand; null bij gestrekte arm), ant (voorkant bovenarm), fingers, thumb (handstand binnen
   // pols-/onderarmbereik), cost, ok, angles, via }.
-  solveArm(n, S, W, fingers, thumb, { l1, l2, clear, prev, prevAnt, down = 0.3, T = this.axes(this.chest), steps = SWIVEL_STEPS }) {
+  solveArm(n, S, W, fingers, thumb, { l1, l2, clear, prev, prevAnt, down = 0.3, T = this.axes(this.chest), steps = SWIVEL_STEPS, want, wantW = WANT_W }) {
     const s = SIDE[n];
     const c = this.circle(S, W, l1, l2);
+    const wantP = want && wantOn(want, c.axis);
     const straight = c.r < 0.02; // gestrekte arm: we kiezen de draaiing van de bovenarm (zie solveLeg)
     // reikt de arm niet tot de greep, dan kost dat veel (telt bij het kiezen van de draaiing van het lichaam)
     const short = Math.max(0, S.distanceTo(W) - (l1 + l2));
@@ -557,6 +572,7 @@ export class Anatomy {
       cost += shortCost;
       if (!straight && prev) cost += 0.4 * (dir.angleTo(prev) / (Math.PI / 2)) ** 2;
       if (prevAnt) cost += 0.4 * (ab.angleTo(prevAnt) / (Math.PI / 2)) ** 2;
+      if (wantP) cost += wantW * (dir.angleTo(wantP) / (Math.PI / 2)) ** 2;
       cands.push({ dir: straight ? null : dir, ant: ab, fingers: hand.fingers, thumb: hand.thumb, cost, ok, angles: { rot, behind, eflex, ...hand } });
     }
     return choose(cands, prevAnt);

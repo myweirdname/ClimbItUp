@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Anatomy, LIM } from '../src/anatomy.js';
-import { findBones } from '../src/rig.js';
+import { findBones, rotateWorld } from '../src/rig.js';
 
 const D = Math.PI / 180;
 const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
@@ -99,6 +99,22 @@ export const POSES = [
     upper: [0, 1, 0], front: [0, 0, 1] },
   { id: 'arm 45° voorbij verticaal over het hoofd', limb: 'arm', expect: 'onmogelijk', why: 'heffen gaat niet verder dan ~180° (AAOS); dit is 225° zonder de rug te buigen',
     upper: [-0.707, 0.707, 0], front: [0, 0, 1] },
+  // ---------- Rug (borst t.o.v. bekken; stap 3) ----------
+  // De draaiing wordt gelijk verdeeld over de rugwervelbotten tussen bekken en borst (Spine, Spine1, Spine2), om een
+  // as van het bekken: rot = rond de lengteas (romp draaien), lat = rond de voor-achteras (zijwaarts buigen),
+  // flex = rond de links-rechtsas (+ = voorover). Links/rechts = beide richtingen.
+  // Bronnen: L&H (thoracolumbaal) draaien 30°, opzij 25°, buigen 45°, strekken 25°; Montgomery, Boocock & Hing (AUT):
+  // zittende romprotatie met het bekken vast ~40° (vastzetten = +3,3° = +9%, dus ~37 → ~40°).
+  { id: 'rug 20° gedraaid (bekken recht)', limb: 'spine', expect: 'gewoon', why: 'onder L&H 30° en ~40° gemeten met het bekken vast (Montgomery)',
+    rot: 20 },
+  { id: 'rug 70° gedraaid (bekken recht)', limb: 'spine', expect: 'onmogelijk', why: 'bijna het dubbele van ~40° gemeten met het bekken vast (Montgomery); L&H 30°',
+    rot: 70 },
+  { id: 'rug 20° zijwaarts gebogen', limb: 'spine', expect: 'gewoon', why: 'onder L&H 25°',
+    lat: 20 },
+  { id: 'rug 50° zijwaarts gebogen', limb: 'spine', expect: 'onmogelijk', why: 'het dubbele van L&H 25° (zonder het bekken te kantelen)',
+    lat: 50 },
+  { id: 'rug 30° voorover gebogen', limb: 'spine', expect: 'gewoon', why: 'onder L&H 45° (buigen)',
+    flex: 30 },
 ];
 
 const perp = (v, axis) => v.clone().addScaledVector(axis, -v.dot(axis)).normalize();
@@ -167,6 +183,23 @@ function poseArm(an, B, n, p) {
   hand.updateMatrixWorld(true);
 }
 
+// Rug: borst t.o.v. het bekken draaien, gelijk verdeeld over de rugwervelbotten (side 'r' / 'l' = beide richtingen)
+export function spineChain(an, B) {
+  const chain = [];
+  for (let b = an.chest; b && b !== B.hips; b = b.parent) chain.unshift(b);
+  return chain;
+}
+function poseSpine(an, B, side, p) {
+  const P = an.axes(B.hips), s = side === 'r' ? 1 : -1, chain = spineChain(an, B);
+  // voorover = rond de rechteras zo dat "omhoog" naar voren kantelt (negatieve hoek, zie Anatomy.trunk)
+  const parts = [[P.u, (p.rot || 0) * s], [P.f, (p.lat || 0) * s], [P.r, -(p.flex || 0)]];
+  for (const [axis, deg] of parts) {
+    if (!deg) continue;
+    const q = new THREE.Quaternion().setFromAxisAngle(axis, (deg * D) / chain.length);
+    for (const b of chain) rotateWorld(b, q);
+  }
+}
+
 // Oordeel van het model voor één ledemaat: 0 gewoon, 1 extreem, 2 onmogelijk (oud model zonder niveaus: 'buiten')
 function judge(an, n) {
   const v = an.violations().filter(([name]) => name.startsWith(n + '.'));
@@ -182,15 +215,16 @@ export function testSkeleton(an, B, root) {
   const rows = [];
   try {
     for (const p of POSES) {
-      for (const n of p.limb === 'leg' ? ['rf', 'lf'] : ['rh', 'lh']) {
+      const sides = { leg: ['rf', 'lf'], arm: ['rh', 'lh'], spine: ['r', 'l'] }[p.limb];
+      for (const n of sides) {
         for (const [b, q] of saved) b.quaternion.copy(q);
         root.updateMatrixWorld(true);
-        (p.limb === 'leg' ? poseLeg : poseArm)(an, B, n, p);
-        const j = judge(an, n);
+        ({ leg: poseLeg, arm: poseArm, spine: poseSpine })[p.limb](an, B, n, p);
+        const j = p.limb === 'spine' ? judge(an, 'rug') : judge(an, n);
         const got = j.level < 0 ? 'buiten' : LEVEL[j.level];
-        const A = an.angles()[n];
+        const A = an.angles()[p.limb === 'spine' ? 'spine' : n];
         rows.push({ id: p.id, kant: n, verwacht: p.expect, model: got, ok: got === p.expect,
-          te_ver: j.v.map((x) => `${x[0].slice(3)} +${x[1]}${x[2] === 2 ? '!' : ''}`).join(', '),
+          te_ver: j.v.map((x) => `${x[0].replace(/^(lh|rh|lf|rf)\./, '')} +${x[1]}${x[2] === 2 ? '!' : ''}`).join(', '),
           hoeken: Object.fromEntries(Object.entries(A).map(([k, x]) => [k, Math.round(x)])) });
       }
     }
