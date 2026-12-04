@@ -2,7 +2,7 @@
 // two-bone IK, botsing met de wand, grip van de hand, voetplaatsing.
 // Wand = vlak z = 0, klimmer staat aan de +z kant en kijkt naar -z.
 import * as THREE from 'three';
-import { gripPoint, HOLD_RADIUS } from './holds.js';
+import { gripPoint, GRIP, HOLD_RADIUS } from './holds.js';
 
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _bq = new THREE.Quaternion();
 export const wp = (o) => o.getWorldPosition(new THREE.Vector3());
@@ -190,15 +190,64 @@ export function wristTarget(hold, side = 0, shared = false) {
   const g = gripPoint(hold.pos.x, hold.pos.y, hold.type, true);
   return new THREE.Vector3(sideX(box, side, shared), g.y, g.z);
 }
-// Voet: tenen op de bovenkant van de greep, enkel erboven en iets van de wand af
-export function footTargets(hold, side = 0, shared = false) {
+// ---------- Voet: drie standen op een greep ----------
+// Echte voettechniek: op de TENEN (voet recht naar de wand; recht onder het lichaam), op de BINNENKANT (voet bijna
+// evenwijdig met de wand, tenen naar buiten: kikkerstand, knie opzij) of op de BUITENKANT (tenen naar binnen:
+// ingedraaide heup, drop knee/backstep). De voet draait daarbij rond de bal van de voet (ToeBase-bot): op de
+// binnenkant staat de enkel ~12 cm meer naar binnen en ~4 cm dichter bij de wand dan op de tenen.
+// psi = draaiing van de voet rond de verticale as t.o.v. "tenen recht de wand in", in graden (+ = tenen naar buiten).
+export const FOOT_EDGE = 75; // binnen-/buitenkant: voet ~evenwijdig met de wand, hiel iets van de wand af
+export const FOOT_VARIANTS = { tenen: 0, binnen: FOOT_EDGE, buiten: -FOOT_EDGE };
+export const footVariant = (psi) => (Math.abs(psi) < 1 ? 'tenen' : psi > 0 ? 'binnen' : 'buiten');
+const TOE_VEC = new THREE.Vector3(0, -0.06, -0.11); // tenen-variant (zoals vroeger): enkel → tenen
+const TOE_PITCH = Math.atan2(-TOE_VEC.y, -TOE_VEC.z); // voet ~29° naar beneden (hiel iets hoger dan de bal)
+const EDGE_ON = 0.015; // m: de rand van de schoen staat zoveel achter de voorkant van de greep (op de greep)
+
+// Voetmaten uit het skelet (aanroepen in T-pose): lengte enkel → bal van de voet (ToeBase) en de halve breedte van de
+// voorvoet aan de binnen- en buitenkant (gemeten vanaf het ToeBase-bot).
+// Breedte zit niet in het skelet. SCHATTING: voetlengte = 1,25 × (enkel → teentop, horizontaal; hiel ≈ 20% van de
+// voet achter de enkel) of 2 × (enkel → bal) zonder teentop-bot; voetbreedte ≈ 0,39 × voetlengte (ANSUR II:
+// 9,4/24,4 cm vrouwen, 10,3/27,0 cm mannen); het ToeBase-bot ligt op 40% van de breedte vanaf de binnenkant
+// (gemeten op de X Bot-mesh: 4,2 / 6,3 cm).
+export function footSize(B) {
+  const out = { len: 0, med: 0, lat: 0, foot: 0 };
+  for (const n of ['lf', 'rf']) {
+    const [, , A, T] = B[n].map((b) => b && wp(b));
+    let end = null; // teentop (Megan heeft eerst nog een dubbel bot ToeBase_1)
+    if (B[n][3]) B[n][3].traverse((c) => { if (!end && c.isBone && /Toe_End$/.test(c.name)) end = c; });
+    const flat = (v) => Math.hypot(v.x - A.x, v.z - A.z);
+    const foot = end ? 1.25 * flat(wp(end)) : 2 * flat(T);
+    out.len += A.distanceTo(T) / 2;
+    out.foot += foot / 2;
+  }
+  const breadth = 0.39 * out.foot;
+  out.med = 0.4 * breadth;
+  out.lat = 0.6 * breadth;
+  return out;
+}
+
+// Voet op de greep: enkel en tenen voor voetstand psi (zie boven). psi = 0 (of geen voetmaten): op de tenen, exact
+// zoals vroeger (enkel = gripPoint, de punt waar de spelregels mee rekenen). Tussenwaarden (een voet die draait)
+// verlopen vloeiend: de bal van de voet schuift van de tenen- naar de randstand, de enkel draait eromheen.
+// Geeft { ankle, toe, psi, ball }.
+export function footTargets(hold, side = 0, shared = false, psi = 0, foot = null) {
   const box = holdBox(hold);
   const cx = sideX(box, side, shared);
   const g = gripPoint(hold.pos.x, hold.pos.y, hold.type, false);
-  return {
-    ankle: new THREE.Vector3(cx, g.y, g.z),
-    toe: new THREE.Vector3(cx, g.y - 0.06, g.z - 0.11),
-  };
+  const ankle = new THREE.Vector3(cx, g.y, g.z);
+  if (!psi || !foot || !side) return { ankle, toe: ankle.clone().add(TOE_VEC), psi: 0 };
+  const s = Math.sign(side), cp = Math.cos(TOE_PITCH), sp = Math.sin(TOE_PITCH), L = foot.len;
+  const dirOf = (a) => new THREE.Vector3(s * Math.sin(a) * cp, -sp, -Math.cos(a) * cp);
+  const ball0 = ankle.clone().addScaledVector(dirOf(0), L); // bal van de voet op de tenen-variant
+  // randstand: de binnen- (of buiten)rand van de voorvoet op de greep, de bal van de voet een halve voetbreedte
+  // ernaast (van de rand weg, loodrecht op de voet)
+  const e = Math.sign(psi), pe = (FOOT_EDGE * Math.PI) / 180, w = e > 0 ? foot.med : foot.lat;
+  const front = g.z - GRIP.foot.out;
+  const ballE = new THREE.Vector3(cx + e * s * w * Math.cos(pe), ball0.y, front - EDGE_ON + w * Math.sin(pe));
+  const ball = ball0.lerp(ballE, Math.min(1, Math.abs(psi) / FOOT_EDGE));
+  const d = dirOf((psi * Math.PI) / 180);
+  const a = ball.clone().addScaledVector(d, -L);
+  return { ankle: a, toe: a.clone().addScaledVector(d, TOE_VEC.length()), psi, ball };
 }
 
 // ---------- Skelet ----------

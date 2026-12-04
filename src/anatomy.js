@@ -137,6 +137,9 @@ export function bounds(part, a) {
       krot: { x: a.krot, hi: ['knie.endorotatie', [K.ir[0] * k, K.ir[1] * k]], lo: ['knie.exorotatie', [K.er[0] * k, K.er[1] * k]] },
       khinge: { x: a.khinge, hi: ['knie.zijwaarts', K.hinge] },
       dorsi: { x: a.dorsi, hi: ['enkel.dorsaal', mix(A.dorsiStraight, A.dorsiBent, kneeBend / 20)], lo: ['enkel.plantair', A.plantar] },
+      // voet in-/uitdraaien onder de enkel t.o.v. het scheenbeen (SCHATTING, zie FOOT_YAW): de oplosser hield zich er
+      // al aan, de meetlat keek er nog niet naar (stap 2: tenen de wand in met de knie opzij moet opvallen)
+      fyaw: { x: a.fyaw, hi: ['enkel.voetNaarBinnen', A.yaw], lo: ['enkel.voetNaarBuiten', A.yaw] },
     };
   }
   if (part === 'arm') {
@@ -506,7 +509,8 @@ export class Anatomy {
       // hoeveel graden samen buiten het bereik (heup + knie): > 0 = deze heupstand laat geen menselijke houding toe
       const hard = excess(flex, R.flex[0], R.flex[1]) + excess(abd, R.abd[0], R.abd[1]) +
         excess(rot, R.rot[0], R.rot[1]) + excess(kflex, 0, R.kflex[1]);
-      cands.push({ dir: straight ? null : dir, ant: at, toe: toeOut, krot, cost, ok, hard, angles: { flex, abd, rot, kflex } });
+      // (sd, refS, medS: scheenbeen zonder draaiing, zodat de voetkeuze de echte enkelhoeken kan narekenen)
+      cands.push({ dir: straight ? null : dir, ant: at, toe: toeOut, krot, cost, ok, hard, angles: { flex, abd, rot, kflex }, sd, refS, medS });
     }
     return choose(cands, prevAnt);
   }

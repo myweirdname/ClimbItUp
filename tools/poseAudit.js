@@ -3,7 +3,7 @@
 // Speelt de beta van de computerklimmer af met het huidige personage en telt per beeld (30/s) hoe vaak
 // het lichaam iets doet wat een mens niet (graag) doet. Gescheiden voor "in rust" en "tijdens een zet".
 import * as THREE from 'three';
-import { wp, bodySegments, penetration } from '../src/rig.js';
+import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/rig.js';
 import { LIMBS, isHand } from '../src/climber.js';
 import { TOL } from '../src/anatomy.js';
 
@@ -200,6 +200,11 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   const legs = { frames: 0, dij100: 0, enkelBoven: 0 }, hipZ = [];
   const byMove = new Map(); // per zet het slechtste beeld (voor het raster)
   const stances = { n: 0, onmogelijk: 0, extreem: 0, eigen: 0, kikker: 0, kikkerOnm: 0, kikkerEigen: 0, waar: [] };
+  // voetstand per voet op een greep (einde rustfase); apart voor een been in kikkerstand (heup voorbij spreiden)
+  const voet = { alle: { tenen: 0, binnen: 0, buiten: 0 }, kikkerBeen: { tenen: 0, binnen: 0, buiten: 0 },
+    // gehaald? hoek tussen de echte voet (enkel → bal) en de gewenste richting van die stand; op de tenen is ~15–30°
+    // normaal (voet steiler gezet zodat de tenen uit de wand blijven, placeFoot)
+    afwijkingGem: { tenen: 0, binnen: 0, buiten: 0 }, afwijkingBoven30: { tenen: 0, binnen: 0, buiten: 0 } };
   let prev = null, prevHip = null, last = null;
   const onFrame = (phase, i, fno) => {
     const { m, q } = measure(c, prev, prevHip);
@@ -264,8 +269,19 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       if (frog.some((x) => x[2] === 2)) stances.kikkerOnm++;
       if (frog.some(beyondOwn)) stances.kikkerEigen++;
     }
+    for (const n of ['lf', 'rf']) {
+      if (!c.limbs[n].hold || !c.footPsi) continue;
+      const psi = c.footPsi(n), v = footVariant(psi);
+      voet.alle[v]++;
+      if (frog.some((x) => x[0] === n + '.heup.spreiden')) voet.kikkerBeen[v]++;
+      const ft = footTargets(c.limbs[n].hold, SIDE[n], !!c.footVar[n]?.shared, psi, c.footSize);
+      const miss = wp(c.B[n][3]).sub(wp(c.B[n][2])).angleTo(ft.toe.sub(ft.ankle)) * DEG;
+      voet.afwijkingGem[v] += miss;
+      if (miss > 30) voet.afwijkingBoven30[v]++;
+    }
   };
   const frames = play(c, beta, { dt, settle, maxMoves }, onFrame, onStance);
+  for (const v of Object.keys(voet.alle)) voet.afwijkingGem[v] = Math.round(voet.afwijkingGem[v] / Math.max(voet.alle[v], 1));
   const pct = (t) => Object.fromEntries(Object.keys(CHECKS).map((k) => [k, +(100 * t[k] / Math.max(t.frames, 1)).toFixed(1)]));
   // per gewricht: % beelden voorbij de norm (rust/zet), waarvan voorbij uiterst, ergste graden, voorbeeldzetten
   const fr = (ph) => Math.max(tally[ph].frames, 1);
@@ -290,6 +306,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       voorbijEigenPct: +(100 * stances.eigen / Math.max(stances.n, 1)).toFixed(1),
       kikker: `${stances.kikker} (onmogelijk ${stances.kikkerOnm}, voorbij eigen bereik ${stances.kikkerEigen})`,
       onmogelijkBij: stances.waar },
+    voetstand: voet,
     benen: { beelden: legs.frames, dijVerdraaidPct: +(100 * legs.dij100 / Math.max(legs.frames, 1)).toFixed(1),
       enkelBovenHeupPct: +(100 * legs.enkelBoven / Math.max(legs.frames, 1)).toFixed(1) },
     heupWandCm: { p10: Math.round(100 * quant(hipZ, 0.1)), mediaan: Math.round(100 * quant(hipZ, 0.5)), p90: Math.round(100 * quant(hipZ, 0.9)) },
@@ -302,8 +319,8 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
 export async function runAudit(tag, opts) {
   const r = await audit(opts);
   const all = JSON.parse(localStorage.getItem('audits') || '{}');
-  const { rust, zet, bereik, ernst, standen, benen, heupWandCm, slechtste, gouden } = r;
-  all[tag + ':' + r.personage] = { rust, zet, bereik, ernst, standen, benen, heupWandCm, slechtste, gouden: gouden.ok };
+  const { rust, zet, bereik, ernst, standen, voetstand, benen, heupWandCm, slechtste, gouden } = r;
+  all[tag + ':' + r.personage] = { rust, zet, bereik, ernst, standen, voetstand, benen, heupWandCm, slechtste, gouden: gouden.ok };
   localStorage.setItem('audits', JSON.stringify(all));
   return r;
 }
@@ -324,7 +341,13 @@ export function compareAudits(a, b, personage = charKey()) {
       if (x !== y) rows[`ernst ${lvl} ${k}`] = `${x} → ${y}`;
     }
   }
-  for (const k of ['standen', 'benen', 'heupWandCm']) if (A[k] && Bm[k]) rows[k] = `${JSON.stringify(A[k])} → ${JSON.stringify(Bm[k])}`;
+  for (const k of ['standen', 'benen', 'heupWandCm', 'voetstand']) if (A[k] && Bm[k]) rows[k] = `${JSON.stringify(A[k])} → ${JSON.stringify(Bm[k])}`;
+  // per gewricht (bereik): alleen wat verschilt, kort (rust/zet % voorbij norm)
+  const kort = (s) => (s ? s.split(' (')[0] : '-');
+  for (const k of new Set([...Object.keys(A.bereik || {}), ...Object.keys(Bm.bereik || {})])) {
+    const x = kort(A.bereik?.[k]), y = kort(Bm.bereik?.[k]);
+    if (x !== y) rows['bereik ' + k] = `${x} → ${y}`;
+  }
   return rows;
 }
 

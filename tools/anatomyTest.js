@@ -14,7 +14,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { Anatomy } from '../src/anatomy.js';
+import { Anatomy, LIM } from '../src/anatomy.js';
 import { findBones } from '../src/rig.js';
 
 const D = Math.PI / 180;
@@ -72,6 +72,14 @@ export const POSES = [
     thigh: fa(90, 0), front: [0, 1, 0], shank: [Math.sin(50 * D), -Math.cos(50 * D), 0] },
   { id: 'gestrekte knie, enkel 35° dorsaal', limb: 'leg', expect: 'onmogelijk', why: 'kuitspier over de knie: belast 25° [22–28] (Baumbach 2014)',
     thigh: [0, -1, 0], knee: 0, front: [0, 0, 1], dorsi: 35 },
+  // Voetstand (stap 2). toe = richting van de tenen in het horizontale vlak van het bekken (0 = recht naar voren/de
+  // wand in, + = naar buiten); scheenbeen en voet draaien samen zo gunstig mogelijk (scheenbeen eerst, tot zijn norm).
+  { id: 'kikker op de binnenkant van de voet (tenen 70° naar buiten, zoals de knie)', limb: 'leg', expect: 'extreem',
+    why: 'zelfde heupstand als de kikker hierboven (spreiden ~70° bij 80° buiging = lenige klimmer); de voet volgt de knie, dus scheenbeen en voet staan neutraal',
+    thigh: fa(80, 70), shank: [0, -1, 0], toe: 70 },
+  { id: 'kikker met de tenen recht de wand in (knie 70° opzij)', limb: 'leg', expect: 'onmogelijk',
+    why: 'de voet moet ~70° naar binnen t.o.v. de knie: scheenbeen hoogstens ~25° (norm, 35° uiterst) + voet hoogstens ~15–25° (SCHATTING FOOT_YAW) = te weinig',
+    thigh: fa(80, 70), shank: [0, -1, 0], toe: 0 },
   // ---------- Armen ----------
   { id: 'arm langs het lichaam, elleboog 90°', limb: 'arm', expect: 'gewoon', why: 'nulstand voor rotatie (klinisch)',
     upper: [0, -1, 0], forearm: [0, 0, 1] },
@@ -122,10 +130,23 @@ function poseLeg(an, B, n, p) {
   an.setFrame(B[n][0], d, at);
   const kf = Math.acos(Math.max(-1, Math.min(1, d.dot(sd))));
   const refS = kf < 1e-3 ? at.clone() : perp(at.clone().multiplyScalar(Math.cos(kf)).addScaledVector(d, Math.sin(kf)), sd);
+  // Tenen in een gegeven richting (p.toe): hoeveel moet de voet t.o.v. het scheenbeen (zonder scheenbeendraaiing)
+  // naar binnen draaien? Eerst draait het scheenbeen (tot zijn norm, bij deze kniebuiging), de rest de voet.
+  let yaw = p.yaw || 0;
+  if (p.toe !== undefined) {
+    const medS = new THREE.Vector3().crossVectors(sd, refS).multiplyScalar(-s);
+    const h = perp(W([Math.sin(p.toe * D), 0, Math.cos(p.toe * D)]), sd);
+    const need = Math.atan2(h.dot(medS), h.dot(refS)) / D; // + = naar binnen
+    const k = Math.min(1, kf / D / 90); // scheenbeen draait pas bij gebogen knie (zoals bounds)
+    const kr = Math.max(-LIM.knee.er[0] * k, Math.min(LIM.knee.ir[0] * k, need));
+    const r = kr * D;
+    refS.copy(refS.clone().multiplyScalar(Math.cos(r)).addScaledVector(medS, Math.sin(r)));
+    yaw = need - kr;
+  }
   an.setFrame(B[n][1], sd, refS);
   // voet: t.o.v. de nulstand van dit model (T-pose = rechtop staan = anatomisch neutraal)
   const sh = an.axes(B[n][1]), as = perp(sh.f, sd), med = perp(sh.r.clone().multiplyScalar(-s), sd);
-  const ph = (z.dorsi + (p.dorsi || 0)) * D, ps = (z.fyaw + (p.yaw || 0)) * D;
+  const ph = (z.dorsi + (p.dorsi || 0)) * D, ps = (z.fyaw + yaw) * D;
   const toe = sd.clone().multiplyScalar(Math.cos(ph))
     .addScaledVector(as.clone().multiplyScalar(Math.cos(ps)).addScaledVector(med, Math.sin(ps)), Math.sin(ph)).normalize();
   an.setFrame(B[n][2], toe, sh.r, 'r');
