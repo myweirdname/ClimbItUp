@@ -2,6 +2,7 @@
 // two-bone IK, botsing met de wand, grip van de hand, voetplaatsing.
 // Wand = vlak z = 0, klimmer staat aan de +z kant en kijkt naar -z.
 import * as THREE from 'three';
+import { gripPoint, HOLD_RADIUS } from './holds.js';
 
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _bq = new THREE.Quaternion();
 export const wp = (o) => o.getWorldPosition(new THREE.Vector3());
@@ -64,15 +65,18 @@ export function pickSwivel(upper, lower, end, dirs, ok, test) {
   if (r < 0.01) return null;
   const center = a.clone().addScaledVector(axis, along);
   let last = null, fallback = null;
-  for (const d of dirs) {
+  for (let i = 0; i < dirs.length; i++) {
+    const d = dirs[i];
     const p = d.clone().addScaledVector(axis, -d.dot(axis));
     if (p.lengthSq() < 1e-6) continue;
     p.normalize();
+    p.idx = i; // (voor testen: welke kandidaat)
     last = p;
     if (ok && !ok(center.clone().addScaledVector(p, r))) continue;
-    if (!fallback) fallback = p;
-    if (!test || test(p)) return p;
+    if (!fallback) { fallback = p; p.why = 'draaiing'; }
+    if (!test || test(p)) { p.why = 'ok'; return p; }
   }
+  if (!fallback && last) last.why = 'niets vrij';
   return fallback || last;
 }
 
@@ -130,6 +134,44 @@ export function limitTwist(bone, bind, max) {
   bone.updateMatrixWorld(true);
 }
 
+// ---------- Botsingen lichaam ↔ wand en grepen ----------
+// Lichaamsdelen zijn "worsten" (lijnstuk + dikte), grepen bollen. Wand = vlak z = 0 (ruis tot ~0).
+const _ab = new THREE.Vector3(), _ap = new THREE.Vector3();
+export function segDist(p, a, b) {
+  _ab.subVectors(b, a);
+  const t = Math.max(0, Math.min(1, _ap.subVectors(p, a).dot(_ab) / Math.max(_ab.lengthSq(), 1e-9)));
+  return p.distanceTo(_ap.copy(a).addScaledVector(_ab, t));
+}
+// Hoe diep steekt lijnstuk a-b (dikte r) in de wand en in een greep? skip = grepen die dit deel mag raken.
+export function penetration(a, b, r, holds, skip) {
+  const wall = Math.max(0, r - Math.min(a.z, b.z));
+  let hold = 0;
+  const loY = Math.min(a.y, b.y) - r - 0.1, hiY = Math.max(a.y, b.y) + r + 0.1;
+  for (const h of holds) {
+    if (h.pos.y < loY || h.pos.y > hiY || (skip && skip.includes(h))) continue;
+    const d = r + HOLD_RADIUS[h.type] - segDist(h.pos, a, b);
+    if (d > hold) hold = d;
+  }
+  return { wall, hold, depth: Math.max(wall, hold) };
+}
+// De lichaamsdelen van een Mixamo-personage als worsten: [naam, begin, eind, dikte, ledemaat (of null)]
+export function bodySegments(B) {
+  const segs = [
+    ['romp', wp(B.hips), wp(B.body[1][0]), 0.12, null],
+    ['borst', wp(B.body[1][0]), wp(B.neck || B.body[2][0]), 0.11, null],
+    ['hoofd', wp(B.body[2][0]), wp(B.body[2][0]), 0.1, null],
+  ];
+  for (const n of ['lh', 'rh']) {
+    const [s, e, w] = B[n].map(wp);
+    segs.push(['bovenarm', s, e, 0.05, null], ['onderarm', e, w, 0.04, n]);
+  }
+  for (const n of ['lf', 'rf']) {
+    const [h, k, f, t] = B[n].map(wp);
+    segs.push(['dij', h, k, 0.075, null], ['scheen', k, f, 0.055, n], ['voet', f, t, 0.04, n]);
+  }
+  return segs;
+}
+
 // ---------- Grepen ----------
 export const holdBox = (hold) => new THREE.Box3().setFromObject(hold.mesh);
 
@@ -142,17 +184,20 @@ function sideX(box, side, shared) {
   const quarter = Math.max((box.max.x - box.min.x) / 4, 0.045);
   return cx + side * quarter;
 }
+// Hoogte en afstand tot de wand komen uit gripPoint (holds.js): exact het punt waar de spelregels mee rekenen.
 export function wristTarget(hold, side = 0, shared = false) {
   const box = holdBox(hold);
-  return new THREE.Vector3(sideX(box, side, shared), box.max.y - 0.075, box.max.z + 0.04);
+  const g = gripPoint(hold.pos.x, hold.pos.y, hold.type, true);
+  return new THREE.Vector3(sideX(box, side, shared), g.y, g.z);
 }
 // Voet: tenen op de bovenkant van de greep, enkel erboven en iets van de wand af
 export function footTargets(hold, side = 0, shared = false) {
   const box = holdBox(hold);
   const cx = sideX(box, side, shared);
+  const g = gripPoint(hold.pos.x, hold.pos.y, hold.type, false);
   return {
-    ankle: new THREE.Vector3(cx, box.max.y + 0.08, box.max.z + 0.1),
-    toe: new THREE.Vector3(cx, box.max.y + 0.02, box.max.z - 0.01),
+    ankle: new THREE.Vector3(cx, g.y, g.z),
+    toe: new THREE.Vector3(cx, g.y - 0.06, g.z - 0.11),
   };
 }
 
@@ -170,6 +215,14 @@ export function findBones(character) {
   };
   // rustpositie (T-pose) van arm- en beenbotten, om draaiing om de eigen as te kunnen begrenzen
   B.clav = { lh: g('LeftShoulder'), rh: g('RightShoulder') };
+  // Romp, nek en hoofd met hun rustpositie (T-pose = rechte rug), om de slappe hang-animatie te kunnen
+  // vervangen door een actieve houding. Ook dubbele botten (Megan: Spine1_1, Spine1_2, …).
+  B.torso = [];
+  character.traverse((o) => {
+    if (o.isBone && /^mixamorig(Hips|Spine|Neck|Head)\d*(_\d+)?$/.test(o.name)) B.torso.push([o, o.quaternion.clone()]);
+  });
+  B.neck = g('Neck');
+  B.head = g('Head');
   B.bind = new Map();
   for (const n of ['lh', 'rh', 'lf', 'rf']) for (const bone of B[n]) if (bone) B.bind.set(bone, bone.quaternion.clone());
   for (const bone of Object.values(B.clav)) if (bone) B.bind.set(bone, bone.quaternion.clone());

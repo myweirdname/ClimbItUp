@@ -61,6 +61,7 @@ let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.r
 let routeOnly = hasRoutes; // zoals boulderen: alleen grepen van je eigen route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
 const climber = charFile === 'stick' ? new Climber(scene) : new RigClimber(scene, charFile);
+climber.obstacles = wall.holds; // het lichaam mag niet door grepen gaan
 climber.reset(startHolds());
 
 // Keuzelijsten: ander personage of andere wand = pagina herladen (de wand wordt opnieuw gebouwd)

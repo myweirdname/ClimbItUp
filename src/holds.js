@@ -1,12 +1,31 @@
 // Soorten grepen: hoe goed je ze kan vasthouden (grip: hoger = zwaarder voor je armen),
 // hoe diep ze uit de wand steken en hun kleur op de natuurlijke wand (kleur = soort).
+// top/front: bovenkant van de greep t.o.v. het midden en voorkant (afstand tot de wand), gemeten op de echte
+// meshes (gemiddeld over de willekeurige kanteling) – nodig om pols en enkel juist te plaatsen.
 export const HOLD_TYPES = {
-  jug:    { color: 0xf28c28, grip: 0.5, depth: 0.065, label: 'jug' },
-  edge:   { color: 0x3fbf5f, grip: 1.0, depth: 0.06,  label: 'richel' },
-  crimp:  { color: 0x3b7bd8, grip: 1.6, depth: 0.035, label: 'crimp' },
-  sloper: { color: 0x9b59b6, grip: 1.3, depth: 0.045, label: 'sloper' },
-  top:    { color: 0xffd23f, grip: 0.4, depth: 0.1,   label: 'top' },
+  jug:    { color: 0xf28c28, grip: 0.5, depth: 0.065, top: 0.064, front: 0.098, label: 'jug' },
+  edge:   { color: 0x3fbf5f, grip: 1.0, depth: 0.06,  top: 0.026, front: 0.06,  label: 'richel' },
+  crimp:  { color: 0x3b7bd8, grip: 1.6, depth: 0.035, top: 0.016, front: 0.035, label: 'crimp' },
+  sloper: { color: 0x9b59b6, grip: 1.3, depth: 0.045, top: 0.069, front: 0.066, label: 'sloper' },
+  top:    { color: 0xffd23f, grip: 0.4, depth: 0.1,   top: 0.04,  front: 0.10,  label: 'top' },
 };
+
+// Grepen als bol (voor botsingen met het lichaam): straal per soort, middelpunt op de greep
+export const HOLD_RADIUS = { jug: 0.07, edge: 0.065, crimp: 0.04, sloper: 0.08, top: 0.06 };
+
+// Waar pols (hand) of enkel (voet) komt als ze een greep vasthebben: de vingers haken over de bovenkant,
+// de tenen staan op de bovenkant. Eén definitie voor de spelregels én het zichtbare lichaam (rig.js),
+// anders denkt de planner dat een arm gestrekt is terwijl het personage hem moet buigen.
+export const GRIP = {
+  hand: { below: 0.075, out: 0.04 }, // pols 7,5 cm onder de bovenkant, 4 cm voor de greep
+  foot: { above: 0.08, out: 0.1 },   // enkel 8 cm boven de bovenkant, 10 cm voor de greep
+};
+export function gripPoint(x, y, type, hand) {
+  const t = HOLD_TYPES[type];
+  return hand
+    ? { x, y: y + t.top - GRIP.hand.below, z: t.front + GRIP.hand.out }
+    : { x, y: y + t.top + GRIP.foot.above, z: t.front + GRIP.foot.out };
+}
 
 export const TOP_Y = 12.15;   // hoogte van de topgreep
 export const X_LIMIT = 1.75;  // grepen blijven binnen de wand (|x|)

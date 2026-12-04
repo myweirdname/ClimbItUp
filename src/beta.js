@@ -30,7 +30,7 @@ export function solverFor(body) {
 // Contactpunten van een greep voor een hand en een voet (zoals in het spel)
 function holdPoints(h) {
   const pos = new THREE.Vector3(h.x, h.y, HOLD_TYPES[h.type].depth / 2);
-  return { hand: contactPoint({ pos }, 'lh'), foot: contactPoint({ pos }, 'lf') };
+  return { hand: contactPoint({ pos, type: h.type }, 'lh'), foot: contactPoint({ pos, type: h.type }, 'lf') };
 }
 // Waar de heup uitkomt als het lichaam rust (zoals hipTarget in het spel: plan + solve)
 function settled(c, contacts, plan) {

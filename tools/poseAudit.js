@@ -3,7 +3,7 @@
 // Speelt de beta van de computerklimmer af met het huidige personage en telt per beeld (30/s) hoe vaak
 // het lichaam iets doet wat een mens niet (graag) doet. Gescheiden voor "in rust" en "tijdens een zet".
 import * as THREE from 'three';
-import { wp, twistOf } from '../src/rig.js';
+import { wp, twistOf, bodySegments, penetration } from '../src/rig.js';
 import { LIMBS, isHand } from '../src/climber.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -64,6 +64,21 @@ export function measure(c, prevQ, prevHip) {
   const tw = (b) => { const t = twistOf(b, B.bind.get(b)); return Math.abs(Math.atan2(Math.sin(t), Math.cos(t))) * DEG; };
   out.armTwist = Math.max(tw(B.lh[0]), tw(B.rh[0]));
   out.legTwist = Math.max(tw(B.lf[0]), tw(B.rf[0]));
+  // Botsingen: welk lichaamsdeel steekt het diepst in een greep of de wand (cm)
+  const holds = game.wall.holds;
+  let thruHold = 0, thruWall = 0, holdPart = '';
+  for (const [name, a, b, r, limb] of bodySegments(B)) {
+    const l = limb && c.limbs[limb];
+    const skip = l ? [l.hold, l.move && l.move.hold].filter(Boolean) : null;
+    const p = penetration(a, b, r, holds, skip);
+    if (p.hold > thruHold) { thruHold = p.hold; holdPart = name; }
+    thruWall = Math.max(thruWall, p.wall);
+  }
+  out.thruHold = thruHold;
+  out.thruWall = thruWall;
+  out.holdPart = holdPart;
+  // Romp achterover: hoek van heup→borst t.o.v. verticaal, naar achter (van de wand af) positief
+  out.torsoLean = Math.atan2(chest.z - hips.z, chest.y - hips.y) * DEG;
   out.headWall = head.z;
   out.chestWall = chest.z;
   out.hipWall = hips.z;
@@ -101,6 +116,9 @@ const CHECKS = {
   verspringen: (m) => m.pop > 20, // > 600°/s
   lichaamSchokt: (m) => m.hipJerk > 0.012, // snelheid verandert > 0,36 m/s in één beeld (1/30 s)
   armVerdraaid: (m) => m.armTwist > 75,
+  doorGreep: (m) => m.thruHold > 0.02,   // lichaamsdeel > 2 cm in een greep
+  doorWand: (m) => m.thruWall > 0.02,    // lichaamsdeel > 2 cm in de wand
+  rompAchterover: (m) => m.torsoLean > 25,
   dijVerdraaid: (m) => m.legTwist > 60,
 };
 
@@ -113,7 +131,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity } =
   const still = { x: 0, y: 0 };
   const tally = { rust: { frames: 0 }, zet: { frames: 0 } };
   for (const t of Object.values(tally)) for (const k of Object.keys(CHECKS)) t[k] = 0;
-  const worst = {}, popBones = {};
+  const worst = {}, popBones = {}, hitParts = {};
   let prev = null, prevHip = null;
   const frame = (phase, i) => {
     c.update(dt, still);
@@ -123,6 +141,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity } =
     const t = tally[phase];
     t.frames++;
     if (m.pop > 20) popBones[m.popBone] = (popBones[m.popBone] || 0) + 1;
+    if (m.thruHold > 0.02) hitParts[m.holdPart] = (hitParts[m.holdPart] || 0) + 1;
     for (const [k, f] of Object.entries(CHECKS)) {
       if (f(m)) {
         t[k]++;
@@ -144,5 +163,5 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity } =
     if (c.state !== 'climbing') break;
   }
   const pct = (t) => Object.fromEntries(Object.keys(CHECKS).map((k) => [k, +(100 * t[k] / Math.max(t.frames, 1)).toFixed(1)]));
-  return { personage: key, rust: pct(tally.rust), zet: pct(tally.zet), voorbeelden: worst, verspringt: popBones };
+  return { personage: key, rust: pct(tally.rust), zet: pct(tally.zet), voorbeelden: worst, verspringt: popBones, doorGreepDeel: hitParts };
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { gripPoint } from './holds.js';
 
 /*
  * Klimmer als fysisch lichaam: "punten en stokjes" met position-based dynamics (PBD).
@@ -36,10 +37,11 @@ const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]];
 // Werkgeheugen voor plan() (geen nieuwe objecten per aanroep)
 const PLAN = Object.fromEntries(['px', 'py', 'dz2', 'lim', 'near', 'hand', 'above', 'spread'].map((k) => [k, new Float64Array(8)]));
-const FOOT_ABOVE_HIP = 0.1;   // hoogste "high step": voet tot net boven heuphoogte
+const FOOT_ABOVE_HIP = 0.17;  // hoogste "high step": voet tot net boven heuphoogte (gemeten aan de enkel, ±8 cm boven de greep)
 const MAX_DISCOMFORT = 0.8;   // houdingen die "duurder" zijn mag je niet aannemen
 // De spelregels van check() op één plek, zodat de computerklimmer (beta.js) exact dezelfde gebruikt
-export const RULES = { reach: REACH, slack: 0.06, viol: 0.03, comfort: MAX_DISCOMFORT, hipZ: GOAL_Z };
+// slack: kleine marge bovenop 97% van de arm/het been (het contactpunt is nu de echte pols/enkel, geen vingertop meer)
+export const RULES = { reach: REACH, slack: 0.015, viol: 0.03, comfort: MAX_DISCOMFORT, hipZ: GOAL_Z };
 // Krachtsysteem (ook gebruikt door de computerklimmer, zodat die weet waar hij moet rusten)
 export const STAMINA = {
   footSupport: [0, 0.65, 0.8], // deel van het gewicht dat 0 / 1 / 2 voeten dragen
@@ -79,8 +81,11 @@ const LIMB_P = {
   rf: { root: 'rH', joint: 'rK', end: 'rFoot' },
 };
 
+// Waar pols/enkel komt op deze greep (zie gripPoint in holds.js: zelfde punt als het zichtbare personage)
 export function contactPoint(hold, name) {
-  return hold.pos.clone().add(isHand(name) ? V(0, 0.03, 0.05) : V(0, 0.05, 0.07));
+  if (!hold.type) return hold.pos.clone().add(isHand(name) ? V(0, 0.03, 0.05) : V(0, 0.05, 0.07)); // oude routecode
+  const p = gripPoint(hold.pos.x, hold.pos.y, hold.type, isHand(name));
+  return V(p.x, p.y, p.z);
 }
 
 
