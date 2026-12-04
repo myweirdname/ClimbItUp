@@ -17,6 +17,10 @@ const charFile = params.get('char') || 'Megan.glb';
 const WALLS = [['natural', 'Natuurlijk'], ['routes', 'Routes (experimenteel)'], ['mixed', 'Gemengd (experimenteel)']];
 const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wall') : 'natural';
 const seed = +(params.get('seed') || 7);
+// Lenigheid van het lichaam (anatomy.js): 1 = gemiddelde volwassene (norm), 2 = uiterst lenig. Basis voor het
+// latere RPG-element (lenigheid als eigenschap van een personage).
+const LENIG_OPTIONS = [['1', '1 – gemiddeld'], ['1.5', '1,5 – lenig'], ['2', '2 – zeer lenig']];
+const lenig = LENIG_OPTIONS.some(([k]) => k === params.get('lenig')) ? +params.get('lenig') : 1;
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -61,6 +65,7 @@ let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.r
 let routeOnly = hasRoutes; // zoals boulderen: alleen grepen van je eigen route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
 const climber = charFile === 'stick' ? new Climber(scene) : new RigClimber(scene, charFile);
+climber.lenig = lenig;
 climber.obstacles = wall.holds; // het lichaam mag niet door grepen gaan
 climber.reset(startHolds());
 
@@ -76,6 +81,19 @@ charSel.onchange = () => reloadWith('char', charSel.value);
 const wallSel = document.getElementById('wall');
 for (const [key, label] of WALLS) wallSel.add(new Option(label, key, false, key === wallMode));
 wallSel.onchange = () => reloadWith('wall', wallSel.value);
+// Lenigheid: meteen toepassen (geen herladen), onthouden in de adresbalk. Het stokpoppetje heeft geen gewrichtsmodel.
+// (een oude index.html uit de browsercache heeft de keuzelijst nog niet: dan gewoon overslaan)
+const lenigSel = document.getElementById('lenig');
+if (lenigSel) {
+  for (const [key, label] of LENIG_OPTIONS) lenigSel.add(new Option(label, key, false, +key === lenig));
+  document.getElementById('lenigPick').style.display = charFile === 'stick' ? 'none' : '';
+  lenigSel.onchange = () => {
+    climber.lenig = +lenigSel.value;
+    if (climber.anat) climber.anat.lenig = climber.lenig;
+    params.set('lenig', lenigSel.value);
+    history.replaceState(null, '', '?' + params);
+  };
+}
 
 // Routekeuze (alleen bij een wand met routes) + legende
 const routeSel = document.getElementById('route');
@@ -90,7 +108,7 @@ routeSel.onchange = () => {
   restart();
 };
 // Q/E/A/D en pijltjes niet naar het spel sturen terwijl een keuzelijst open is
-for (const el of [charSel, wallSel, routeSel]) el.addEventListener('keydown', (e) => e.stopPropagation());
+for (const el of [charSel, wallSel, lenigSel, routeSel]) el?.addEventListener('keydown', (e) => e.stopPropagation());
 const onlyBox = document.getElementById('routeOnly');
 onlyBox.onchange = () => { routeOnly = onlyBox.checked; applyRouteLook(); };
 const dot = (color) => `<i style="background:#${color.toString(16).padStart(6, '0')}"></i>`;

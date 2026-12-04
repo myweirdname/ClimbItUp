@@ -8,9 +8,11 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Climber, LIMBS, isHand } from './climber.js';
 import { BODIES } from './bodies.js';
 import { enableDQS } from './dqs.js';
+import { Anatomy, ROM, LENIG } from './anatomy.js';
+import { HOLD_RADIUS } from './holds.js';
 import {
-  wp, twoBoneIK, swingJoint, keepOut, aim, wristTarget, footTargets, findBones, grip, limitTwist,
-  pickSwivel, raiseClavicle, twistOf, rotateWorld, penetration,
+  wp, twoBoneIK, keepOut, aim, wristTarget, footTargets, findBones, grip, raiseClavicle, rotateWorld, penetration,
+  GRIP_FINGERS, gripThumb,
 } from './rig.js';
 
 const ASSETS = new URL('../assets/', import.meta.url).href;
@@ -18,31 +20,55 @@ const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const HIP_Z = 0.23;          // heupen dicht bij de wand (spanning: bekken naar de wand)
 const LEAN_FEET = 0.08;      // bovenlijf nauwelijks naar achter met voeten op de wand
 const TORSO_NEUTRAL = 0.85;  // hoeveel van rug/nek uit de neutrale stand komt (rest: de animatie, voor leven)
-const LOOK_RATE = 6;
-const MAX_OUT = 0.25;
-const OUT_SMOOTH = 0.25;     // s: hoe vloeiend het lichaam van de wand weg (of terug) leunt        // hoogstens zoveel extra van de wand leunen om ruimte te maken (m)         // hoe snel het hoofd naar een nieuw kijkpunt draait (1/s)
+const LOOK_RATE = 6;         // hoe snel het hoofd naar een nieuw kijkpunt draait (1/s)
+const MAX_OUT = 0.25;        // hoogstens zoveel extra van de wand leunen om ruimte te maken (m)
+const OUT_SMOOTH = 0.25;     // s: hoe vloeiend het lichaam van de wand weg (of terug) leunt
 const LEAN_HANG = 0.0;       // zonder voeten recht onder de handen
 const IDLE_CALM = 0.6;       // animatie dempen voor rustig hangen
 const YAW = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 const X_AXIS = new THREE.Vector3(1, 0, 0);
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+// Draaien van het lichaam (rond de verticale as door het bekken): proberen om de paar beelden een paar hoeken en
+// kiezen de stand waarin armen en benen samen het minst ongemakkelijk zijn (kosten uit anatomy.js).
+// STAAT UIT (fix.yaw): na twee pogingen ruilde het vooral kikkerstand in voor knie naar binnen/arm door romp.
+const YAW_MAX = DEG_(50), YAW_STEP = DEG_(8), YAW_RATE = DEG_(70), YAW_EVERY = 3;
+const YAW_W = 0.6; // voorkeur om recht naar de wand te kijken (kost bij 30° draaien)
+function DEG_(d) { return (d * Math.PI) / 180; }
 const DEG = THREE.MathUtils.degToRad;
-const SWIVEL_RATE = 2 * Math.PI; // elleboog/knie draait hoogstens 360°/s naar een nieuwe stand
-// Kandidaat-richtingen voor knie en elleboog, van meest natuurlijk naar "noodgeval" (zie pickSwivel).
-// Knie: naar de wand met ±25° uitdraai, stap voor stap verder naar buiten tot plat opzij (~100°).
-const KNEE_DIRS = {}, ELBOW_DIRS = {};
-for (const [n, s] of [['lf', -1], ['rf', 1]]) {
-  KNEE_DIRS[n] = [];
-  for (let t = DEG(25); t <= DEG(100); t += DEG(5)) KNEE_DIRS[n].push(new THREE.Vector3(s * Math.sin(t), 0.15, -Math.cos(t)));
-  // hoge voet: knie omhoog (richting borst/schouder), opzij of iets van de wand af
-  for (const up of [0.6, 1.2, 2.5]) for (let t = DEG(40); t <= DEG(110); t += DEG(10)) KNEE_DIRS[n].push(new THREE.Vector3(s * Math.sin(t), up, -Math.cos(t)));
-}
-// Elleboog: omlaag en wat naar buiten/van de wand af, stap voor stap meer opzij
-for (const [n, s] of [['lh', -1], ['rh', 1]]) {
-  // (niet te veel naar achter: dan trekt de bovenarm achter de romp en lijkt hij te lang)
-  const a = new THREE.Vector3(s * 0.35, -1, 0.25).normalize(), b = new THREE.Vector3(s, -0.15, 0.2).normalize();
-  ELBOW_DIRS[n] = Array.from({ length: 11 }, (_, i) => a.clone().lerp(b, i / 10).normalize());
-}
+const SWIVEL_RATE = 1.5 * Math.PI; // elleboog/knie draait hoogstens 270°/s naar een nieuwe stand
+const TWIST_RATE = 240;          // scheenbeen en hand draaien hoogstens zoveel °/s naar een nieuwe stand
+const PRO_SHARE = 0.5;           // deel van de pronatie/supinatie dat in het onderarmbot zit (rest: pols)
 const HIP_SMOOTH = 0.3;  // s: hoe snel het gewicht naar de nieuwe houding gaat (gedempte veer)
+const PREP = 0.25;      // deel van een zet waarin eerst het gewicht verschuift (hand/voet houdt nog vast)
+const HAND_ARC = 0.04, FOOT_ARC = 0.05; // m: kleine boog van de wand af tijdens het reiken / stappen
+// Hoeveel het pad van een bewegende hand/voet van de wand weg moet om niet door andere grepen te gaan:
+// per greep vlak naast het rechte pad een "bult" (cos²) rond het punt waar het pad er het dichtst langs komt.
+// pts = punten van het ledemaat t.o.v. pols/enkel met hun dikte (voet: enkel + tenen). Geeft lift(e) (m).
+function pathLift(from, to, holds, skip, pts, arc) {
+  const dx = to.x - from.x, dy = to.y - from.y, len2 = Math.max(dx * dx + dy * dy, 1e-9), len = Math.sqrt(len2);
+  const bumps = [];
+  for (const h of holds) {
+    if (skip.includes(h)) continue;
+    const s = THREE.MathUtils.clamp(((h.pos.x - from.x) * dx + (h.pos.y - from.y) * dy) / len2, 0, 1);
+    for (const [off, r] of pts) {
+      const px = from.x + dx * s + off.x, py = from.y + dy * s + off.y;
+      const dxy = Math.hypot(px - h.pos.x, py - h.pos.y), R = HOLD_RADIUS[h.type] + r;
+      if (dxy >= R) continue;
+      const zBase = from.z + (to.z - from.z) * s + Math.sin(Math.PI * s) * arc + off.z;
+      const need = h.pos.z + Math.sqrt(R * R - dxy * dxy) - zBase;
+      if (need > 0) bumps.push({ s, need, w: Math.min(0.5, 0.12 + R / Math.max(len, 0.05)) });
+    }
+  }
+  if (!bumps.length) return null;
+  return (e) => {
+    let z = 0;
+    for (const b of bumps) {
+      const x = Math.abs(e - b.s);
+      if (x < b.w) z = Math.max(z, b.need * Math.cos((Math.PI * x) / (2 * b.w)) ** 2);
+    }
+    return z * Math.min(1, e / 0.12, (1 - e) / 0.12); // vertrekken en aankomen op de greep zelf
+  };
+}
 const SHORT_RATE = 10;   // 1/s: hoe snel het lichaam bijschuift als de armen tekortschieten
 // Kritisch gedempte veer (zoals Unity's SmoothDamp): x gaat naar target met snelheid v, zonder overschieten
 function smoothDamp(x, v, target, T, dt) {
@@ -65,6 +91,8 @@ function aimFoot(foot, toe, target) {
   aim(foot, toe, d);
 }
 const TOE_CLEAR = 0.045; // tenen (bot) minstens zo ver van de wand
+// Een richting loodrecht op v
+const perpOf = (v) => (Math.abs(v.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).cross(v).normalize();
 // Duw punt p (in het vlak van de wand) weg van c tot minstens afstand d
 function keepAway(p, c, d) {
   const dx = p.x - c.x, dy = p.y - c.y, dz = p.z - c.z;
@@ -94,16 +122,23 @@ export class RigClimber extends Climber {
     this.hipGoal = new THREE.Vector3();
     this.leanNow = LEAN_FEET;
     this.fallVel = 0;
-    // Houdingsregels (aan/uit om voor/na te kunnen meten met tools/poseAudit.js)
-    this.fix = { knee: true, elbow: true, clav: true, dqs: true, torso: true, look: true, space: true };
-    // hoeveel bovenarm/dij rond de eigen as mogen draaien t.o.v. de T-pose (meer = natuurlijkere elleboog/knie,
-    // maar met lineaire skinning gewrongen huid; met dual quaternion skinning kan er meer)
-    this.twistMax = { arm: DEG(65), leg: DEG(50) };
+    // Houdingsregels (aan/uit om voor/na te kunnen meten met tools/poseAudit.js). Elleboog, knie, voet en hand
+    // volgen altijd het anatomische gewrichtsmodel (anatomy.js).
+    this.fix = { yaw: false, clav: true, dqs: true, torso: true, look: true, space: true };
     this.swiv = {}; // vorige richting van elleboog/knie (voor vloeiende overgangen)
+    this.krot = {}; // vorige draaiing van het scheenbeen (graden)
+    this.toePrev = {}; // vorige teenrichting
+    this.flatPrev = {}; // vorige richting van een steil gezette voet in het wandvlak
+    this.footPrev = {}; // vorige teenrichting binnen het enkelbereik
+    this.ant = {};  // vorige voorkant van bovenarm/dij (draaiing om de eigen as)
+    this.handPrev = {}; // vorige handstand (vingers, duimkant)
     this.hipVel = new THREE.Vector3();   // snelheid van de heup (gedempte veer)
     this.shortOff = new THREE.Vector3(); // lichaam bijgeschoven omdat de armen tekortschieten
     this.outGoal = 0;
     this.outVel = 0;
+    this.yaw = 0;        // draaiing van het lichaam rond de verticale as (rad)
+    this.yawGoal = 0;
+    this.yawTick = 0;
     this.bodyOut = 0;     // lichaam weg van de wand geleund om ruimte te maken (knie, arm, romp vs grepen)
     this.obstacles = [];  // grepen van de wand (main.js zet ze), om er niet door te gaan
     this.loading = this.loadCharacter(file).catch((e) => { this.loadError = e.message; console.error(e); });
@@ -127,6 +162,9 @@ export class RigClimber extends Climber {
     // kijkrichting van het hoofd in zijn eigen assen (het personage kijkt in rust naar de wand, −z)
     character.updateMatrixWorld(true);
     this.headFwd = this.B.head && new THREE.Vector3(0, 0, -1).applyQuaternion(this.B.head.getWorldQuaternion(new THREE.Quaternion()).invert());
+    this.anat = new Anatomy(character, this.B); // gewrichtsassen meten in T-pose (zie anatomy.js)
+    // lenigheid: keuze in het menu (main.js zet this.lenig), anders die van het personage (LENIG), anders 1 = norm
+    this.anat.lenig = this.lenig ?? LENIG[file] ?? 1;
     this.dqs = enableDQS(character); // huid zonder plooien aan schouder/heup (zie dqs.js)
     this.setBody(this.measureBody());
     // De wandcontrole rekent met de maten uit bodies.js: waarschuw als het model daar niet meer bij past
@@ -167,6 +205,8 @@ export class RigClimber extends Climber {
       off[n] = new THREE.Vector3(o.x, o.y, 0);
       len[n] = wp(a).distanceTo(wp(b)) + wp(b).distanceTo(wp(c));
     }
+    // lengte van bovenarm/onderarm en dij/scheen (voor het plaatsen van elleboog en knie)
+    this.seg = Object.fromEntries(LIMBS.map((n) => [n, [wp(B[n][0]).distanceTo(wp(B[n][1])), wp(B[n][1]).distanceTo(wp(B[n][2]))]]));
     for (const [l, r] of [['lh', 'rh'], ['lf', 'rf']]) {
       const half = (Math.abs(off[l].x) + Math.abs(off[r].x)) / 2;
       off[l].x = -half; off[r].x = half;
@@ -181,10 +221,18 @@ export class RigClimber extends Climber {
     if (!this.ready) { this.pendingStart = start; return; }
     super.reset(start);
     this.swiv = {};
+    this.krot = {};
+    this.toePrev = {};
+    this.flatPrev = {};
+    this.footPrev = {};
+    this.ant = {};
+    this.handPrev = {};
     this.look = null;
     this.hipVel.set(0, 0, 0);
     this.shortOff.set(0, 0, 0);
     this.bodyOut = this.outGoal = this.outVel = 0;
+    this.yaw = this.yawGoal = 0;
+    this.yawTick = 0;
     this.hipGoal.copy(this.hipTarget);
     this.leanNow = LEAN_FEET;
     this.fallVel = 0;
@@ -217,14 +265,35 @@ export class RigClimber extends Climber {
   }
 
   startMove(name, hold) {
+    const fromHold = this.limbs[name].hold;
     const res = super.startMove(name, hold);
     if (res.ok) {
       const m = this.limbs[name].move;
       m.fromIK = wp(this.B[name][2]);
+      m.fromHold = fromHold;
       const to = isHand(name) ? wristTarget(hold) : footTargets(hold).ankle;
-      m.dur = 0.5 + m.fromIK.distanceTo(to) * 0.7; // rustiger dan het stokpoppetje
+      m.dur = 0.5 + m.fromIK.distanceTo(to) * 0.7; // rustiger dan het stokpoppetje (zelfde tijd als in beta.js)
+      // Eerst het gewicht verplaatsen (hand/voet houdt nog vast, het hoofd kijkt al), dan pas reiken.
+      // Samen even lang als voorheen, zodat het krachtverbruik (en de wandcontrole) niet verandert.
+      m.prep = PREP * m.dur;
+      m.motion = m.dur - m.prep;
+      // pad om andere grepen heen (van de wand weg waar het rechte pad te dicht langs een greep komt)
+      const pts = isHand(name) ? [[new THREE.Vector3(), 0.05]]
+        : [[new THREE.Vector3(), 0.05], [footTargets(hold).toe.sub(footTargets(hold).ankle), 0.03]];
+      m.lift = pathLift(m.fromIK, to, this.obstacles, [fromHold, hold], pts, isHand(name) ? HAND_ARC : FOOT_ARC);
     }
     return res;
+  }
+
+  // Tijdens het "gewicht verplaatsen" staat de zet nog stil (m.t blijft 0); daarna duurt het reiken m.motion
+  updatePlan(dt, input) {
+    const held = [];
+    for (const n of LIMBS) {
+      const m = this.limbs[n].move;
+      if (m && m.prep > 0) { m.prep -= dt; held.push([m, m.dur]); m.dur = Infinity; }
+    }
+    super.updatePlan(dt, input);
+    for (const [m, d] of held) m.dur = m.prep > 0 ? d : m.motion;
   }
 
   startFall(reason) {
@@ -267,6 +336,8 @@ export class RigClimber extends Climber {
     ch.updateMatrixWorld(true);
     const s = wp(B.lh[0]).add(wp(B.rh[0])).multiplyScalar(0.5).sub(wp(B.hips));
     ch.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(X_AXIS, this.leanNow - Math.atan2(s.z, s.y)));
+    // Draaiing van het hele lichaam rond de verticale as (heup naar de wand, indraaien bij een kruiszet), zie chooseYaw
+    if (this.fix.yaw) ch.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(Y_AXIS, this.yaw));
     ch.updateMatrixWorld(true);
     const hp = wp(B.hips);
     ch.position.x += this.hipGoal.x - hp.x;
@@ -292,15 +363,22 @@ export class RigClimber extends Climber {
         const e = m.t < 0.5 ? 2 * m.t * m.t : 1 - Math.pow(-2 * m.t + 2, 2) / 2;
         const end = isHand(n) ? wristTarget(m.hold, SIDE[n], shared) : footTargets(m.hold, SIDE[n], shared).ankle;
         const p = m.fromIK.clone().lerp(end, e);
+        p.z += m.lift ? m.lift(e) : 0; // om andere grepen heen
         if (isHand(n)) {
           // De hand glijdt dicht langs de wand (kleine boog), en blijft uit de buurt van schouder en hoofd:
           // anders vouwt de arm helemaal dicht en gaat de hand door het gezicht.
-          p.z += Math.sin(Math.PI * m.t) * 0.04;
+          p.z += Math.sin(Math.PI * m.t) * HAND_ARC;
           p.y += Math.sin(Math.PI * m.t) * 0.03;
           keepAway(p, wp(B[n][0]), 0.55 * this.len(n));
           keepAway(p, wp(B.body[2][0]), 0.2);
           goal[n] = { wrist: p };
-        } else p.z += Math.sin(Math.PI * m.t) * 0.12;
+        } else {
+          // De voet blijft dicht bij de wand en ver genoeg van de heup: de knie plooit niet verder dan
+          // het menselijk bereik (zie anatomy.js ROM.knee.flex) – geen hiel tegen het zitvlak.
+          p.z += Math.sin(Math.PI * m.t) * FOOT_ARC;
+          const [l1, l2] = this.seg[n], kf = THREE.MathUtils.degToRad(180 - ROM.knee.flex + 10);
+          keepAway(p, wp(B[n][0]), Math.sqrt(l1 * l1 + l2 * l2 - 2 * l1 * l2 * Math.cos(kf)));
+        }
         if (isHand(n)) { /* doel staat al */ }
         else {
           const ft = footTargets(m.hold, SIDE[n], shared);
@@ -341,44 +419,77 @@ export class RigClimber extends Climber {
     // Romp als lijn heup→nek (dikte ±0,12 m): armen mogen daar niet door, en ook niet door grepen
     const torsoA = wp(B.hips), torsoB = wp(B.neck || B.body[2][0]);
     const holds = this.obstacles;
-    const own = (n) => [this.limbs[n].hold, this.limbs[n].move && this.limbs[n].move.hold].filter(Boolean);
+    const own = (n) => { const l = this.limbs[n]; return [l.hold, l.move && l.move.hold, l.move && l.move.fromHold].filter(Boolean); };
     const armClear = (n, p) => {
       const sh = wp(B[n][0]), wr = goal[n].wrist;
       return p.z >= 0.07 && segDist(p, torsoA, torsoB) >= 0.15 &&
         segDist(sh.clone().lerp(p, 0.5), torsoA, torsoB) >= 0.15 && segDist(p.clone().lerp(wr, 0.5), torsoA, torsoB) >= 0.14 &&
         penetration(sh, p, 0.05, holds).depth < 0.015 && penetration(p, wr, 0.04, holds, own(n)).depth < 0.015;
     };
+    if (this.fix.yaw && ++this.yawTick >= YAW_EVERY) { this.yawTick = 0; this.chooseYaw(goal); }
+    if (this.fix.yaw) {
+      const step = YAW_RATE * dt; // vloeiend (exponentieel) en hoogstens YAW_RATE
+      this.yaw += THREE.MathUtils.clamp((this.yawGoal - this.yaw) * (1 - Math.exp(-5 * dt)), -step, step);
+    }
+    // Reikt een gestrekte arm net niet tot de greep, dan schuift het schouderblad mee (protractie/elevatie): het
+    // sleutelbeen draait de schouder hoogstens 5 cm (en 20°) naar de greep, zoals bij een echte klimmer.
+    if (this.fix.clav) {
+      for (const n of ['lh', 'rh']) {
+        const clav = B.clav[n];
+        if (!clav || !goal[n]) continue;
+        const [l1, l2] = this.seg[n], q0 = clav.quaternion.clone();
+        // een paar keer, want het sleutelbeen draait de schouder op een bol: niet alles komt richting greep
+        for (let it = 0; it < 3; it++) {
+          const S = wp(B[n][0]);
+          const short = S.distanceTo(goal[n].wrist) - (l1 + l2) * 0.999;
+          if (short <= 1e-4) break;
+          const C = wp(clav), v = S.clone().sub(C);
+          const want = S.clone().addScaledVector(goal[n].wrist.clone().sub(S).normalize(), Math.min(short, 0.05)).sub(C);
+          rotateWorld(clav, new THREE.Quaternion().setFromUnitVectors(v.normalize(), want.normalize()));
+        }
+        // hoogstens 20° t.o.v. de stand ervoor
+        const ang = clav.quaternion.angleTo(q0);
+        if (ang > DEG(20)) { clav.quaternion.copy(q0.slerp(clav.quaternion, DEG(20) / ang)); clav.updateMatrixWorld(true); }
+      }
+    }
+    this.handWant = {};
     for (const n of ['lh', 'rh']) {
       if (!goal[n]) continue;
-      limitTwist(B[n][0], B.bind.get(B[n][0]), DEG(70));
-      twoBoneIK(...B[n], goal[n].wrist);
-      // Elleboog: omlaag en wat naar buiten/achter (zoals bij hangen en optrekken), niet als een kippenvleugel
-      // opzij of omhoog; lukt dat niet zonder wand, romp of greep te raken, dan stap voor stap meer naar buiten.
-      if (this.fix.elbow) this.swivel(n, B[n], ELBOW_DIRS[n], (p) => armClear(n, p), dt, this.twistMax.arm);
+      // Elleboog volgens het gewrichtsmodel (anatomy.js): de stand met de minst ongemakkelijke schouderdraaiing,
+      // onderarm en pols (hand op de greep), liefst laag, zonder wand, romp of greep te raken.
+      const S = wp(B[n][0]), [l1, l2] = this.seg[n];
+      const sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]),
+        { l1, l2, clear: (p) => armClear(n, p), prev: this.swiv[n], prevAnt: this.ant[n] });
+      if (sol) this.placeArm(n, S, goal[n].wrist, sol, dt);
     }
 
+    this.legNeed = 0; // hoeveel verder van de wand de heup moet om de benen menselijk te kunnen plaatsen
     // Benen: voet op de greep. De klimmer kijkt naar de wand, dus een knie buigt anatomisch naar de wand toe;
     // dicht bij de wand draait hij naar buiten (heup open) – juist zoveel als nodig om vrij te blijven.
     for (const n of ['lf', 'rf']) {
       const [up, low, foot, toe] = B[n];
       if (goal[n]) {
-        twoBoneIK(up, low, foot, goal[n].ankle);
-        if (this.fix.knee) {
-          limitTwist(low, B.bind.get(low), DEG(10));
-          twoBoneIK(up, low, foot, goal[n].ankle);
-          // knie vrij van de wand, en dij en scheen niet door een greep (de eigen voetgreep mag)
-          const hipJ = wp(up), ankle = goal[n].ankle;
-          const legClear = (p) => p.z >= 0.1 && penetration(hipJ, p, 0.075, holds).depth < 0.015 &&
-            penetration(p, ankle, 0.055, holds, own(n)).depth < 0.015;
-          this.swivel(n, B[n], KNEE_DIRS[n], legClear, dt, this.twistMax.leg);
+        // Knie en voet volgens het gewrichtsmodel: heup, knie (scheenbeendraaiing) en enkel binnen het menselijk
+        // bereik, knie vrij van de wand, dij en scheen niet door een greep (de eigen voetgreep mag).
+        const hipJ = wp(up), ankle = goal[n].ankle, [l1, l2] = this.seg[n];
+        const legClear = (p) => p.z >= 0.1 && penetration(hipJ, p, 0.075, holds).depth < 0.015 &&
+          penetration(p, ankle, 0.055, holds, own(n)).depth < 0.015;
+        const toeLen = goal[n].toe.distanceTo(ankle);
+        const toeDir = goal[n].toe.clone().sub(ankle).normalize();
+        const opts = { l1, l2, clear: legClear, prev: this.swiv[n], prevAnt: this.ant[n] };
+        const sol = this.anat.solveLeg(n, hipJ, ankle, toeDir, opts);
+        let toeGoal = goal[n].toe;
+        if (sol) {
+          this.placeLeg(n, hipJ, ankle, sol, dt);
+          toeGoal = ankle.clone().addScaledVector(sol.toe, toeLen);
+          this.placeFoot(n, (sol.via || sol).toe, dt);
+          // Laat deze heupstand geen menselijke beenhouding toe (bv. hoge voet, heup te dicht bij de wand)?
+          // Zoek hoeveel verder van de wand de heup moet; makeSpace laat het lichaam daar vloeiend naartoe gaan.
+          if (this.limbs[n].hold && (sol.hard > 3 || !sol.ok)) this.legNeed = Math.max(this.legNeed, this.legRoom(n, hipJ, ankle, toeDir, opts));
         } else {
-          const bend = THREE.MathUtils.clamp((0.97 - wp(up).distanceTo(wp(foot)) / this.len(n)) / 0.3, 0, 1);
-          swingJoint(up, low, foot, new THREE.Vector3(SIDE[n] * 0.7, 0.2, 1), 0.7 * bend);
-          limitTwist(up, B.bind.get(up), DEG(40));
-          limitTwist(low, B.bind.get(low), DEG(10));
-          twoBoneIK(up, low, foot, goal[n].ankle);
+          twoBoneIK(up, low, foot, ankle);
+          aimFoot(foot, toe, toeGoal);
         }
-        aimFoot(foot, toe, goal[n].toe);
       } else {
         keepOut(up, low, 0.12);
         keepOut(low, foot, 0.09);
@@ -396,47 +507,172 @@ export class RigClimber extends Climber {
     // Handen: vastgrijpen, of open tijdens het reiken
     for (const n of ['lh', 'rh']) {
       const open = reach && reach.limb === n ? Math.sin(Math.PI * Math.min(1, reach.t * 1.2)) : 0;
-      grip(B[n + 'Grip'], SIDE[n], this.limbs[n].hold, open);
+      const m = this.limbs[n].move, still = m && m.t === 0 ? m.fromHold : null; // nog vast tijdens gewicht verplaatsen
+      grip(B[n + 'Grip'], SIDE[n], this.limbs[n].hold || still, open, this.handWant[n]);
     }
   }
 
-  // Elleboog/knie naar de gekozen richting draaien, maar vloeiend: wisselt de beste richting van het ene
-  // beeld op het andere, dan draait het gewricht er in ±0,1 s naartoe i.p.v. te verspringen.
-  // maxTwist: hoeveel het bovenste bot rond zijn eigen as mag draaien t.o.v. de ruststand. Mixamo-modellen
-  // hebben geen "twist-botten", dus meer draaiing geeft gewrongen huid (plooien aan schouder/heup).
-  swivel(n, bones, dirs, ok, dt, maxTwist) {
-    const [a, b, c] = bones;
-    const bind = this.B.bind.get(a), save = a.quaternion.clone();
-    const twistOk = (p) => {
-      swingJoint(a, b, c, p, 1);
-      const t = twistOf(a, bind);
-      a.quaternion.copy(save);
-      a.updateMatrixWorld(true);
-      return Math.abs(Math.atan2(Math.sin(t), Math.cos(t))) <= maxTwist;
-    };
-    const pick = pickSwivel(a, b, c, dirs, ok, twistOk);
-    this.lastPick = this.lastPick || {};
-    this.lastPick[n] = pick && { idx: pick.idx, why: pick.why };
-    if (!pick) { this.swiv[n] = null; return; }
-    const prev = this.swiv[n];
-    let d = pick.clone();
-    if (prev) {
-      // hoogstens SWIVEL_RATE rad/s draaien (geen sprongen, ook niet bij een grote wissel van richting)
-      const ang = prev.angleTo(pick), max = SWIVEL_RATE * dt;
-      if (ang > max) {
-        const axis = new THREE.Vector3().crossVectors(prev, pick);
-        if (axis.lengthSq() < 1e-8) axis.set(0, 0, 1);
-        d = prev.clone().applyAxisAngle(axis.normalize(), max);
+  // Welke draaiing van het lichaam (rond de verticale as door het bekken) maakt armen en benen samen het minst
+  // ongemakkelijk? We draaien de schouder-/heupgewrichten en de assen van romp en bekken in gedachten mee en
+  // rekenen de kosten van elk ledemaat (anatomy.js, grover: om de 30°). Alleen wisselen bij duidelijke winst.
+  chooseYaw(goal) {
+    const B = this.B, an = this.anat, c = wp(B.hips);
+    const P = an.axes(B.hips), T = an.axes(an.chest);
+    const S = {}, H = {};
+    for (const n of ['lh', 'rh']) S[n] = wp(B[n][0]);
+    for (const n of ['lf', 'rf']) H[n] = wp(B[n][0]);
+    const costAt = (yaw) => {
+      const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, yaw - this.yaw);
+      const rot = (p) => p.clone().sub(c).applyQuaternion(q).add(c);
+      const rotF = (F) => ({ r: F.r.clone().applyQuaternion(q), u: F.u.clone().applyQuaternion(q), f: F.f.clone().applyQuaternion(q) });
+      let cost = YAW_W * (yaw / DEG_(30)) ** 2;
+      const T2 = rotF(T), P2 = rotF(P);
+      for (const n of ['lh', 'rh']) {
+        if (!goal[n]) continue;
+        const [l1, l2] = this.seg[n];
+        const sol = an.solveArm(n, rot(S[n]), goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: T2, steps: 24 });
+        if (sol) cost += sol.cost;
       }
+      for (const n of ['lf', 'rf']) {
+        if (!goal[n] || !this.limbs[n].hold) continue;
+        const [l1, l2] = this.seg[n];
+        const toe = goal[n].toe.clone().sub(goal[n].ankle).normalize();
+        const sol = an.solveLeg(n, rot(H[n]), goal[n].ankle, toe, { l1, l2, P: P2, steps: 24 });
+        // benen: alleen wat buiten het menselijk bereik valt telt (draaien mag een been niet verder forceren)
+        if (sol) cost += 0.15 * sol.hard;
+      }
+      return cost;
+    };
+    const here = costAt(this.yawGoal);
+    let best = this.yawGoal, bestC = here;
+    for (const y of [this.yawGoal - 2 * YAW_STEP, this.yawGoal - YAW_STEP, this.yawGoal + YAW_STEP, this.yawGoal + 2 * YAW_STEP, 0]) {
+      const yy = THREE.MathUtils.clamp(y, -YAW_MAX, YAW_MAX);
+      const cst = costAt(yy);
+      if (cst < bestC) { bestC = cst; best = yy; }
     }
-    this.swiv[n] = d;
-    swingJoint(a, b, c, d, 1);
+    if (bestC < here - 0.15) this.yawGoal = best;
+  }
+
+  // Richting `want` volgen vanaf `prev`, hoogstens `max` radialen per beeld (en loodrecht op `axis` houden)
+  limitDir(prev, want, max, axis) {
+    if (!prev) return want.clone();
+    const p = prev.clone().addScaledVector(axis, -prev.dot(axis)).normalize();
+    const ang = p.angleTo(want);
+    if (!(ang > max)) return want.clone();
+    const ax = new THREE.Vector3().crossVectors(p, want);
+    if (ax.lengthSq() < 1e-8) ax.copy(axis.lengthSq() > 1e-8 ? axis : perpOf(p)); // precies tegengesteld
+    return p.applyAxisAngle(ax.normalize(), max).normalize();
+  }
+
+  // Arm plaatsen uit de gekozen elleboogstand: bovenarm en onderarm rechtstreeks gericht (scharnier), een deel
+  // van de pronatie in de onderarm (de huid draait geleidelijk van elleboog naar pols), hand vloeiend.
+  placeArm(n, S, W, sol, dt) {
+    const B = this.B, an = this.anat, [l1, l2] = this.seg[n];
+    const c = an.circle(S, W, l1, l2);
+    let h, a, ab;
+    const to = sol.via || sol; // (langs het vrije pad, zie choose in anatomy.js)
+    if (sol.dir && to.dir) {
+      const want = to.dir.clone().addScaledVector(c.axis, -to.dir.dot(c.axis)).normalize();
+      const d = this.limitDir(this.swiv[n], want, SWIVEL_RATE * dt, c.axis);
+      this.swiv[n] = d;
+      const E = c.center.clone().addScaledVector(d, c.r);
+      h = E.clone().sub(S).normalize();
+      a = c.end.clone().sub(E).normalize();
+      ab = a.clone().addScaledVector(h, -a.dot(h)).normalize();
+    } else {
+      h = a = c.axis.clone();
+      ab = this.limitDir(this.ant[n], to.ant.clone().addScaledVector(h, -to.ant.dot(h)).normalize(), DEG(TWIST_RATE) * dt, h);
+      this.swiv[n] = ab.clone().negate(); // de elleboog steekt uit tegenover de buigrichting
+    }
+    this.ant[n] = ab;
+    an.setFrame(B[n][0], h, ab);
+    const fl = Math.acos(THREE.MathUtils.clamp(h.dot(a), -1, 1));
+    const thumbRef = ab.clone().multiplyScalar(Math.cos(fl)).addScaledVector(h, -Math.sin(fl));
+    thumbRef.addScaledVector(a, -thumbRef.dot(a)).normalize();
+    const palmRef = new THREE.Vector3().crossVectors(a, thumbRef).multiplyScalar(-SIDE[n]);
+    // hand binnen het bereik van onderarm en pols, voor de onderarm zoals hij nu werkelijk staat
+    const hand = an.handWithin(a, thumbRef, palmRef, GRIP_FINGERS, gripThumb(SIDE[n]), an.zero[n]);
+    const p = DEG(PRO_SHARE * hand.pro);
+    an.setFrame(B[n][1], a, thumbRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(palmRef, Math.sin(p)));
+    // handstand vloeiend volgen (hoogstens TWIST_RATE °/s), gerekend t.o.v. de onderarm: zo blijft de pols binnen
+    // zijn bereik, ook als de onderarm tijdens een zet snel draait
+    const fq = B[n][1].getWorldQuaternion(new THREE.Quaternion()), inv = fq.clone().invert();
+    const loc = { fingers: hand.fingers.clone().applyQuaternion(inv), thumb: hand.thumb.clone().applyQuaternion(inv) };
+    const prev = this.handPrev[n], max = DEG(TWIST_RATE) * dt;
+    const turn = (from, to) => {
+      const ang = from.angleTo(to);
+      return ang <= max ? to.clone() : from.clone().lerp(to, max / ang).normalize();
+    };
+    this.handPrev[n] = prev ? { fingers: turn(prev.fingers, loc.fingers), thumb: turn(prev.thumb, loc.thumb) } : loc;
+    this.handWant[n] = { fingers: this.handPrev[n].fingers.clone().applyQuaternion(fq), thumb: this.handPrev[n].thumb.clone().applyQuaternion(fq) };
+  }
+
+  // Voet rechtstreeks zetten: tenen naar de (vloeiend gevolgde) teenrichting, maar niet in de wand (dan staat de
+  // voet steiler, hiel hoger), en de dwarsas van de voet gelijk met die van het scheenbeen (enkel = scharnier).
+  placeFoot(n, toeDir, dt) {
+    const B = this.B, foot = B[n][2], toe = B[n][3];
+    const d = this.limitDir(this.toePrev[n], toeDir, DEG(TWIST_RATE) * dt, new THREE.Vector3());
+    this.toePrev[n] = d.clone();
+    d.copy(this.anat.footWithin(n, d, this.footPrev[n])); // binnen het enkelbereik t.o.v. het scheenbeen zoals het nu staat
+    this.footPrev[n] = d.clone();
+    const a = wp(foot), L = a.distanceTo(wp(toe));
+    const tipZ = a.z + d.z * L;
+    if (tipZ < TOE_CLEAR && L > 1e-3) {
+      // steiler zetten (hiel hoger), in dezelfde richting in het wandvlak. Wijst de voet bijna recht naar de wand,
+      // dan is die richting onbepaald: dan telt de vorige richting mee (begin: tenen omlaag), anders klapt de voet om
+      const dz = Math.max(-1, (TOE_CLEAR - a.z) / L), rest = Math.sqrt(Math.max(1 - dz * dz, 0));
+      const pf = this.flatPrev[n] || new THREE.Vector2(0, -1);
+      const f = new THREE.Vector2(d.x, d.y).addScaledVector(pf, 0.3).normalize();
+      this.flatPrev[n] = f.clone();
+      d.set(f.x * rest, f.y * rest, dz);
+    }
+    this.anat.setFrame(foot, d, this.anat.axes(B[n][1]).r, 'r');
+  }
+
+  // Been plaatsen uit de gekozen kniestand: dij en scheen rechtstreeks gericht, scheenbeen gedraaid (vloeiend)
+  placeLeg(n, H, A, sol, dt) {
+    const B = this.B, an = this.anat, [l1, l2] = this.seg[n];
+    const c = an.circle(H, A, l1, l2);
+    let d, sd, at;
+    const to = sol.via || sol;
+    if (sol.dir && to.dir) {
+      const want = to.dir.clone().addScaledVector(c.axis, -to.dir.dot(c.axis)).normalize();
+      const dd = this.limitDir(this.swiv[n], want, SWIVEL_RATE * dt, c.axis);
+      this.swiv[n] = dd;
+      const K = c.center.clone().addScaledVector(dd, c.r);
+      d = K.clone().sub(H).normalize();
+      sd = c.end.clone().sub(K).normalize();
+      at = sd.clone().addScaledVector(d, -sd.dot(d)).normalize().negate();
+    } else {
+      d = sd = c.axis.clone();
+      at = this.limitDir(this.ant[n], to.ant.clone().addScaledVector(d, -to.ant.dot(d)).normalize(), DEG(TWIST_RATE) * dt, d);
+      this.swiv[n] = at.clone(); // de knie wijst naar de voorkant van de dij
+    }
+    this.ant[n] = at;
+    an.setFrame(B[n][0], d, at);
+    const kf = Math.acos(THREE.MathUtils.clamp(d.dot(sd), -1, 1));
+    const refS = at.clone().multiplyScalar(Math.cos(kf)).addScaledVector(d, Math.sin(kf));
+    refS.addScaledVector(sd, -refS.dot(sd)).normalize();
+    const medS = new THREE.Vector3().crossVectors(sd, refS).multiplyScalar(-SIDE[n]);
+    const prevK = this.krot[n] ?? sol.krot, maxK = TWIST_RATE * dt;
+    this.krot[n] = prevK + THREE.MathUtils.clamp(sol.krot - prevK, -maxK, maxK);
+    const k = DEG(this.krot[n]);
+    an.setFrame(B[n][1], sd, refS.multiplyScalar(Math.cos(k)).addScaledVector(medS, Math.sin(k)));
+  }
+
+  // Hoeveel verder van de wand moet het heupgewricht om dit been binnen het menselijk bereik te plaatsen?
+  legRoom(n, H, A, toe, opts) {
+    for (let dz = 0.04; dz <= MAX_OUT + 1e-6; dz += 0.04) {
+      const sol = this.anat.solveLeg(n, H.clone().setZ(H.z + dz), A, toe, { ...opts, prev: null, prevAnt: null });
+      if (!sol || (sol.ok && sol.hard <= 3)) return dz;
+    }
+    return MAX_OUT;
   }
 
   makeSpace(goal, holds, own, dt) {
     const B = this.B;
     const hips = wp(B.hips), chest = wp(B.body[1][0]), neck = wp(B.neck || B.body[2][0]);
-    let need = Math.max(penetration(hips, chest, 0.12, holds).depth, penetration(chest, neck, 0.11, holds).depth);
+    let need = Math.max(penetration(hips, chest, 0.12, holds).depth, penetration(chest, neck, 0.11, holds).depth, this.legNeed || 0);
     for (const n of ['lf', 'rf']) {
       if (!goal[n]) continue;
       const [h, k, f] = B[n].slice(0, 3).map(wp);
@@ -454,6 +690,13 @@ export class RigClimber extends Climber {
       const sh = wp(B[n][0]), w = goal[n].wrist, L = this.len(n) * 0.99;
       const flat2 = (sh.x - w.x) ** 2 + (sh.y - w.y) ** 2;
       room = Math.min(room, this.bodyOut + Math.sqrt(Math.max(L * L - flat2, 0)) - (sh.z - w.z));
+    }
+    // ...en ook niet verder dan de benen op hun grepen reiken (anders staat de voet naast de greep)
+    for (const n of ['lf', 'rf']) {
+      if (!this.limbs[n].hold || !goal[n]) continue;
+      const hj = wp(B[n][0]), a = goal[n].ankle, L = (this.seg[n][0] + this.seg[n][1]) * 0.99;
+      const flat2 = (hj.x - a.x) ** 2 + (hj.y - a.y) ** 2;
+      room = Math.min(room, this.bodyOut + Math.sqrt(Math.max(L * L - flat2, 0)) - (hj.z - a.z));
     }
     // doel bijstellen, en het lichaam er vloeiend (gedempte veer) naartoe laten bewegen
     if (need > 0.008) this.outGoal = Math.max(0, Math.min(MAX_OUT, room, this.bodyOut + need));
@@ -475,10 +718,10 @@ export class RigClimber extends Climber {
     else target = (goal.lh || goal.rh).wrist.clone();
     const head = wp(B.head);
     const want = target.clone().sub(head).normalize();
-    // niet verder dan ±60° van recht naar de wand (anders breekt de nek)
-    const wall = new THREE.Vector3(0, 0, -1);
+    // niet verder dan het bereik van de nek (AAOS: draaien 60°) t.o.v. de borst
+    const wall = this.anat ? this.anat.axes(this.anat.chest).f : new THREE.Vector3(0, 0, -1);
     const ang = want.angleTo(wall);
-    if (ang > DEG(60)) want.copy(wall).lerp(want, DEG(60) / ang).normalize();
+    if (ang > DEG(ROM.neck.rot)) want.copy(wall).lerp(want, DEG(ROM.neck.rot) / ang).normalize();
     this.look = this.look ? this.look.lerp(want, 1 - Math.exp(-LOOK_RATE * dt)).normalize() : want.clone();
     const q = new THREE.Quaternion();
     for (const [bone, part] of [[B.neck, 0.4], [B.head, 1]]) {

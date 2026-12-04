@@ -244,7 +244,12 @@ export function findBones(character) {
 
 // Grip: hand met handpalm naar de wand, vingers krullen tot ze de greep raken.
 // hold = null → open hand (tijdens het reiken), `open` 0..1 hoe ver geopend.
-export function grip(g, side, hold, open = 0) {
+// Gewenste handstand op een greep: hand plat tegen de muur, vingers omhoog (en iets over de greep naar de wand);
+// bij de linkerhand wijst de duimkant (wijsvinger) naar rechts (+x). `want` = {fingers, thumb} vervangt dit
+// (bv. de stand binnen het bereik van pols en onderarm, zie anatomy.js handWithin).
+export const GRIP_FINGERS = new THREE.Vector3(0, 1, -0.25).normalize();
+export const gripThumb = (side) => new THREE.Vector3(-side, 0, 0);
+export function grip(g, side, hold, open = 0, wantDir = null) {
   const { hand, mid, index, pinky, chains, thumb } = g;
   const basisOf = (fing, acr) => {
     const x = acr.clone().addScaledVector(fing, -acr.dot(fing)).normalize();
@@ -252,10 +257,10 @@ export function grip(g, side, hold, open = 0) {
     return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, fing, z));
   };
   const cur = basisOf(wp(mid).sub(wp(hand)).normalize(), wp(index).sub(wp(pinky)).normalize());
-  // Hand plat tegen de muur, vingers omhoog: bij de linkerhand wijst de wijsvinger naar rechts (+x)
-  const want = basisOf(new THREE.Vector3(0, 1, -0.25).normalize(), new THREE.Vector3(-side, 0, 0));
+  const want = wantDir ? basisOf(wantDir.fingers, wantDir.thumb) : basisOf(GRIP_FINGERS, gripThumb(side));
   const q = want.multiply(cur.invert());
-  rotateWorld(hand, new THREE.Quaternion().slerp(q, 1 - open * 0.5));
+  // (met een handstand binnen het polsbereik (wantDir) altijd helemaal; anders tijdens het reiken half losgelaten)
+  rotateWorld(hand, new THREE.Quaternion().slerp(q, wantDir ? 1 : 1 - open * 0.5));
 
   if (!g.curl) g.curl = measureCurl(chains[0]);
   const { axis, sign } = g.curl;
