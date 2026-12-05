@@ -122,7 +122,7 @@ export async function gap({ seeds = [1, 7, 9], files = ADULTS, max = Infinity, w
 // Afspeeltest zoals game.replayBeta (main.js), maar voor elk personage × seed in één pagina: de beta van de
 // computerklimmer afspelen met het echte personage (eigen wand per seed). Geeft per combinatie: top gehaald, waar het
 // misliep, laagste kracht, grootste afstand pols/enkel ↔ greep (cm). stick = stokpoppetje (Climber).
-export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'], dt = 1 / 30, settle = 1.2 } = {}) {
+export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'], dt = 1 / 30, settle = 1.2, fix = null } = {}) {
   const t0 = performance.now(), out = [];
   for (const seed of seeds) {
     const wall = createWall(scene, { mode: 'natural', seed });
@@ -131,6 +131,7 @@ export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'
       await new Promise((res) => setTimeout(res, 0)); // even de pagina laten ademen (de test zelf loopt synchroon)
       const c = file === 'stick' ? new Climber(scene) : await rig(file);
       if (file === 'stick') c.root.visible = false;
+      if (fix && c.fix) Object.assign(c.fix, fix); // (bv. { keys: false } = stap 4)
       c.obstacles = wall.holds;
       const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));
       const res0 = wall.resultFor && wall.resultFor(file);
@@ -139,23 +140,42 @@ export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'
       const still = { x: 0, y: 0 }, step = (secs) => { for (let t = 0; t < secs; t += dt) c.update(dt, still); };
       step(settle);
       let low = 100, res = null;
-      const err = { hand: 0, foot: 0 };
+      const err = { hand: 0, foot: 0 }, land = { hand: 0, foot: 0 }; // land = 0,4 s na het neerzetten (stap 5)
+      if (c.planKeys) c.keyLog = []; // overgangen (sleutelhoudingen, stap 5): tussenhouding A' per zet
       for (let i = 0; i < beta.length && !res; i++) {
         const [n, hold, wait] = beta[i];
         const r = c.startMove(n, hold);
         if (!r.ok) { res = { ok: false, at: i, limb: n, reason: r.reason }; break; }
         for (let t = 0; c.limbs[n].move && t < 5; t += dt) c.update(dt, still);
-        step(wait ?? settle);
+        step(0.4);
+        if (c.limbError && c.state === 'climbing') for (const m of LIMBS) { const k = m[1] === 'h' ? 'hand' : 'foot'; land[k] = Math.max(land[k], Math.round(c.limbError(m) * 1000) / 10); }
+        step(Math.max(0, (wait ?? settle) - 0.4));
         low = Math.min(low, c.stamina);
         if (c.state !== 'climbing') { res = { ok: c.state === 'top', at: i, reason: c.fallReason }; break; }
         if (c.limbError) for (const m of LIMBS) { const k = m[1] === 'h' ? 'hand' : 'foot'; err[k] = Math.max(err[k], Math.round(c.limbError(m) * 100)); }
       }
       res = res || { ok: false, reason: full ? 'beta af, top niet bereikt' : `wand te moeilijk (computerklimmer vast op ${res0?.stuckY} m), weg afgespeeld` };
-      out.push({ seed, file: file.replace('.glb', ''), ...res, partial: !full, of: beta.length, minStamina: +low.toFixed(1), errCm: err });
+      // Overgangscontrole (alleen gemeten, B5): kan het lichaam met 3 contacten het gewicht verplaatsen zodat het vrije
+      // ledemaat zijn nieuwe greep kan bereiken? A' onmogelijk = een gewricht > 5° voorbij uiterst (violations op de hoeken
+      // van de oplossing); extreem = voorbij de norm + 5°; reikt niet = gewricht van het vrije ledemaat > 1 cm verder dan zijn
+      // lengte van de nieuwe greep (in A'; het lichaam beweegt tijdens het reiken nog verder naar B)
+      let trans = null;
+      if (c.keyLog) {
+        const ks = c.keyLog.filter((k) => k.A1);
+        const lv = ks.map((k) => Math.max(0, ...c.anat.violations(k.A1.angles).map((x) => x[2])));
+        trans = { n: ks.length, onmogelijk: lv.filter((x) => x === 2).length, extreem: lv.filter((x) => x === 1).length,
+          reiktNiet: ks.filter((k) => k.A1.reachShort > 0.01).length, faalt: ks.filter((k) => k.A1.fails.length).length,
+          ms: ks.length ? +Math.max(...c.keyLog.map((k) => k.ms)).toFixed(0) : 0,
+          voorbeelden: ks.map((k, j) => [k, lv[j]]).filter(([k, l]) => l === 2 || k.A1.reachShort > 0.01).slice(0, 3)
+            .map(([k]) => `${k.free}: ${c.anat.violations(k.A1.angles).filter((x) => x[2] === 2).map((x) => `${x[0]} +${Math.round(x[3])}`).join(', ')}${k.A1.reachShort > 0.01 ? ` reikt ${Math.round(100 * k.A1.reachShort)} cm te kort` : ''}`) };
+        c.keyLog = null;
+      }
+      out.push({ seed, file: file.replace('.glb', ''), ...res, partial: !full, of: beta.length, minStamina: +low.toFixed(1), errCm: err, landCm: land, trans });
     }
   }
   return { s: +((performance.now() - t0) / 1000).toFixed(1), ok: `${out.filter((r) => r.ok).length}/${out.length}`,
-    rows: out.map((r) => `${r.file} seed ${r.seed}: ${r.ok ? 'TOP' : 'NIET ' + (r.reason || '')}${r.at !== undefined && !r.ok ? ` (zet ${r.at} ${r.limb || ''})` : ''}, ${r.of} zetten, kracht ≥ ${r.minStamina}%, hand ${r.errCm?.hand} cm, voet ${r.errCm?.foot} cm`) };
+    rows: out.map((r) => `${r.file} seed ${r.seed}: ${r.ok ? 'TOP' : 'NIET ' + (r.reason || '')}${r.at !== undefined && !r.ok ? ` (zet ${r.at} ${r.limb || ''})` : ''}, ${r.of} zetten, kracht ≥ ${r.minStamina}%, hand ${r.errCm?.hand} cm, voet ${r.errCm?.foot} cm, 0,4 s na neerzetten hand ${r.landCm?.hand} / voet ${r.landCm?.foot} cm`),
+    overgang: out.filter((r) => r.trans).map((r) => ({ wie: `${r.file} ${r.seed}`, ...r.trans })) };
 }
 
 // Hoge voeten in ALLE beelden van de afspeeltest: hoe vaak staat de enkel boven het heupgewricht, en hoe vaak met een

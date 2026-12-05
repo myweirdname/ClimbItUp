@@ -44,6 +44,7 @@ export function measure(c, prevQ, prevHip) {
   for (const n of ['lh', 'rh']) {
     const [s, e, w] = B[n].map(wp);
     const j = jointDir(s, e, w);
+    out[n + 'Dir'] = j.dir; out[n + 'Axis'] = j.axis; // (stap 5: draaisnelheid en omklappen van de elleboog)
     if (j.dir) {
       const ref = perp(inF(T, SIDE[n] * 0.3, -1, -0.6).normalize(), j.axis);
       out[n + 'Elbow'] = angleTo(j.dir, ref); // 0 = natuurlijk, 90 = dwars, 180 = omgekeerd
@@ -59,6 +60,7 @@ export function measure(c, prevQ, prevHip) {
   for (const n of ['lf', 'rf']) {
     const [h, k, f] = B[n].slice(0, 3).map(wp);
     const j = jointDir(h, k, f);
+    out[n + 'Dir'] = j.dir; out[n + 'Axis'] = j.axis; // (stap 5: draaisnelheid en omklappen van de knie)
     if (j.dir) {
       const fw = j.dir.dot(P.f), lat = j.dir.dot(P.r) * SIDE[n];
       out[n + 'KneeBack'] = fw < -0.35 ? 1 : 0;           // wijst naar achter (t.o.v. het bekken) = achterstevoren
@@ -102,6 +104,8 @@ export function measure(c, prevQ, prevHip) {
     out.hipJerk = prevHip.vel ? v.distanceTo(prevHip.vel) : 0;
   }
   out.popBone = popBone.replace('mixamorig', '');
+  out.boneRot = prevQ ? q.map((x, i) => x.angleTo(prevQ[i]) * DEG) : null; // draaiing per bot sinds het vorige beeld
+  out.pelYaw = Math.atan2(-P.r.z, P.r.x) * DEG;
   // Gewrichten buiten het menselijk bewegingsbereik (anatomisch model, src/anatomy.js):
   // [naam, graden voorbij norm, niveau 1 extreem / 2 onmogelijk, graden voorbij uiterst]
   out.ang = c.anat ? c.anat.angles() : null;
@@ -224,12 +228,54 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     afwijkingGem: { tenen: 0, binnen: 0, buiten: 0 }, afwijkingBoven30: { tenen: 0, binnen: 0, buiten: 0 } };
   let prev = null, prevHip = null, last = null, lastF = 0;
   const standBeelden = []; // beeldnummer aan het einde van elke rustfase (voor een raster van standen)
+  // Stap 5 – bewegen: per zet (zet + rust erna) de hoogste draaisnelheid van knie/elleboog (rond de lijn gewricht → pols/
+  // enkel) en van het bekken (draaien), omklappen (> 45° in één beeld) of terugdraaien (eerst ≥ 30° de ene kant op, dan ≥ 30°
+  // terug) van een knie/elleboog tijdens de zet, echte sprongen (een bot draait in één beeld > 15° én > 2× zoveel als in het
+  // beeld ervoor en erna: een piek, geen snelle vloeiende beweging), onmogelijke beelden tijdens de zet en in de rust erna.
+  const perZet = [];
+  let zr = null, pelPrev = null;
+  const sw = {}; // per ledemaat: vorige richting, opgetelde draaiing (+/−), grootste uitslag per kant
+  let rot2 = null, rot1 = null, sprongen = 0, sprongMax = 0;
+  const sprongBij = [];
   const onFrame = (phase, i, fno) => {
     const { m, q } = measure(c, prev, prevHip);
     lastF = fno;
     prev = q;
     prevHip = { pos: m.hipPos, vel: m.hipVel };
     last = m;
+    if (i >= 0 && (!zr || zr.zet !== i)) {
+      zr = { zet: i, ledemaat: beta[i][0], techVoor: perZet.length ? perZet[perZet.length - 1].techNa : '-', techNa: '-',
+        zetBeelden: 0, zetOnm: 0, rustOnm: 0, knieMax: 0, elleboogMax: 0, bekkenMax: 0, omklap: 0, terug: 0 };
+      perZet.push(zr);
+      for (const k of LIMBS) sw[k] = { d: null, acc: 0, hi: 0, lo: 0, flip: false, back: false };
+    }
+    if (zr) {
+      const onm = m.rom.some((x) => x[2] === 2);
+      if (phase === 'zet') { zr.zetBeelden++; if (onm) zr.zetOnm++; } else if (onm) zr.rustOnm++;
+      zr.techNa = c.stance ? c.stance.tech : '-';
+      for (const k of LIMBS) {
+        const d = m[k + 'Dir'], ax = m[k + 'Axis'], s = sw[k];
+        if (d && s.d) {
+          const a = s.d.angleTo(d) * DEG, sg = Math.sign(new THREE.Vector3().crossVectors(s.d, d).dot(ax)) || 1;
+          if (isHand(k)) zr.elleboogMax = Math.max(zr.elleboogMax, a / dt); else zr.knieMax = Math.max(zr.knieMax, a / dt);
+          if (phase === 'zet') {
+            if (a > 45) s.flip = true;
+            s.acc += sg * a; s.hi = Math.max(s.hi, s.acc); s.lo = Math.min(s.lo, s.acc);
+            if ((s.hi >= 30 && s.acc <= s.hi - 30) || (s.lo <= -30 && s.acc >= s.lo + 30)) s.back = true;
+          }
+        }
+        s.d = d ? d.clone() : null;
+      }
+      zr.omklap = LIMBS.filter((k) => sw[k].flip).length;
+      zr.terug = LIMBS.filter((k) => sw[k].back).length;
+      if (pelPrev != null) { let dy = Math.abs(m.pelYaw - pelPrev); if (dy > 180) dy = 360 - dy; zr.bekkenMax = Math.max(zr.bekkenMax, dy / dt); }
+    }
+    pelPrev = m.pelYaw;
+    const r0 = m.boneRot;
+    if (rot2 && rot1 && r0) rot1.forEach((x, b) => {
+      if (x > 15 && x > 2 * Math.max(rot2[b], r0[b])) { sprongen++; sprongMax = Math.max(sprongMax, x); if (sprongBij.length < 12) sprongBij.push(`${i}:${Math.round(x)}`); }
+    });
+    rot2 = rot1; rot1 = r0;
     const t = tally[phase];
     t.frames++;
     if (m.pop > 20) popBones[m.popBone] = (popBones[m.popBone] || 0) + 1;
@@ -333,6 +379,20 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     }
   }
   const slechtste = [...byMove.values()].sort((a, b) => b.score - a.score).slice(0, worstN);
+  // bewegen (stap 5): samenvatting over de zetten
+  const zq = (k) => { const xs = perZet.map((z) => z[k]); return `${Math.round(quant(xs, 0.5))}/${Math.round(quant(xs, 0.9))}/${Math.round(Math.max(0, ...xs))}`; };
+  const bewegen = {
+    zetten: perZet.length, sprongen, sprongMax: Math.round(sprongMax), sprongBij,
+    // °/s mediaan/p90/max over de zetten (hoogste per zet)
+    knieMax: zq('knieMax'), elleboogMax: zq('elleboogMax'), bekkenMax: zq('bekkenMax'),
+    zettenMetOmklap: perZet.filter((z) => z.omklap).length, zettenMetTerugdraaien: perZet.filter((z) => z.terug).length,
+    zettenMetOnmogelijk: perZet.filter((z) => z.zetOnm).length, techWissels: perZet.filter((z) => z.techVoor !== z.techNa).length,
+    onmogelijkBijTechWissel: perZet.filter((z) => z.techVoor !== z.techNa).reduce((s, z) => s + z.zetOnm, 0),
+    onmogelijkZonderWissel: perZet.filter((z) => z.techVoor === z.techNa).reduce((s, z) => s + z.zetOnm, 0),
+    slechtsteZetten: [...perZet].sort((a, b) => (b.zetOnm + b.rustOnm + 5 * b.omklap) - (a.zetOnm + a.rustOnm + 5 * a.omklap)).slice(0, 8)
+      .filter((z) => z.zetOnm + z.rustOnm + z.omklap > 0)
+      .map((z) => `zet ${z.zet} ${z.ledemaat} ${z.techVoor}→${z.techNa}: onmogelijk ${z.zetOnm}/${z.zetBeelden} zet, ${z.rustOnm} rust; omklap ${z.omklap}, terug ${z.terug}`),
+  };
   return {
     personage: key, gouden, beelden: frames, rust: pct(tally.rust), zet: pct(tally.zet), ernst,
     standen: { aantal: stances.n, onmogelijkPct: +(100 * stances.onmogelijk / Math.max(stances.n, 1)).toFixed(1),
@@ -350,7 +410,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     benen: { beelden: legs.frames, dijVerdraaidPct: +(100 * legs.dij100 / Math.max(legs.frames, 1)).toFixed(1),
       enkelBovenHeupPct: +(100 * legs.enkelBoven / Math.max(legs.frames, 1)).toFixed(1) },
     heupWandCm: { p10: Math.round(100 * quant(hipZ, 0.1)), mediaan: Math.round(100 * quant(hipZ, 0.5)), p90: Math.round(100 * quant(hipZ, 0.9)) },
-    bereik, slechtste, voorbeelden: worst, verspringt: popBones, doorGreepDeel: hitParts, standBeelden,
+    bereik, slechtste, voorbeelden: worst, verspringt: popBones, doorGreepDeel: hitParts, standBeelden, bewegen, perZet,
   };
 }
 
@@ -367,6 +427,8 @@ export function kort(r) {
     knieAchterstevoren: rz('knieAchterstevoren'), armDoorRomp: rz('armDoorRomp'), doorWand: rz('doorWand'),
     doorGreep: rz('doorGreep'), knieInWand: rz('knieInWand'), verspringen: rz('verspringen'), schokt: rz('lichaamSchokt'),
     heupWand: r.heupWandCm, slechtste: r.slechtste.slice(0, 3).map((x) => `zet ${x.zet} ${x.fase} ${x.score}: ${x.waarom}`),
+    bewegen: r.bewegen && { sprongen: `${r.bewegen.sprongen} (max ${r.bewegen.sprongMax}°)`, knie: r.bewegen.knieMax, elleboog: r.bewegen.elleboogMax,
+      bekken: r.bewegen.bekkenMax, omklap: r.bewegen.zettenMetOmklap, terug: r.bewegen.zettenMetTerugdraaien, zetten: r.bewegen.zetten },
   };
 }
 
@@ -375,8 +437,8 @@ export function kort(r) {
 export async function runAudit(tag, opts) {
   const r = await audit(opts);
   const all = JSON.parse(localStorage.getItem('audits') || '{}');
-  const { rust, zet, bereik, ernst, standen, voetstand, benen, heupWandCm, slechtste, gouden } = r;
-  all[tag + ':' + r.personage] = { rust, zet, bereik, ernst, standen, voetstand, benen, heupWandCm, slechtste, gouden: gouden.ok };
+  const { rust, zet, bereik, ernst, standen, voetstand, benen, heupWandCm, slechtste, gouden, bewegen } = r;
+  all[tag + ':' + r.personage] = { rust, zet, bereik, ernst, standen, voetstand, benen, heupWandCm, slechtste, gouden: gouden.ok, bewegen };
   localStorage.setItem('audits', JSON.stringify(all));
   return r;
 }
@@ -459,6 +521,86 @@ export async function worstSheet(list, { title = '', cols = 5, view = 'side', dt
   });
   game.overview(false);
   return `${slot}/${list.length} beelden`;
+}
+// Filmstrook (stap 5): per zet `cols` momenten van het begin van de zet tot het landen (+ een beeld rust), met een vaste
+// camera (vanaf de heup bij het begin van de zet), één rij per instelling van climber.fix (bv. stap 4 vs. stap 5). Daarna
+// saveSheet('naam.png').   await PA.moveStrip([21, 34], { variants: [['stap 4', { keys: false }], ['stap 5', { keys: true }]] })
+export async function moveStrip(zetten, { variants = [['stap 4', { keys: false }], ['stap 5', { keys: true }]], cols = 8, title = '',
+  view = 'side', dt = 1 / 30, settle = 0.8 } = {}) {
+  const c = game.climber;
+  await c.loading;
+  const key = charKey(), beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key)), keep = { ...c.fix };
+  const cv = document.querySelector('#app canvas');
+  const W = 250, H = 300, TOP = 40, LEFT = 110, rows = zetten.length * variants.length;
+  let grid = document.getElementById('sheet');
+  if (!grid) {
+    grid = document.createElement('canvas');
+    grid.id = 'sheet';
+    grid.style.cssText = 'position:fixed;left:0;top:0;z-index:99;background:#222;max-width:100vw;max-height:100vh';
+    document.body.appendChild(grid);
+  }
+  grid.width = LEFT + cols * W; grid.height = TOP + rows * H;
+  const g = grid.getContext('2d');
+  g.fillStyle = '#222'; g.fillRect(0, 0, grid.width, grid.height);
+  g.fillStyle = '#fff'; g.font = 'bold 20px sans-serif';
+  g.fillText(title || `${key.replace('.glb', '')} – zetten van begin tot landen`, 10, 26);
+  game.overview(true);
+  const V = game.camera.position.constructor;
+  const off = { front: new V(0.0, 0.35, 2.4), side: new V(1.5, 0.45, 2.1), close: new V(0.9, 0.5, 1.6) }[view];
+  const still = { x: 0, y: 0 }, want = new Set(zetten);
+  const shoot = (row, col, label, cam) => {
+    game.camera.position.copy(cam.pos);
+    game.controls.target.copy(cam.target);
+    game.controls.update();
+    game.render();
+    const sw = cv.width, sh = cv.height, sc = Math.min(sw / W, sh / H) * 0.62, cw = W * sc, ch = H * sc;
+    const x0 = LEFT + col * W, y0 = TOP + row * H;
+    g.drawImage(cv, (sw - cw) / 2, (sh - ch) / 2, cw, ch, x0, y0, W, H);
+    const bad = c.anat ? c.anat.violations(c.anat.angles()).filter((x) => x[2] === 2) : [];
+    g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(x0, y0, W, bad.length ? 34 : 18);
+    g.fillStyle = '#ff0'; g.font = 'bold 12px sans-serif'; g.fillText(label, x0 + 4, y0 + 13);
+    if (bad.length) { g.fillStyle = '#f66'; g.font = '11px sans-serif'; g.fillText('ONMOGELIJK: ' + bad.map((x) => x[0]).join(', ').slice(0, 40), x0 + 4, y0 + 28); }
+    g.strokeStyle = '#555'; g.strokeRect(x0 + 0.5, y0 + 0.5, W - 1, H - 1);
+  };
+  try {
+    variants.forEach(([vname, fx], vi) => {
+      Object.assign(c.fix, keep, fx);
+      c.reset(game.wall.startFor(key));
+      for (let t = 0; t < 1; t += dt) c.update(dt, still);
+      const last = Math.max(...zetten);
+      for (let i = 0; i <= Math.min(last, beta.length - 1); i++) {
+        const [n, h, w] = beta[i];
+        const techA = c.stance ? c.stance.tech : '-';
+        if (!c.startMove(n, h).ok) break;
+        if (want.has(i)) {
+          const row = zetten.indexOf(i) * variants.length + vi, m = c.limbs[n].move;
+          const nf = Math.ceil((m.prep0 + m.motion) / dt) + 1, at = new Set();
+          for (let k = 0; k < cols - 1; k++) at.add(Math.round((k * (nf - 1)) / (cols - 2)));
+          const hp = c.hip.clone(), cam = { pos: hp.clone().add(off), target: new V(hp.x, hp.y + 0.2, 0.1) };
+          let f = 0, col = 0;
+          for (let t = 0; c.limbs[n].move && t < 5; t += dt, f++) {
+            c.update(dt, still);
+            const mv = c.limbs[n].move;
+            if (at.has(f) && col < cols - 1) shoot(row, col++, `${vname} · ${mv ? (mv.prep > 0 ? 'gewicht' : 'reiken ' + Math.round(100 * mv.t) + '%') : 'geland'}`, cam);
+          }
+          if (col < cols - 1) shoot(row, col++, `${vname} · geland`, cam); // (korte zet: minder beelden dan geschat)
+          for (let t = 0; t < 0.4; t += dt) c.update(dt, still);
+          shoot(row, cols - 1, `${vname} · rust`, cam);
+          g.fillStyle = '#fff'; g.font = 'bold 13px sans-serif';
+          const y = TOP + row * H + 20;
+          g.fillText(`zet ${i} (${n})`, 6, y); g.font = '12px sans-serif';
+          g.fillText(vname, 6, y + 18);
+          g.fillText(`${techA} →`, 6, y + 36); g.fillText(`${c.stance ? c.stance.tech : '-'}`, 6, y + 52);
+          for (let t = 0; t < Math.max(w ?? settle, settle) - 0.4; t += dt) c.update(dt, still);
+        } else {
+          for (let t = 0; c.limbs[n].move && t < 5; t += dt) c.update(dt, still);
+          for (let t = 0; t < Math.max(w ?? settle, settle); t += dt) c.update(dt, still);
+        }
+        if (c.state !== 'climbing') break;
+      }
+    });
+  } finally { Object.assign(c.fix, keep); game.overview(false); }
+  return `${rows} rijen × ${cols}`;
 }
 // Raster als PNG bewaren via een lokaal hulpje (zie de projectnotities): POST naar 127.0.0.1:8125
 export async function saveSheet(name, port = 8125) {
@@ -664,7 +806,8 @@ export async function abAudit([tagA, fixA], [tagB, fixB], opts) {
       zonderHoog: k.onmogelijkZonderHoog, metHoog: k.onmogelijkMetHoog, kikker: k.kikker, onmogelijk: k.onmogelijk,
       ernstUiterst: k.ernstUiterst, ernstNorm: k.ernstNorm, dijVerdraaid: k.dijVerdraaid, knieAchterstevoren: k.knieAchterstevoren,
       doorWand: k.doorWand, verspringen: k.verspringen, knieNaarBinnen: k.knieNaarBinnen, knieNaarBinnenFout: k.knieNaarBinnenFout,
-      heupWand: `${k.heupWand.p10}/${k.heupWand.mediaan}/${k.heupWand.p90}`, gouden: r.gouden.ok };
+      knieInWand: k.knieInWand, doorGreep: k.doorGreep, armDoorRomp: k.armDoorRomp,
+      heupWand: `${k.heupWand.p10}/${k.heupWand.mediaan}/${k.heupWand.p90}`, gouden: r.gouden.ok, bewegen: k.bewegen };
   };
   try {
     for (const [tag, fx] of [[tagA, fixA], [tagB, fixB]]) { Object.assign(c.fix, keep, fx); out[tag] = short(await runAudit(tag, opts)); }

@@ -43,7 +43,16 @@ export const W = {
   turn: 0.5,
   hit: 8,        // per cm romp/hoofd in de wand of een greep (B.body-afstanden zoals pose() ze afdwingt)
   short: 50,     // per cm dat een arm meer dan 2 cm (sleutelbeen kan ~2–5 cm bijschuiven) of een been tekortschiet
+  // Tussenhouding A' van een zet (stap 5, S.reach): per cm dat het schouder-/heupgewricht van het vrije ledemaat verder
+  // van zijn NIEUWE greep staat dan REACH_A × zijn lengte. Zacht (het lichaam beweegt tijdens het reiken nog verder naar B),
+  // maar duidelijk: 1 cm kost evenveel als een gewricht ~3° voorbij zijn norm.
+  reach: 2,
+  // A' (S.near): gewicht verplaatsen is een kleine beweging (PREP = een kwart van de zet); per (10 cm)² dat het bekken
+  // verder van de huidige houding A staat, en nearTurn per (30°)² dat bekken of rug anders draait/kantelt: het gewicht
+  // verschuift, het lichaam draait pas mee tijdens het reiken (A' → B). Zonder dit draaide het bekken in die ~0,2 s tot 460°/s.
+  near: 0.5, nearTurn: 3,
 };
+const REACH_A = 0.95;
 const EFFORT_Z = 0.25; // m: zwaartepunt tot zo ver van de wand kost geen extra kracht
 
 // Techniek kiezen (stap 3b, fix.front). Op een verticale wand met de voeten onder je is frontaal (borst en bekken
@@ -111,6 +120,10 @@ export function bodyAt(M, X, p) {
 // cur: { lf, rf } (huidige voetstand als de voet al op die greep staat, anders null), hist: { lf, rf } (knie zoals
 // hij nu staat, voor een voet die blijft staan), pathHard (zie choose in anatomy.js), prev: vorige oplossing }.
 // yawLim = [min, max] in graden: alleen voor metingen (tools/poseAudit.js: beste frontale vs. beste ingedraaide stand).
+// Tussenhouding A' van een zet (stap 5, rigClimber.planKeys): S.reach = { n, target } (het vrije ledemaat staat nog op zijn
+// oude greep in S.holds; zijn gewricht moet zijn nieuwe greep kunnen bereiken: kost W.reach), S.feetVars = { lf: [psi…] }
+// (toegelaten voetstanden), S.wide (m: hoe ver het bekken van S.hip mag), S.extra = [par…] (extra beginstanden),
+// S.histArm = { lh: { prev, prevAnt } } (elleboog zoals hij nu staat: zoals S.hist voor de knie), S.near = par van A.
 export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {}) {
   const t0 = performance.now();
   const M = c.torsoModel, an = c.anat, front = c.fix.front !== false;
@@ -119,7 +132,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
   const wrist = {}, ft = {};
   for (const n of hands) wrist[n] = wristTarget(S.holds[n], SIDE[n], S.shared[n]);
   for (const n of feet) {
-    const vars = S.shared[n] || !c.fix.feet || !c.footSize ? [0] : Object.values(FOOT_VARIANTS);
+    const vars = S.shared[n] || !c.fix.feet || !c.footSize ? [0] : S.feetVars?.[n] || Object.values(FOOT_VARIANTS);
     ft[n] = vars.map((psi) => [psi, footTargets(S.holds[n], SIDE[n], S.shared[n], psi, c.footSize)]);
   }
   // rugbereik bij de lenigheid van dit personage (zelfde LIM als de meetlat), nulstand zoals angles()
@@ -132,7 +145,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
     evals++;
     const X = new THREE.Vector3(S.hip.x + p[0], S.hip.y + p[1], p[2]);
     const b = bodyAt(M, X, p);
-    const parts = { benen: 0, armen: 0, rug: 0, botsing: 0, inspanning: 0, voorkeur: 0 };
+    const parts = { benen: 0, armen: 0, rug: 0, botsing: 0, inspanning: 0, voorkeur: 0, reik: 0 };
     // benen (hangen alleen van het bekken af: in de cache)
     const key = fine ? null : p.slice(0, 6).map((v) => v.toFixed(4)).join();
     let legs = key && legCache.get(key);
@@ -163,12 +176,19 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
     for (const n of hands) {
       const [l1, l2] = c.seg[n], Sh = b.sh[n];
       const clear = (E) => E.z >= 0.07 && segDist(E, X, b.neck) >= 0.15;
-      const sol = an.solveArm(n, Sh, wrist[n], GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: b.T, clear, steps: fine ? undefined : steps });
+      const sol = an.solveArm(n, Sh, wrist[n], GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: b.T, clear, steps: fine ? undefined : steps,
+        ...(S.histArm?.[n] || {}) });
       let cost = sol ? sol.cost + W.bend * (sol.angles.eflex / 90) ** 2 : 0;
       const short = Sh.distanceTo(wrist[n]) - (l1 + l2);
       if (short > 0.02) cost += W.short * (short - 0.02) / 0.01;
       parts.armen += cost;
       arms[n] = sol;
+    }
+    // A' (stap 5): kan het vrije ledemaat vanaf hier zijn nieuwe greep bereiken?
+    if (S.reach) {
+      const n = S.reach.n, root = n[1] === 'h' ? b.sh[n] : b.hip[n], [l1, l2] = c.seg[n];
+      const over = root.distanceTo(S.reach.target) - REACH_A * (l1 + l2);
+      if (over > 0) parts.reik = W.reach * over / 0.01;
     }
     // rug (borst t.o.v. bekken), gemeten zoals Anatomy.angles()
     const tr = an.trunk(b.P, b.T);
@@ -184,15 +204,17 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
       const comZ = 0.5 * X.z + 0.35 * b.chest.z + 0.15 * b.head.z;
       parts.inspanning = W.effort * (Math.max(0, comZ - EFFORT_Z) / 0.1) ** 2;
     }
-    parts.voorkeur = W.shift * (p[0] * p[0] + p[1] * p[1]) / 0.0064 + W.yaw * (p[3] / (30 * DEG)) ** 2 +
+    if (S.near) for (let i = 0; i < 9; i++) parts.voorkeur += (i < 3 ? W.near : W.nearTurn) * ((p[i] - S.near[i]) / (i < 3 ? 0.1 : 30 * DEG)) ** 2;
+    parts.voorkeur += W.shift * (p[0] * p[0] + p[1] * p[1]) / 0.0064 + W.yaw * (p[3] / (30 * DEG)) ** 2 +
       W.roll * (p[4] / (15 * DEG)) ** 2 + W.pitch * (p[5] / (15 * DEG)) ** 2 +
       (S.prev && !front ? W.turn * ((p[3] - S.prev[3]) / (30 * DEG)) ** 2 : 0);
-    const cost = parts.benen + parts.armen + parts.rug + parts.botsing + parts.inspanning + parts.voorkeur;
+    const cost = parts.benen + parts.armen + parts.rug + parts.botsing + parts.inspanning + parts.voorkeur + parts.reik;
     return { cost, parts, b, legs, arms, tr };
   };
 
   const lo = LO.slice(), hi = HI.slice();
   if (yawLim) { lo[3] = yawLim[0] * DEG; hi[3] = yawLim[1] * DEG; }
+  if (S.wide) { lo[0] = lo[1] = -S.wide; hi[0] = hi[1] = S.wide; }
   // yr = [min, max] draaien voor deze techniek (binnen lo/hi)
   const clampP = (p, yr = [lo[3], hi[3]]) => p.map((v, i) => (i === 3 ? Math.min(yr[1], Math.max(yr[0], v)) : Math.min(hi[i], Math.max(lo[i], v))));
   // patroonzoektocht vanuit p0: elke parameter ±stap, eerste verbetering nemen; geen verbetering → stappen halveren
@@ -249,6 +271,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
       if (S.prev && S.prev[3] >= yr[0] && S.prev[3] <= yr[1]) cand.push(S.prev);
       // de houding waarmee de spelregels deze stand goedkeurden (stap 4): het lichaam kan minstens dat
       if (S.planPar && S.planPar[3] >= yr[0] - 1e-9 && S.planPar[3] <= yr[1] + 1e-9) cand.push(S.planPar);
+      for (const p of S.extra || []) if (p[3] >= yr[0] - 1e-9 && p[3] <= yr[1] + 1e-9) cand.push(p);
       const start = cand.map((p) => ({ p, cost: evalP(clampP(p, yr)).cost })).sort((x, y) => x.cost - y.cost)[0];
       res[tech] = { tech, ...search(start.p, budget, yr) };
     }

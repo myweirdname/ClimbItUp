@@ -467,7 +467,7 @@ export class Anatomy {
   // Been n: heupgewricht H, enkeldoel A, gewenste teenrichting toe (van enkel naar tenen).
   // Geeft { dir (kniestand, loodrecht op heup→enkel; null bij gestrekt been), ant (voorkant van de dij),
   // toe (teenrichting binnen het bereik), krot (scheenbeendraaiing), cost, ok (vrij), hard (graden buiten bereik), via }.
-  solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS, want, wantW = WANT_W, pathHard, all = false }) {
+  solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS, want, wantW = WANT_W, pathHard, all = false, dirs = null, soft = false }) {
     const s = SIDE[n];
     const L = P.r.clone().multiplyScalar(s), M = L.clone().negate();
     const c = this.circle(H, A, l1, l2);
@@ -482,9 +482,11 @@ export class Anatomy {
     const kz = isb ? z.krot : 0, fz = isb ? z.fyaw : 0; // nulstand scheenbeen/voet (zoals angles() meet)
     const FY = isb ? lv(LIM.ankle.yaw, this.lenig) : FOOT_YAW;
     const cands = [];
-    for (let i = 0; i < steps; i++) {
+    // dirs (stap 5, geplande overgang): alleen deze knierichtingen (wereld, loodrecht op heup→enkel gelegd) i.p.v. de
+    // standen rond de cirkel; bij een gestrekt been = voorkant van de dij
+    for (let i = 0; i < (dirs ? dirs.length : steps); i++) {
       const ph = (2 * Math.PI * i) / steps;
-      const dir = u1.clone().multiplyScalar(Math.cos(ph)).addScaledVector(u2, Math.sin(ph));
+      const dir = dirs ? wantOn(dirs[i], c.axis) || u1.clone() : u1.clone().multiplyScalar(Math.cos(ph)).addScaledVector(u2, Math.sin(ph));
       const K = c.center.clone().addScaledVector(dir, straight ? 0 : c.r);
       const d = K.clone().sub(H).normalize(), sd = straight ? d.clone() : c.end.clone().sub(K).normalize();
       // voorkant van de dij: het scheenbeen buigt naar achter (gestrekt: de kandidaatrichting zelf)
@@ -526,13 +528,15 @@ export class Anatomy {
       // (sd, refS, medS: scheenbeen zonder draaiing, zodat de voetkeuze de echte enkelhoeken kan narekenen)
       cands.push({ dir: straight ? null : dir, ant: at, toe: toeOut, krot, cost, ok, hard, angles: { flex, abd, rot, kflex }, sd, refS, medS });
     }
-    return all ? cands : choose(cands, prevAnt, pathHard); // all: alle standen (bereikbaarheidskaart, reach.js)
+    // all: alle standen (bereikbaarheidskaart, reach.js); soft (stap 5): de vorige stand alleen als kost (hierboven), niet als
+    // harde regel "alleen langs een vrij pad vanaf de huidige knie" – die overgang wordt dan apart gepland (planKeys)
+    return all ? cands : choose(cands, soft ? null : prevAnt, pathHard);
   }
 
   // Arm n: schoudergewricht S, polsdoel W, gewenste vingerrichting en duimkant van de hand (grip).
   // Geeft { dir (elleboogstand; null bij gestrekte arm), ant (voorkant bovenarm), fingers, thumb (handstand binnen
   // pols-/onderarmbereik), cost, ok, angles, via }.
-  solveArm(n, S, W, fingers, thumb, { l1, l2, clear, prev, prevAnt, down = 0.3, T = this.axes(this.chest), steps = SWIVEL_STEPS, want, wantW = WANT_W, all = false }) {
+  solveArm(n, S, W, fingers, thumb, { l1, l2, clear, prev, prevAnt, down = 0.3, T = this.axes(this.chest), steps = SWIVEL_STEPS, want, wantW = WANT_W, all = false, dirs = null, prevPro = null }) {
     const s = SIDE[n];
     const c = this.circle(S, W, l1, l2);
     const wantP = want && wantOn(want, c.axis);
@@ -547,9 +551,10 @@ export class Anatomy {
     const z = this.zero[n], isb = this.mode.rot === 'isb', koppel = this.mode.lims !== 'vast';
     const Lat = T.r.clone().multiplyScalar(s);
     const cands = [];
-    for (let i = 0; i < steps; i++) {
+    // dirs (stap 5): alleen deze elleboogrichtingen (wereld); bij een gestrekte arm = voorkant van de bovenarm
+    for (let i = 0; i < (dirs ? dirs.length : steps); i++) {
       const ph = (2 * Math.PI * i) / steps;
-      const dir = u1.clone().multiplyScalar(Math.cos(ph)).addScaledVector(u2, Math.sin(ph));
+      const dir = dirs ? wantOn(dirs[i], c.axis) || u1.clone() : u1.clone().multiplyScalar(Math.cos(ph)).addScaledVector(u2, Math.sin(ph));
       const E = c.center.clone().addScaledVector(dir, straight ? 0 : c.r);
       const h = E.clone().sub(S).normalize(), a = straight ? h.clone() : c.end.clone().sub(E).normalize();
       const behind = asinD(-h.dot(T.f)), elev = acosD(-h.dot(T.u)), cross = asinD(-h.dot(Lat));
@@ -560,7 +565,7 @@ export class Anatomy {
       const R = this.range('arm', { rot, behind, elev, cross, eflex }); // gekoppeld aan de armhoogte
       const thumbRef = perp(ab.clone().multiplyScalar(Math.cos(fr)).addScaledVector(h, -Math.sin(fr)), a);
       const palmRef = new THREE.Vector3().crossVectors(a, thumbRef).multiplyScalar(-s);
-      const hand = this.handWithin(a, thumbRef, palmRef, fingers, thumb, z);
+      const hand = this.handWithin(a, thumbRef, palmRef, fingers, thumb, z, prevPro);
       let cost = jointCost(rot, R.rot[0], R.rot[1], 30) + jointCost(behind, -90, R.behind[1], 0) +
         jointCost(hand.pro, R.pro[0], R.pro[1], 0) + jointCost(hand.wflex, R.wflex[0], R.wflex[1], 0) +
         jointCost(hand.wdev, R.wdev[0], R.wdev[1], -5) +
@@ -599,19 +604,40 @@ export class Anatomy {
 
   // Handstand zo dicht mogelijk bij de gewenste (vingers F*, duimkant T*), maar met pronatie en pols binnen bereik
   // (z = nulstand van dit model in T-pose: de grenzen gelden t.o.v. die nulstand, zoals in angles())
-  handWithin(a, thumbRef, palmRef, F, Tm, z) {
+  // prev (stap 5, geplande overgang): hoeken van het vorige beeld { pro, wflex, wdev } (graden, t.o.v. de nulstand; een
+  // getal = alleen pronatie). Ligt de gewenste hoek ongeveer tegenover het bereik (tot 60° ernaast: bv. onderarm omlaag,
+  // "vingers omhoog" is dan een drukgreep en beide grenzen zijn even goed), dan de grens waar de hand al bij staat – anders
+  // springt de hand bij ±180° van de ene grens naar de andere (vroeger verborgen door de snelheidsbegrenzer in placeArm).
+  handWithin(a, thumbRef, palmRef, F, Tm, z, prev = null) {
+    const pv = typeof prev === 'number' ? { pro: prev } : prev || {};
+    const cont = (x, lo, hi, p) => {
+      let r = Math.max(lo, Math.min(hi, x));
+      if (p != null && (x < lo || x > hi)) {
+        const w = (y) => Math.abs(((y % 360) + 540) % 360 - 180), dLo = w(x - lo), dHi = w(x - hi);
+        if (Math.abs(dLo - dHi) < 120) r = Math.abs(p - lo) < Math.abs(p - hi) ? lo : hi;
+      }
+      return r;
+    };
     const T0 = perp(Tm, F), th = T0.clone().multiplyScalar(F.dot(a)).addScaledVector(F, -T0.dot(a)).normalize();
     const R = this.range('arm', {}); // onderarm/pols: niet gekoppeld
-    const pro = Math.max(z.pro + R.pro[0], Math.min(z.pro + R.pro[1], this.twist(th, thumbRef, palmRef)));
+    const pro = cont(this.twist(th, thumbRef, palmRef), z.pro + R.pro[0], z.pro + R.pro[1], pv.pro != null ? pv.pro + z.pro : null);
     const p = pro / D;
     const thumbRot = thumbRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(palmRef, Math.sin(p));
     const palmRot = palmRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(thumbRef, -Math.sin(p));
     const fa = F.dot(a);
-    const wflex = Math.max(z.wflex + R.wflex[0], Math.min(z.wflex + R.wflex[1], atan2D(F.dot(palmRot), fa)));
-    const wdev = Math.max(z.wdev + R.wdev[0], Math.min(z.wdev + R.wdev[1], atan2D(F.dot(thumbRot), fa)));
-    const fingers = a.clone().addScaledVector(palmRot, Math.tan(wflex / D)).addScaledVector(thumbRot, Math.tan(wdev / D)).normalize();
-    // (hoeken t.o.v. de nulstand, zoals angles() ze meet)
-    return { pro: pro - z.pro, wflex: wflex - z.wflex, wdev: wdev - z.wdev, fingers, thumb: perp(thumbRot, fingers) };
+    const wflex = cont(atan2D(F.dot(palmRot), fa), z.wflex + R.wflex[0], z.wflex + R.wflex[1], pv.wflex != null ? pv.wflex + z.wflex : null);
+    const wdev = cont(atan2D(F.dot(thumbRot), fa), z.wdev + R.wdev[0], z.wdev + R.wdev[1], pv.wdev != null ? pv.wdev + z.wdev : null);
+    return this.handFrom(a, thumbRef, palmRef, z, pro - z.pro, wflex - z.wflex, wdev - z.wdev);
+  }
+
+  // Hand uit haar hoeken (pronatie, pols buigen/opzij, t.o.v. de nulstand zoals angles() ze meet) voor deze onderarm.
+  // Ook om tijdens het reiken in gewrichtsruimte van de ene greep naar de andere te gaan (stap 5).
+  handFrom(a, thumbRef, palmRef, z, pro, wflex, wdev) {
+    const p = (pro + z.pro) / D;
+    const thumbRot = thumbRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(palmRef, Math.sin(p));
+    const palmRot = palmRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(thumbRef, -Math.sin(p));
+    const fingers = a.clone().addScaledVector(palmRot, Math.tan((wflex + z.wflex) / D)).addScaledVector(thumbRot, Math.tan((wdev + z.wdev) / D)).normalize();
+    return { pro, wflex, wdev, fingers, thumb: perp(thumbRot, fingers) };
   }
 
   trunk(P, C) {
