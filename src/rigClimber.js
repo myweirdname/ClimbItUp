@@ -147,7 +147,11 @@ export class RigClimber extends Climber {
     // front: frontaal is de gewone stand, indraaien alleen bij duidelijke winst (stance.js, stap 3b); uit = zoals stap 3
     // kneeMem: de oplosser per stand rekent ook voor de voet die verzet met de knie zoals hij nu staat (geprobeerd in
     // stap 3b: helpt Megan/X Bot, maakt Ninja slechter → staat uit tot de overgangen geregeld zijn, stap 5)
-    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, feet: true, pelvis: true, front: true, kneeMem: false };
+    // planSeed: de bekkenstand waarmee de anatomische spelregels de stand goedkeurden als extra beginpunt voor stance.js
+    // (stap 4). Staat UIT: gemeten (Sophie, seed 7) gaf het meer ingedraaide standen en techniekwissels die het been per
+    // beeld niet volgt (rustbeelden met iets onmogelijks 0,6 → 9,7%); zonder blijft de kloof regels ↔ lichaam ≈ 0
+    // (1 van 1380 standen), want het lichaam vindt die houdingen ook zelf.
+    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, feet: true, pelvis: true, front: true, kneeMem: false, planSeed: false };
     this.stance = null;  // houding van de huidige stand (solveStance): par, voetstanden, knie-/elleboogdoelen
     this.pel = null;     // bekken/rug zoals ze nu staan (vloeiend naar stance.par)
     this.footVar = {};   // voetstand per voet: { hold, shared, from, to (psi in graden), t (0..1 draaien) }
@@ -193,7 +197,9 @@ export class RigClimber extends Climber {
     this.footSize = footSize(this.B); // voetmaten (enkel → bal, breedte) voor de voetstanden, in T-pose
     this.torsoModel = measureTorso(this.B, this.anat); // romp (heup-/schoudergewrichten, rugketen) voor stance.js
     this.dqs = enableDQS(character); // huid zonder plooien aan schouder/heup (zie dqs.js)
-    this.setBody(this.measureBody());
+    const body = this.measureBody();
+    body.key = file; // bereikbaarheidskaart van dit personage (reach.js): de spelregels rekenen met zijn lichaam
+    this.setBody(body);
     // De wandcontrole rekent met de maten uit bodies.js: waarschuw als het model daar niet meer bij past
     const known = BODIES[file];
     if (known && Math.abs(known.len.lh - this.body.len.lh) + Math.abs(known.off.rh.y - this.body.off.rh.y) > 0.01) {
@@ -642,6 +648,8 @@ export class RigClimber extends Climber {
     if (!holds.lf && !holds.rf) { this.stance = { par: NEUTRAL(HIP_Z), feet: {}, want: {}, tech: 'hangen' }; return; }
     const prev = this.stance && this.stance.tech !== 'hangen' ? this.stance.par : null;
     const S = { holds, shared, cur, hist, pathHard: PATH_HARD, prev, hip: this.hipTarget.clone() };
+    // anatomische spelregels (stap 4): de bekkenstand waarmee de regels deze stand goedkeurden als vertrekpunt (fix.planSeed)
+    if (this.rb() && this.fix.planSeed) { S.zHint = this.hipTarget.z; S.planPar = [0, 0, this.hipTarget.z, this.hipYaw, 0, 0, 0, 0, 0]; }
     this.stance = solveStance(this, S);
     if (this.stanceLog) this.stanceLog.push(this.stance);
     if (this.stanceProbe) this.stanceProbe(S, this.stance); // metingen (tools/poseAudit.js): zelfde invoer opnieuw oplossen

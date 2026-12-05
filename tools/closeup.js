@@ -5,8 +5,8 @@ export async function closeup(upto, { from = [0.6, 0.7, 1.3], look = [0, 0.35, 0
   document.getElementById('hud').style.display = 'none';
   const c = game.climber;
   await c.loading;
-  const key = new URLSearchParams(location.search).get('char') || 'Megan.glb';
-  const beta = game.wall.betaFor(key);
+  const key = game.charFile;
+  const beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key));
   const dt = 1 / 30, still = { x: 0, y: 0 };
   c.reset(game.wall.startFor(key));
   for (let t = 0; t < 1; t += dt) c.update(dt, still);

@@ -107,6 +107,7 @@ export function bodyAt(M, X, p) {
 }
 
 // De stand oplossen. c = RigClimber; S = { holds: {lh, rh, lf, rf}, shared: {...}, hip: Vector3 (regels),
+// zHint/planPar: afstand tot de wand en bekkenstand (PAR) van de anatomische spelregels (stap 4, Climber.planAnat),
 // cur: { lf, rf } (huidige voetstand als de voet al op die greep staat, anders null), hist: { lf, rf } (knie zoals
 // hij nu staat, voor een voet die blijft staan), pathHard (zie choose in anatomy.js), prev: vorige oplossing }.
 // yawLim = [min, max] in graden: alleen voor metingen (tools/poseAudit.js: beste frontale vs. beste ingedraaide stand).
@@ -187,7 +188,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
       W.roll * (p[4] / (15 * DEG)) ** 2 + W.pitch * (p[5] / (15 * DEG)) ** 2 +
       (S.prev && !front ? W.turn * ((p[3] - S.prev[3]) / (30 * DEG)) ** 2 : 0);
     const cost = parts.benen + parts.armen + parts.rug + parts.botsing + parts.inspanning + parts.voorkeur;
-    return { cost, parts, b, legs, arms };
+    return { cost, parts, b, legs, arms, tr };
   };
 
   const lo = LO.slice(), hi = HI.slice();
@@ -246,6 +247,8 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
       if (yr[0] > yr[1]) continue; // (alleen bij metingen met yawLim)
       const cand = seeds.filter((sd) => sd[0] === tech).map(([, p]) => p);
       if (S.prev && S.prev[3] >= yr[0] && S.prev[3] <= yr[1]) cand.push(S.prev);
+      // de houding waarmee de spelregels deze stand goedkeurden (stap 4): het lichaam kan minstens dat
+      if (S.planPar && S.planPar[3] >= yr[0] - 1e-9 && S.planPar[3] <= yr[1] + 1e-9) cand.push(S.planPar);
       const start = cand.map((p) => ({ p, cost: evalP(clampP(p, yr)).cost })).sort((x, y) => x.cost - y.cost)[0];
       res[tech] = { tech, ...search(start.p, budget, yr) };
     }
@@ -270,7 +273,27 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
   for (const n of hands) if (fin.arms[n]) want[n] = (fin.arms[n].dir || fin.arms[n].ant).clone();
   const round = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +v.toFixed(2)]));
   const legs = Object.fromEntries(feet.map((n) => [n, { cost: +fin.legs.pick[n].c.toFixed(2), angles: fin.legs.pick[n].sol.angles }]));
-  return { par: win.p, cost: +fin.cost.toFixed(2), parts: round(fin.parts), legs, tech: win.tech, feet: feetPick, want,
+  // gewrichtshoeken van de oplossing zoals Anatomy.angles() ze meet (voor violations(): oordeel over de stand zelf,
+  // los van hoe het been per beeld er later naartoe beweegt – kloof regels ↔ lichaam, stap 4)
+  const angles = { spine: { flex: fin.tr.flex - Z.flex, lat: fin.tr.lat - Z.lat, rot: fin.tr.rot - Z.rot } };
+  for (const n of feet) angles[n] = fin.legs.pick[n].sol.angles;
+  for (const n of hands) if (fin.arms[n]) angles[n] = fin.arms[n].angles;
+  // wat het lichaam in deze houding NIET haalt: een ledemaat reikt niet tot zijn greep (been > 99,5% van zijn lengte, arm
+  // > 2 cm te kort), knie/elleboog botst (wand, greep, romp), romp/hoofd botst
+  const fails = [];
+  for (const n of feet) {
+    const pk = fin.legs.pick[n], f = ft[n].find(([psi]) => psi === pk.psi)[1], [l1, l2] = c.seg[n];
+    const sh = fin.b.hip[n].distanceTo(f.ankle) - (l1 + l2) * 0.995;
+    if (sh > 0.005) fails.push(`${n} reikt niet (${(sh * 100).toFixed(1)} cm)`);
+    if (!pk.sol.ok) fails.push(`${n} knie botst`);
+  }
+  for (const n of hands) {
+    const [l1, l2] = c.seg[n], sh = fin.b.sh[n].distanceTo(wrist[n]) - (l1 + l2) - 0.02;
+    if (sh > 0.005) fails.push(`${n} reikt niet (${(sh * 100).toFixed(1)} cm)`);
+    if (fin.arms[n] && !fin.arms[n].ok) fails.push(`${n} elleboog botst`);
+  }
+  if (fin.parts.botsing > 0.5) fails.push(`romp botst (${(fin.parts.botsing / W.hit).toFixed(1)} cm)`);
+  return { par: win.p, cost: +fin.cost.toFixed(2), parts: round(fin.parts), legs, angles, fails, tech: win.tech, feet: feetPick, want,
     alt: results.map((r) => `${r.tech} ${Math.round(r.p[3] / DEG)}° ${r.cost.toFixed(2)}`), evals,
     ms: +(performance.now() - t0).toFixed(1) };
 }

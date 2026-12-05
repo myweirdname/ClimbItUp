@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { generateRoutes } from './routes.js';
 import { HOLD_TYPES, TOP_Y } from './holds.js';
 import { naturalLayout, makeClimbable } from './naturalWall.js';
-import { pickStart } from './beta.js';
 import { uniqueBodies } from './bodies.js';
 export { HOLD_TYPES };
 
@@ -156,12 +155,9 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     // een startpositie die bij haar lengte past.
     const t0 = performance.now();
     const L = naturalLayout(rand);
-    const bodies = uniqueBodies();
-    const fix = makeClimbable(L.holds, L.start, L.top, makeRng(seed * 7919 + 13), { bodies: bodies.filter((b) => !b.kid) });
-    for (const b of bodies.filter((x) => x.kid)) {
-      const st = pickStart(L.holds, b.body, L.start);
-      for (const k of b.keys) fix.starts[k] = st || L.start;
-    }
+    // Aangevuld voor het referentielichaam (gemiddelde volwassene, bodies.js, beslissing B4); elk personage (ook Amy en
+    // het stokpoppetje) wordt daarna gemeten: haalt het de top, en zo niet, waar loopt het vast (info.report).
+    const fix = makeClimbable(L.holds, L.start, L.top, makeRng(seed * 7919 + 13), { bodies: uniqueBodies() });
     const made = L.holds.map((h) => {
       const m = addHold(h.x, h.y, h.type, HOLD_TYPES[h.type].color, -1, h.rot);
       m.role = h.role;
@@ -172,6 +168,10 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
       mode, seed, group, holds: made, routes: [], top: made[L.top], start: toHolds(L.start),
       startFor: (key) => toHolds(fix.starts[key]) || toHolds(L.start),
       betaFor: (key) => fix.betas[key] && fix.betas[key].map(([n, i, ...rest]) => [n, made[i], ...rest]),
+      // beste weg van de computerklimmer, ook als dit personage de top niet haalt (tot waar het vastliep)
+      pathFor: (key) => fix.partial[key] && fix.partial[key].map(([n, i, ...rest]) => [n, made[i], ...rest]),
+      // haalt dit personage de top op deze wand? (verslag van de wandcontrole)
+      resultFor: (key) => fix.report.find((r) => r.keys.includes(key)),
       info: { fillers: fix.fillers, ms: Math.round(performance.now() - t0), report: fix.report },
     };
   }

@@ -467,7 +467,7 @@ export class Anatomy {
   // Been n: heupgewricht H, enkeldoel A, gewenste teenrichting toe (van enkel naar tenen).
   // Geeft { dir (kniestand, loodrecht op heup→enkel; null bij gestrekt been), ant (voorkant van de dij),
   // toe (teenrichting binnen het bereik), krot (scheenbeendraaiing), cost, ok (vrij), hard (graden buiten bereik), via }.
-  solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS, want, wantW = WANT_W, pathHard }) {
+  solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS, want, wantW = WANT_W, pathHard, all = false }) {
     const s = SIDE[n];
     const L = P.r.clone().multiplyScalar(s), M = L.clone().negate();
     const c = this.circle(H, A, l1, l2);
@@ -526,13 +526,13 @@ export class Anatomy {
       // (sd, refS, medS: scheenbeen zonder draaiing, zodat de voetkeuze de echte enkelhoeken kan narekenen)
       cands.push({ dir: straight ? null : dir, ant: at, toe: toeOut, krot, cost, ok, hard, angles: { flex, abd, rot, kflex }, sd, refS, medS });
     }
-    return choose(cands, prevAnt, pathHard);
+    return all ? cands : choose(cands, prevAnt, pathHard); // all: alle standen (bereikbaarheidskaart, reach.js)
   }
 
   // Arm n: schoudergewricht S, polsdoel W, gewenste vingerrichting en duimkant van de hand (grip).
   // Geeft { dir (elleboogstand; null bij gestrekte arm), ant (voorkant bovenarm), fingers, thumb (handstand binnen
   // pols-/onderarmbereik), cost, ok, angles, via }.
-  solveArm(n, S, W, fingers, thumb, { l1, l2, clear, prev, prevAnt, down = 0.3, T = this.axes(this.chest), steps = SWIVEL_STEPS, want, wantW = WANT_W }) {
+  solveArm(n, S, W, fingers, thumb, { l1, l2, clear, prev, prevAnt, down = 0.3, T = this.axes(this.chest), steps = SWIVEL_STEPS, want, wantW = WANT_W, all = false }) {
     const s = SIDE[n];
     const c = this.circle(S, W, l1, l2);
     const wantP = want && wantOn(want, c.axis);
@@ -573,9 +573,9 @@ export class Anatomy {
       if (!straight && prev) cost += 0.4 * (dir.angleTo(prev) / (Math.PI / 2)) ** 2;
       if (prevAnt) cost += 0.4 * (ab.angleTo(prevAnt) / (Math.PI / 2)) ** 2;
       if (wantP) cost += wantW * (dir.angleTo(wantP) / (Math.PI / 2)) ** 2;
-      cands.push({ dir: straight ? null : dir, ant: ab, fingers: hand.fingers, thumb: hand.thumb, cost, ok, angles: { rot, behind, eflex, ...hand } });
+      cands.push({ dir: straight ? null : dir, ant: ab, fingers: hand.fingers, thumb: hand.thumb, cost, ok, angles: { rot, behind, elev, cross, eflex, ...hand } });
     }
-    return choose(cands, prevAnt);
+    return all ? cands : choose(cands, prevAnt);
   }
 
   // Teenrichting zo dicht mogelijk bij `toe`, maar binnen het enkelbereik t.o.v. het scheenbeen zoals het nu staat

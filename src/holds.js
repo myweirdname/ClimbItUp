@@ -27,5 +27,15 @@ export function gripPoint(x, y, type, hand) {
     : { x, y: y + t.top + GRIP.foot.above, z: t.front + GRIP.foot.out };
 }
 
+// Matchen (twee handen of voeten op één greep): elk zijn eigen helft, een kwart van de breedte van de greep naast het
+// midden (minstens 4,5 cm) – zoals sideX in rig.js met de bounding box van de (gekantelde) greep. Breedte uit de vorm
+// in wall.js: jug/sloper = afgeplatte bol (halve assen a × b), edge/crimp/top = balkje (w × h).
+const SHAPE = { jug: [0.09375, 0.0525, 1], sloper: [0.12, 0.055, 1], edge: [0.08, 0.0175, 0], crimp: [0.045, 0.011, 0], top: [0.25, 0.04, 0] };
+export function shareOffset(type, rot = 0) {
+  const [a, b, round] = SHAPE[type] || SHAPE.edge, c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
+  const half = round ? Math.sqrt((a * c) ** 2 + (b * s) ** 2) : a * c + b * s;
+  return Math.max(half / 2, 0.045);
+}
+
 export const TOP_Y = 12.15;   // hoogte van de topgreep
 export const X_LIMIT = 1.75;  // grepen blijven binnen de wand (|x|)

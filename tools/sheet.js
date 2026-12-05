@@ -4,8 +4,8 @@ window.sheet = async (opts = {}) => {
   const { picks = [], mid = false, cols = 4, view = 'side', label = '' } = opts;
   const c = game.climber;
   await c.loading;
-  const key = new URLSearchParams(location.search).get('char') || 'Megan.glb';
-  const beta = game.wall.betaFor(key);
+  const key = game.charFile;
+  const beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key));
   const dt = 1 / 30, still = { x: 0, y: 0 };
   const cv = document.querySelector('#app canvas');
   const W = 320, H = 300, rows = Math.ceil(picks.length / cols);

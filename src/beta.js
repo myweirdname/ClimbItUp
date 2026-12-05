@@ -13,7 +13,11 @@ import { HOLD_TYPES, TOP_Y, X_LIMIT } from './holds.js';
 
 export const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 export const SAFETY = { reach: 0.045, viol: 0.006, comfort: 0.1 };
+// Met het anatomische lichaam (RULES.body = 'anat', stap 4) rekenen spel en computerklimmer met exact dezelfde
+// planner (zelfde grepen → zelfde houding, ook in het spel): alleen een kleine marge op het reiken en het ongemak.
+export const SAFETY_ANAT = { reach: 0.01, comfort: 0.1 };
 const ZERO = new THREE.Vector3();
+const _root = new THREE.Vector3();
 
 // Eén rekenlichaam per set lichaamsmaten (plan/solve van Climber met die maten)
 const solvers = new Map();
@@ -34,6 +38,7 @@ function holdPoints(h) {
 }
 // Waar de heup uitkomt als het lichaam rust (zoals hipTarget in het spel: plan + solve)
 function settled(c, contacts, plan) {
+  if (c.rb()) return plan; // anatomisch: de planner geeft de houding zelf (x, y, afstand tot de wand, draaien)
   const p = c.solve(contacts, ZERO, plan).p;
   p.cost = plan.cost;
   return p;
@@ -113,7 +118,7 @@ export class Climb {
   }
 
   contacts(s) {
-    return LIMBS.map((n, k) => ({ name: n, pos: k < 2 ? this.pts[s[k]].hand : this.pts[s[k]].foot }));
+    return LIMBS.map((n, k) => ({ name: n, pos: k < 2 ? this.pts[s[k]].hand : this.pts[s[k]].foot, hold: this.H[s[k]] }));
   }
 
   // Kan het lichaam zo hangen (solve + plan), en waar komt de heup? Eén keer per toestand berekend.
@@ -122,7 +127,10 @@ export class Climb {
     if (st) return st;
     const c = this.c, after = this.contacts(s);
     st = { ok: false };
-    if (c.solve(after, ZERO).viol <= RULES.viol - SAFETY.viol) {
+    if (c.rb()) {
+      const plan = c.plan(after);
+      if (plan.viol <= 0 && plan.cost <= RULES.comfortAnat - SAFETY_ANAT.comfort) st = { ok: true, hip: plan, load: this.load(s, -1, plan) };
+    } else if (c.solve(after, ZERO).viol <= RULES.viol - SAFETY.viol) {
       const plan = c.plan(after);
       if (plan.cost <= RULES.comfort - SAFETY.comfort) {
         const hip = settled(c, after, plan);
@@ -145,8 +153,7 @@ export class Climb {
       if (k >= 2) { nf++; continue; }
       nh++;
       grip += HOLD_TYPES[this.H[s[k]].type].grip;
-      const off = c.off(LIMBS[k]);
-      const d = Math.hypot(hip.x + off.x - p.x, hip.y + off.y - p.y, RULES.hipZ - p.z);
+      const d = c.rootAt(LIMBS[k], hip, hip.yaw, _root).distanceTo(p); // schouder zoals in Climber.ruleRoot
       bend += Math.max(0, 1 - d / c.len(LIMBS[k]));
     }
     const out = Math.max(0, minX - 0.05 - hip.x, hip.x - maxX - 0.05);
@@ -162,9 +169,14 @@ export class Climb {
     const hand = k < 2;
     if (hand ? s[2] === j || s[3] === j : s[0] === j || s[1] === j) return null; // hand + voet op één greep
     const t = hand ? this.pts[j].hand : this.pts[j].foot;
-    const off = c.off(n);
-    const d = Math.hypot(node.hip.x + off.x - t.x, node.hip.y + off.y - t.y, RULES.hipZ + off.z - t.z);
-    if (d > c.len(n) * RULES.reach + RULES.slack - SAFETY.reach) return null;
+    if (c.rb()) {
+      // reikt het ledemaat tot de greep terwijl het lichaam nog staat zoals in deze toestand? (zoals check() in het spel)
+      if (!c.reachFrom(n, node.hip, node.hip.yaw, t, SAFETY_ANAT.reach)) return null;
+    } else {
+      const off = c.off(n);
+      const d = Math.hypot(node.hip.x + off.x - t.x, node.hip.y + off.y - t.y, RULES.hipZ + off.z - t.z);
+      if (d > c.len(n) * RULES.reach + RULES.slack - SAFETY.reach) return null;
+    }
     const ns = s.slice();
     ns[k] = j;
     const key = keyOf(ns);
@@ -242,18 +254,18 @@ export class Climb {
 
   // Waar zou een routebouwer een greep bijzetten? Rond de verst gekomen toestanden, binnen bereik,
   // niet te dicht bij andere grepen, met de grootste vooruitgang. Geeft {x, y, limb, tired} of null.
-  suggest(rand, { gap = 0.3, tries = 6, accept = () => true } = {}) {
+  suggest(rand, { gap = 0.3, tries = 6, accept = () => true, radii = [0.55, 0.7, 0.82], angles = 16 } = {}) {
     const c = this.c;
     const nodes = this.closed.slice().sort((a, b) => b.prog - a.prog).slice(0, tries);
     const temp = this.H.length;
     let best = null;
     for (const node of nodes) {
       for (let k = 0; k < 4; k++) {
-        const n = LIMBS[k], off = c.off(n), L = c.len(n) * RULES.reach;
-        const rx = node.hip.x + off.x, ry = node.hip.y + off.y;
-        for (const f of [0.55, 0.7, 0.82]) {
-          for (let a = 0; a < 16; a++) {
-            const ang = (a / 16) * Math.PI * 2 + rand() * 0.2;
+        const n = LIMBS[k], root = c.rootAt(n, node.hip, node.hip.yaw, _root), L = c.len(n) * RULES.reach;
+        const rx = root.x, ry = root.y;
+        for (const f of radii) {
+          for (let a = 0; a < angles; a++) {
+            const ang = (a / angles) * Math.PI * 2 + rand() * 0.2;
             const x = rx + Math.cos(ang) * L * f, y = ry + Math.sin(ang) * L * f - (k < 2 ? 0.03 : 0.05);
             if (Math.abs(x) > X_LIMIT || y < 0.3 || y > TOP_Y - 0.3) continue;
             if (this.H.some((h) => Math.hypot(h.x - x, h.y - y) < gap)) continue;
@@ -284,7 +296,11 @@ export class Climb {
 // Kan dit lichaam in houding s = [lh, rh, lf, rf] hangen? (zoals reset() in het spel)
 export function stance(H, body, s) {
   const c = solverFor(body);
-  const contacts = LIMBS.map((n, k) => ({ name: n, pos: holdPoints(H[s[k]])[k < 2 ? 'hand' : 'foot'] }));
+  const contacts = LIMBS.map((n, k) => ({ name: n, pos: holdPoints(H[s[k]])[k < 2 ? 'hand' : 'foot'], hold: H[s[k]] }));
+  if (c.rb()) {
+    const hip = c.plan(contacts);
+    return { ok: hip.viol <= 0 && hip.cost <= RULES.comfortAnat - SAFETY_ANAT.comfort, cost: hip.cost, hip };
+  }
   const viol = c.solve(contacts, ZERO).viol;
   const hip = c.plan(contacts);
   return { ok: viol <= RULES.viol - SAFETY.viol && hip.cost <= RULES.comfort - SAFETY.comfort, cost: hip.cost, hip };

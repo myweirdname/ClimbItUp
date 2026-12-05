@@ -168,7 +168,7 @@ const CHECKS = {
   enkelBovenHeup: (m) => ['lf', 'rf'].some((n) => m[n + 'OnHold'] && m[n + 'AnkleAboveHip'] > 0),
 };
 
-const charKey = () => new URLSearchParams(location.search).get('char') || 'Megan.glb';
+const charKey = () => game.charFile;
 
 // Speel de beta af zoals in het spel (zelfde stappen als replayBeta), zonder beeld. onFrame(fase, zet, beeldnr) na
 // elk beeld; onStance(zet) aan het einde van elke rustfase (= een stand van de beta).
@@ -196,7 +196,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   const c = game.climber;
   await c.loading;
   const key = charKey();
-  const beta = game.wall.betaFor(key);
+  const beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key));
   if (!beta || !c.B) return 'geen beta of geen echt personage';
   // 1. Gouden houdingen eerst: klopt het gewrichtsmodel zelf nog? (tools/anatomyTest.js)
   const AT = await import('./anatomyTest.js');
@@ -412,7 +412,7 @@ export function compareAudits(a, b, personage = charKey()) {
 export async function worstSheet(list, { title = '', cols = 5, view = 'side', dt = 1 / 30, settle = 0.8 } = {}) {
   const c = game.climber;
   await c.loading;
-  const key = charKey(), beta = game.wall.betaFor(key);
+  const key = charKey(), beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key));
   const want = new Map(list.map((w, k) => [w.f, { ...w, rank: k + 1 }]));
   const cv = document.querySelector('#app canvas');
   const W = 360, H = 400, TOP = title ? 34 : 0, rows = Math.ceil(list.length / cols);
@@ -472,8 +472,8 @@ export const unsheet = () => document.getElementById('sheet')?.remove();
 // Speel de beta af tot vlak na zet `upto` (of halverwege die zet met mid = true), zonder beeld: om één moment
 // te onderzoeken (c.anat.angles(), c.anat.violations(), ...).
 export function stepTo(upto, { mid = false, dt = 1 / 30 } = {}) {
-  const c = game.climber, key = new URLSearchParams(location.search).get('char') || 'Megan.glb';
-  const beta = game.wall.betaFor(key), still = { x: 0, y: 0 };
+  const c = game.climber, key = game.charFile;
+  const beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key)), still = { x: 0, y: 0 };
   c.reset(game.wall.startFor(key));
   for (let t = 0; t < 1; t += dt) c.update(dt, still);
   for (let i = 0; i < Math.min(upto, beta.length); i++) {
@@ -528,7 +528,7 @@ function tracker(c) {
 export async function diagnose({ dt = 1 / 30, settle = 0.8 } = {}) {
   const c = game.climber;
   await c.loading;
-  const beta = game.wall.betaFor(charKey());
+  const beta = (game.wall.betaFor(charKey()) || game.wall.pathFor?.(charKey()));
   const tr = tracker(c), per = new Map();
   c.stanceProbe = (S, st) => { if (S.holds.lf || S.holds.rf) per.set(tr.idx(), probeStance(c, S, st)); };
   try { play(c, beta, { dt, settle, maxMoves: Infinity }, tr.onFrame); }
@@ -558,7 +558,7 @@ export async function diagnose({ dt = 1 / 30, settle = 0.8 } = {}) {
 export async function restSheet({ N = 12, seed = 20261204, cols = 4, title = '', diag = true, dt = 1 / 30, settle = 0.8 } = {}) {
   const c = game.climber;
   await c.loading;
-  const key = charKey(), beta = game.wall.betaFor(key);
+  const key = charKey(), beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key));
   let s = seed;
   const rnd = () => ((s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296);
   const chunk = beta.length / N, pick = [];
@@ -625,7 +625,7 @@ export async function restSheet({ N = 12, seed = 20261204, cols = 4, title = '',
 // (heup buigen/spreiden/rotatie, knie) die de oplosser per stand wou vs. wat het beeld toont. Om te zien of het been
 // per beeld de gekozen stand niet haalt (kniegeheugen tijdens overgangen, stap 5).
 export function restReport({ dt = 1 / 30, settle = 0.8 } = {}) {
-  const c = game.climber, key = charKey(), beta = game.wall.betaFor(key), still = { x: 0, y: 0 };
+  const c = game.climber, key = charKey(), beta = (game.wall.betaFor(key) || game.wall.pathFor?.(key)), still = { x: 0, y: 0 };
   const fmt = (a) => [a.flex, a.abd, a.rot, a.kflex].map(Math.round).join('/');
   const tech = (st) => (st ? `${st.tech} ${Math.round(st.par[3] / DEG_R)}°` : '-');
   c.reset(game.wall.startFor(key));

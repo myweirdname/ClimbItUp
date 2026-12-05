@@ -251,7 +251,7 @@ const summary = (rows, who) => ({
 export function run() {
   const c = window.game.climber;
   if (!c.anat) return 'geen anatomisch model (stokpoppetje?)';
-  const who = new URLSearchParams(location.search).get('char') || 'Megan.glb';
+  const who = game.charFile;
   return summary(testSkeleton(c.anat, c.B, c.character), who);
 }
 

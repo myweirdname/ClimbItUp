@@ -22,6 +22,24 @@ export const BODIES = {
   stick:             body(0.19, 0.52, 0.11, 0, 0.62, 0.89), // = standaardmaten van Climber
 };
 
+// sleutel (bestand) per lichaam: de spelregels zoeken er de bereikbaarheidskaart mee op (reach.js, stap 4)
+for (const [key, b] of Object.entries(BODIES)) b.key = key;
+
+// Referentielichaam van de natuurlijke wand (beslissing gebruiker B4, 2026-12-05): de wand wordt aangevuld tot DIT
+// lichaam de top haalt; de personages zelf worden alleen gemeten en gemeld (RPG: één vaste wand, personages verschillen
+// in óf en hoe ze die beklimmen). Gemiddelde maten van de volwassen lichamen: Megan, Sophie, Erika Archer, Ninja
+// (X Bot = testpop met exact de maten van Erika: telt niet apart). Het gewrichtsmodel (bereikbaarheidskaart, reach.js)
+// is dat van het volwassen personage met de dichtste arm- en beenlengte, geschaald naar de gemiddelde lengtes.
+export const ADULTS = ['Megan.glb', 'Sophie.glb', 'ErikaArcher.glb', 'Ninja.glb'];
+const mean = (f) => ADULTS.reduce((s, k) => s + f(BODIES[k]), 0) / ADULTS.length;
+export const REFERENCE = body(mean((b) => b.off.rh.x), mean((b) => b.off.rh.y), mean((b) => b.off.rf.x), mean((b) => b.off.rf.y),
+  mean((b) => b.len.lh), mean((b) => b.len.lf));
+REFERENCE.key = 'gemiddeld';
+REFERENCE.like = ADULTS.slice().sort((a, b) => {
+  const d = (k) => Math.hypot(BODIES[k].len.lh - REFERENCE.len.lh, BODIES[k].len.lf - REFERENCE.len.lf);
+  return d(a) - d(b);
+})[0];
+
 // Kindformaat: de wand wordt niet standaard voor hen aangevuld (dat maakt hem overvol)
 export const KIDS = ['Amy.glb'];
 

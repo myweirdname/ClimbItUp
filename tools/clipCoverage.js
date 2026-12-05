@@ -54,7 +54,7 @@ export async function coverage({ char = 'XBot.fbx', clips = CLIPS } = {}) {
 // Vergelijk met de houdingen die het spel nodig heeft (uit de beta van het huidige personage)
 export function compare() {
   const lib = window._poseLib;
-  const c = game.climber, key = new URLSearchParams(location.search).get('char') || 'Megan.glb';
+  const c = game.climber, key = game.charFile;
   const beta = game.wall.betaFor(key);
   const s = { ...game.wall.startFor(key) };
   const dists = [], worst = [];

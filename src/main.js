@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createWall, WALL, HOLD_TYPES } from './wall.js';
-import { Climber, LIMBS, isHand } from './climber.js';
+import { Climber, LIMBS, isHand, RULES } from './climber.js';
 import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
-import { KIDS } from './bodies.js';
+import { loadReach } from './reach.js';
 
 // Personages: echte (Mixamo) personages met animatie + IK, of ons eerste fysische stokpoppetje
 const CHARACTERS = [
@@ -12,7 +12,9 @@ const CHARACTERS = [
   ['Ninja', 'Ninja.glb'], ['Amy', 'Amy.glb'], ['X Bot (testpop)', 'XBot.glb'], ['Stokpoppetje', 'stick'],
 ];
 const params = new URLSearchParams(location.search);
-const charFile = params.get('char') || 'Megan.glb';
+// Standaard Erika Archer: realistisch en haalt de top van elke natuurlijke wand (die is afgesteld op het gemiddelde
+// lichaam; Megan en Sophie zijn kleiner dan gemiddeld en lopen er vaak op vast)
+const charFile = params.get('char') || 'ErikaArcher.glb';
 // Wand: natuurlijk (vrij klimmen, alle grepen) of met routes (kleur = route)
 const WALLS = [['natural', 'Natuurlijk'], ['routes', 'Routes (experimenteel)'], ['mixed', 'Gemengd (experimenteel)']];
 const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wall') : 'natural';
@@ -59,6 +61,10 @@ sun.shadow.camera.bottom = -4;
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
+// bereikbaarheidskaarten van de personages (de spelregels rekenen met het anatomische lichaam, stap 4)
+await loadReach();
+// ?regels=oud: de vroegere spelregels (puntlichaam), alleen om voor/na te vergelijken
+if (params.get('regels') === 'oud') RULES.body = 'oud';
 const wall = createWall(scene, { mode: wallMode, seed });
 const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
@@ -117,8 +123,16 @@ document.getElementById('legend').innerHTML = hasRoutes
   : Object.values(HOLD_TYPES).map((t) => `<span>${dot(t.color)}${t.label}</span>`).join('');
 document.getElementById('shapes').textContent = hasRoutes
   ? 'Kleur = route · vorm = soort greep: bol = jug, balkje = richel, klein balkje = crimp, platte bol = sloper, brede balk = top'
-  : 'Vrij klimmen: alle grepen mogen. Kleur = soort greep (jug = makkelijk, crimp en sloper = zwaar).' +
-    (KIDS.includes(charFile) ? ' Let op: deze wand is gemaakt voor volwassenen; voor een kind is de top niet gegarandeerd.' : '');
+  : 'Vrij klimmen: alle grepen mogen. Kleur = soort greep (jug = makkelijk, crimp en sloper = zwaar).' + tooHard();
+// De natuurlijke wand is afgesteld op een gemiddelde volwassene (bodies.js); kan het gekozen personage hem volgens de
+// computerklimmer niet uitklimmen, dan zeggen we het (later: RPG-niveau per personage)
+function tooHard() {
+  const r = wall.resultFor && wall.resultFor(charFile);
+  if (!r || r.ok) return '';
+  const name = (CHARACTERS.find(([, f]) => f === charFile) || [charFile])[0];
+  return r.stuckY ? ` Let op: deze wand is te moeilijk voor ${name} (vast op ${r.stuckY.toFixed(1).replace('.', ',')} m).`
+    : ` Let op: deze wand is te moeilijk voor ${name}.`;
+}
 // Grepen van andere routes doorschijnend tonen als je alleen je eigen route mag gebruiken
 function applyRouteLook() {
   for (const h of wall.holds) {
@@ -348,7 +362,7 @@ frame();
 // Test: speel de beta van de computerklimmer af in het échte spel, met het echte personage en zijn
 // echte schouders, kracht en balans. Geeft terug waar het misloopt (of dat de top gehaald is).
 // Werkt ook als het browserpaneel verborgen is (stapt de simulatie zelf).
-async function replayBeta(beta = wall.betaFor(charFile), { settle = 1.2, dt = 1 / 30 } = {}) {
+async function replayBeta(beta = wall.betaFor(charFile) || (wall.pathFor && wall.pathFor(charFile)), { settle = 1.2, dt = 1 / 30 } = {}) {
   if (climber.loading) await climber.loading;
   if (!beta) return { ok: false, reason: 'geen beta voor dit personage' };
   restart();
@@ -380,7 +394,7 @@ async function replayBeta(beta = wall.betaFor(charFile), { settle = 1.2, dt = 1 
 
 // handig om te debuggen in de console
 window.game = {
-  climber, wall, scene, camera, controls, isHand, replayBeta,
+  climber, wall, scene, camera, controls, isHand, replayBeta, charFile,
   render: () => renderer.render(scene, camera),
   // bijgezette grepen (wandcontrole) met een witte ring tonen, om ze te kunnen beoordelen
   markFillers: (on = true) => {

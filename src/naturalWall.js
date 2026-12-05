@@ -1,10 +1,12 @@
 // Wand "Natuurlijk": een willekeurige wand zoals de allereerste versie van het spel
-// (onregelmatig, alle grepen mogen), met een garantie dat élk personage van start tot top kan.
-// Een computerklimmer (beta.js) klimt de wand met de spelregels; loopt hij vast, dan wordt daar
+// (onregelmatig, alle grepen mogen), met een garantie dat het REFERENTIELICHAAM (gemiddelde volwassene, bodies.js)
+// van start tot top kan. Een computerklimmer (beta.js) klimt de wand met de spelregels; loopt hij vast, dan wordt daar
 // één greep bijgezet en klimt hij verder. Zo komen er alleen grepen bij waar het echt moet.
+// De personages zelf worden daarna alleen gemeten, niet geholpen (beslissing gebruiker B4, 2026-12-05: één vaste wand,
+// personages verschillen in óf en hoe ze die beklimmen – later RPG-niveau): top ja/nee, waar ze vastlopen, kracht.
 import { Climb, pickStart } from './beta.js';
 import { TOP_Y } from './holds.js';
-import { uniqueBodies } from './bodies.js';
+import { uniqueBodies, REFERENCE } from './bodies.js';
 
 // Exact dezelfde grepen (en volgorde van toevalsgetallen) als de eerste versie van wall.js,
 // zodat seed 7 precies de allereerste wand geeft.
@@ -51,17 +53,22 @@ const progressOn = (H) => (s) => {
   return Math.max(a, b) + 0.8 * Math.min(a, b) + 0.25 * Math.min(c, d) + 0.1 * Math.max(c, d);
 };
 
-// Maak de wand beklimbaar voor alle lichamen (kleinste eerst: wat zij kunnen, helpt de rest al).
-// Bijgezette grepen blijven voor iedereen staan, dus eerder gevonden beta's blijven geldig.
-export function makeClimbable(H, start, top, rand, { bodies = uniqueBodies(), maxFillers = 60, search = {} } = {}) {
-  const sorted = bodies.slice().sort((a, b) => a.body.len.lh - b.body.len.lh);
-  const starts = {}, betas = {}, report = [];
+// Maak de wand beklimbaar voor het referentielichaam (grepen bijzetten waar het vastloopt) en meet daarna elk ander
+// lichaam op de afgewerkte wand (zonder grepen bij te zetten). reference = null: zoals vroeger, alle lichamen helpen
+// (kleinste eerst; bijgezette grepen blijven voor iedereen staan, dus eerder gevonden beta's blijven geldig).
+// Per lichaam in het verslag: ok (top), moves, added (bijgezet), stuckY (hoogste hand als het vastloopt, m), minSt
+// (laagste verwachte kracht, %); partial = de beste weg tot waar het vastliep (om te meten).
+export function makeClimbable(H, start, top, rand, { reference = REFERENCE, bodies = uniqueBodies(), maxFillers = 60, search = {} } = {}) {
+  const sorted = reference
+    ? [{ keys: [reference.key], body: reference, help: true }, ...bodies.map((b) => ({ ...b, help: false }))]
+    : bodies.slice().sort((a, b) => a.body.len.lh - b.body.len.lh).map((b) => ({ ...b, help: true }));
+  const starts = {}, betas = {}, partial = {}, report = [];
   let fillers = 0;
-  for (const { keys, body } of sorted) {
+  for (const { keys, body, help } of sorted) {
     const t0 = performance.now();
     let st = pickStart(H, body, start);
     let added = 0;
-    if (!st) { report.push({ keys, ok: false, reason: 'geen startpositie' }); continue; }
+    if (!st) { report.push({ keys, ok: false, reason: 'geen startpositie', stuckY: 0 }); continue; }
     const climb = new Climb(H, body, st, {
       goal: (s) => s[0] === top || s[1] === top,
       progress: progressOn(H),
@@ -69,9 +76,11 @@ export function makeClimbable(H, start, top, rand, { bodies = uniqueBodies(), ma
       ...search,
     });
     let res = climb.run();
-    while (res !== 'goal' && fillers < maxFillers) {
-      // eerst met gewone tussenruimte; lukt dat niet (klein lichaam, volle plek), dan dichter bij elkaar
-      const sug = climb.suggest(rand) || climb.suggest(rand, { gap: 0.2, tries: 25 });
+    while (help && res !== 'goal' && fillers < maxFillers) {
+      // eerst met gewone tussenruimte; lukt dat niet (klein lichaam, volle plek), dan dichter bij elkaar; en als ook dat
+      // niets geeft (met het anatomische lichaam zijn sommige standen maar net haalbaar): fijner zoeken rond meer standen
+      const sug = climb.suggest(rand) || climb.suggest(rand, { gap: 0.2, tries: 25 }) ||
+        climb.suggest(rand, { gap: 0.15, tries: 80, radii: [0.35, 0.5, 0.65, 0.8, 0.92], angles: 24 });
       if (!sug) break;
       H.push({ x: sug.x, y: sug.y, type: sug.tired || rand() < 0.5 ? 'jug' : 'edge', rot: (rand() - 0.5) * 0.5, role: 'filler' });
       fillers++;
@@ -80,8 +89,11 @@ export function makeClimbable(H, start, top, rand, { bodies = uniqueBodies(), ma
     }
     const ok = res === 'goal';
     const beta = ok ? climb.path() : null;
-    for (const k of keys) { starts[k] = st; betas[k] = beta; }
-    report.push({ keys, ok, moves: beta ? beta.length : 0, added, expanded: climb.expanded, ms: Math.round(performance.now() - t0) });
+    const path = beta || climb.path(climb.best);
+    const b = climb.best.s, stuckY = ok ? null : +Math.max(H[b[0]].y, H[b[1]].y).toFixed(2);
+    for (const k of keys) { starts[k] = st; betas[k] = beta; partial[k] = path; }
+    report.push({ keys, ok, moves: path.length, added, stuckY, minSt: path.length ? Math.min(100, ...path.map((m) => m[3])) : 100,
+      expanded: climb.expanded, ms: Math.round(performance.now() - t0) });
   }
-  return { starts, betas, fillers, report };
+  return { starts, betas, partial, fillers, report };
 }
