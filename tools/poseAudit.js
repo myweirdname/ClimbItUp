@@ -219,7 +219,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     hoog: 0, hoogOnm: 0, laagOnm: 0, laagWaar: [],
     // bekken en rug (stap 3): hoe vaak ingedraaid / gekanteld, en de rughoeken
     // wisselKant = hoe vaak het bekken (> 15° gedraaid) naar de andere kant draait t.o.v. de vorige gedraaide stand
-    bekken: { gedraaid: 0, gedraaid30: 0, wisselKant: 0, gekanteld: 0, rugGedraaid: 0, rugOpzij: 0 } };
+    bekken: { gedraaid: 0, gedraaid30: 0, opGrens: 0, wisselKant: 0, gekanteld: 0, rugGedraaid: 0, rugOpzij: 0, gemDraaiing: 0 } };
   let lastSide = 0;
   // voetstand per voet op een greep (einde rustfase); apart voor een been in kikkerstand (heup voorbij spreiden)
   const voet = { alle: { tenen: 0, binnen: 0, buiten: 0 }, kikkerBeen: { tenen: 0, binnen: 0, buiten: 0 },
@@ -334,9 +334,14 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     if (c.anat) {
       // bekken t.o.v. de wand: draaien (rond verticaal) en zijwaarts kantelen; rug t.o.v. het bekken
       const P = c.anat.axes(c.B.hips), yaw = Math.atan2(-P.r.z, P.r.x) * DEG, roll = Math.asin(Math.max(-1, Math.min(1, P.r.y))) * DEG;
-      if (Math.abs(yaw) > 15) stances.bekken.gedraaid++;
+      // Ingedraaid = meer dan 15° + 0,5° (stap 5b): de techniek "frontaal" mag tot precies 15° draaien (stance.js TECH.front)
+      // en de oplosser komt daar in ~1/3 van de standen exact op uit; zonder marge besliste afrondingsruis of zo'n stand als
+      // ingedraaid telde (zelfde beta: 41 / 54 / 62% bij herhaling). Op de grens wordt apart geteld.
+      if (Math.abs(yaw) > 15.5) stances.bekken.gedraaid++;
+      else if (Math.abs(yaw) >= 14.5) stances.bekken.opGrens++;
       if (Math.abs(yaw) > 30) stances.bekken.gedraaid30++;
-      const side = Math.abs(yaw) > 15 ? Math.sign(yaw) : 0;
+      stances.bekken.gemDraaiing += Math.abs(yaw);
+      const side = Math.abs(yaw) > 15.5 ? Math.sign(yaw) : 0;
       if (side) { if (lastSide && side !== lastSide) stances.bekken.wisselKant++; lastSide = side; }
       if (Math.abs(roll) > 10) stances.bekken.gekanteld++;
       if (last.ang && Math.abs(last.ang.spine.rot) > 10) stances.bekken.rugGedraaid++;
@@ -405,7 +410,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
         onmogelijkPct: +(100 * stances.laagOnm / Math.max(stances.n - stances.hoog, 1)).toFixed(1), bij: stances.laagWaar },
       metHoog: { aantal: stances.hoog, onmogelijk: stances.hoogOnm },
       bekken: { ...stances.bekken, gedraaidPct: +(100 * stances.bekken.gedraaid / Math.max(stances.n, 1)).toFixed(0),
-        gedraaid30Pct: +(100 * stances.bekken.gedraaid30 / Math.max(stances.n, 1)).toFixed(0) } },
+        gedraaid30Pct: +(100 * stances.bekken.gedraaid30 / Math.max(stances.n, 1)).toFixed(0),
+        opGrensPct: +(100 * stances.bekken.opGrens / Math.max(stances.n, 1)).toFixed(0),
+        gemDraaiing: Math.round(stances.bekken.gemDraaiing / Math.max(stances.n, 1)) } },
     voetstand: voet,
     benen: { beelden: legs.frames, dijVerdraaidPct: +(100 * legs.dij100 / Math.max(legs.frames, 1)).toFixed(1),
       enkelBovenHeupPct: +(100 * legs.enkelBoven / Math.max(legs.frames, 1)).toFixed(1) },

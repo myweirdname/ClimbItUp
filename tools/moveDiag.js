@@ -70,3 +70,43 @@ export function diag({ dt = 1 / 30, settle = 0.8, detail = false } = {}) {
   S.sprongen = { aantal: spikes, max: Math.round(spikeMax), bij: spikeAt };
   return S;
 }
+
+// Stap 5b – waar komt het indraaien van het bekken vandaan? Speelt de beta af en lost elke stand B (bij het begin van een
+// zet) opnieuw op met dezelfde invoer, maar zonder kniegeheugen (hist), zonder vorige stand (prev: de 3b-regel "zelfde kant"),
+// zonder huidige voetstand (cur), en helemaal vers. Telt per variant hoeveel standen > 15° ingedraaid zijn.
+//   const MD = await import('/tools/moveDiag.js'); MD.turnDiag()
+export async function turnDiag({ dt = 1 / 30, settle = 0.8 } = {}) {
+  const { solveStance } = await import('../src/stance.js');
+  const c = game.climber, key = game.charFile, beta = game.wall.betaFor(key) || game.wall.pathFor(key);
+  const still = { x: 0, y: 0 }, D = 180 / Math.PI, rows = [];
+  c.stanceProbe = (S, st) => {
+    if (!S.holds.lf && !S.holds.rf) return;
+    const nul = (o) => Object.fromEntries(Object.keys(o || {}).map((k) => [k, null]));
+    const v = (S2) => solveStance(c, S2);
+    const r = { zo: st, geenHist: v({ ...S, hist: nul(S.hist) }), geenVorige: v({ ...S, prev: null }),
+      geenCur: v({ ...S, cur: nul(S.cur) }) };
+    r.vers = v({ ...S, hist: nul(S.hist), prev: null, cur: nul(S.cur) });
+    rows.push(Object.fromEntries(Object.entries(r).map(([k, x]) => [k, { yaw: x.par[3] * D, cost: x.cost, tech: x.tech }])));
+  };
+  try {
+    c.reset(game.wall.startFor(key));
+    for (let t = 0; t < 1; t += dt) c.update(dt, still);
+    for (let i = 0; i < beta.length; i++) {
+      const [n, h, w] = beta[i];
+      if (!c.startMove(n, h).ok) break;
+      for (let t = 0; c.limbs[n].move && t < 5; t += dt) c.update(dt, still);
+      for (let t = 0; t < Math.max(w ?? settle, settle); t += dt) c.update(dt, still);
+      if (c.state !== 'climbing') break;
+    }
+  } finally { c.stanceProbe = null; }
+  const n = rows.length, pct = (f) => Math.round((100 * rows.filter(f).length) / Math.max(n, 1));
+  const turned = (k) => pct((r) => Math.abs(r[k].yaw) > 15.5); // (15° = grens van "frontaal": zie poseAudit)
+  // wisselen van kant tussen opeenvolgende ingedraaide standen
+  let side = 0, flips = 0;
+  for (const r of rows) { const s = Math.abs(r.zo.yaw) > 15.5 ? Math.sign(r.zo.yaw) : 0; if (s) { if (side && s !== side) flips++; side = s; } }
+  return { standen: n, keys: c.fix.keys,
+    ingedraaid: { zo: turned('zo'), geenHist: turned('geenHist'), geenVorige: turned('geenVorige'), geenCur: turned('geenCur'), vers: turned('vers') },
+    // ingedraaid terwijl de verse oplossing frontaal is (= geschiedenis houdt het ingedraaid), en omgekeerd
+    plaktIn: pct((r) => Math.abs(r.zo.yaw) > 15.5 && Math.abs(r.vers.yaw) <= 15.5), plaktFrontaal: pct((r) => Math.abs(r.zo.yaw) <= 15.5 && Math.abs(r.vers.yaw) > 15.5),
+    gemDraaiing: Math.round(rows.reduce((s, r) => s + Math.abs(r.zo.yaw), 0) / Math.max(n, 1)), wisselKant: flips };
+}

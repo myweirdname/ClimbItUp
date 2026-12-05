@@ -1,2 +1,2 @@
 // Wordt automatisch ingevuld bij elke commit (git pre-commit hook)
-export const VERSION = '261205204449';
+export const VERSION = '261205212810';

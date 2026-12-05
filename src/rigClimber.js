@@ -89,6 +89,10 @@ function smoothDamp(x, v, target, T, dt) {
 }
 // ---------- Bewegen via sleutelhoudingen (stap 5, fix.keys) ----------
 const KEY_REST = 0.5;  // s: kleine geplande overgang in rust (heupdoel > 10 cm verschoven, pijltjes)
+// °/s: hoogste draaisnelheid van bekken en rug tijdens een geplande overgang (stap 5b, fix.turnRate). Zoals het hoogste dat
+// stap 4 haalde (veer met smoothstep-doel), dat de gebruiker niet te snel vond; met minimum jerk over de zetduur alleen kwam
+// een techniekwissel van 50–75° tot 190°/s en draaide A' (in ~0,2 s gewicht verplaatsen) tot 240°/s.
+const KEY_TURN_RATE = 100;
 const KEY_WIDE = 0.25; // m: in de tussenhouding A' mag het bekken zoveel van het heupdoel van de regels staan
 // Knie-/elleboogpad (planKeys): KEY_STAGES tijdstippen; KEY_SMOOTH = kost per (90°)² draaien tussen twee tijdstippen
 // (zelfde schaal als jointCost: 0,3 = aan de normgrens; een botsing = COLLIDE 150); KEY_PULL = aantrekking naar de knie-/
@@ -249,7 +253,8 @@ export class RigClimber extends Climber {
     // (1 van 1380 standen), want het lichaam vindt die houdingen ook zelf.
     // keys: bewegen tussen standen via sleutelhoudingen A → A' → B (stap 5, planKeys); uit = exact stap 4 (knie/elleboog
     // per beeld gekozen met choose(), bekken met een smoothstep-doel)
-    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, feet: true, pelvis: true, front: true, kneeMem: false, planSeed: false, keys: true };
+    // turnRate: bekken/rug draaien hoogstens KEY_TURN_RATE °/s, ook in A' (stap 5b); uit = exact stap 5
+    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, feet: true, pelvis: true, front: true, kneeMem: false, planSeed: false, keys: true, turnRate: true };
     this.keyPlan = null;   // geplande overgang (planKeys)
     this.keyTau = 0;       // tijd binnen die overgang (s)
     this.lastAxis = {};    // lijn gewricht → pols/enkel van het vorige beeld (bij this.swiv)
@@ -855,9 +860,13 @@ export class RigClimber extends Climber {
       if (h1.lf || h1.rf) {
         const target = isHand(free) ? wristTarget(mv.hold, SIDE[free], shared[free])
           : footTargets(mv.hold, SIDE[free], shared[free], st.feet[free] ?? 0, this.footSize).ankle;
+        // (stap 5b, fix.turnRate: A' mag maar zoveel draaien als in de tijd van het gewicht verplaatsen kan aan KEY_TURN_RATE,
+        // met minimum jerk: piek = 1,875 × gemiddelde)
+        const dy = this.fix.turnRate !== false ? (KEY_TURN_RATE * T1m) / 1.875 : null, y0 = XA[3] / DEG(1);
         A1 = solveStance(this, { holds: h1, shared: sh1, cur: cur1, hist: hist1, pathHard: PATH_HARD, prev: rel(XA), hip: hip0,
           wide: KEY_WIDE, reach: { n: free, target }, feetVars: fv1, extra: [st.par], near: rel(XA),
-          histArm: Object.fromEntries(['lh', 'rh'].map((n) => [n, { prev: this.swiv[n], prevAnt: this.ant[n] }])) });
+          histArm: Object.fromEntries(['lh', 'rh'].map((n) => [n, { prev: this.swiv[n], prevAnt: this.ant[n] }])) },
+        dy != null ? { yawLim: [y0 - dy, y0 + dy] } : undefined);
         XA1 = abs(A1.par);
         // (overgangscontrole, alleen gemeten: hoeveel reikt het vrije ledemaat vanuit A' te kort tot zijn nieuwe greep, m)
         const b1 = bodyAt(M, new THREE.Vector3(XA1[0], XA1[1], XA1[2]), XA1), [l1, l2] = this.seg[free];
@@ -865,8 +874,17 @@ export class RigClimber extends Climber {
       }
     }
     const T1 = XA1 ? T1m : 0, T2 = XA1 ? T2m : T1m + T2m, T = T1m + T2m;
-    const P = XA.map((x0, i) => track(x0, XA1 ? XA1[i] : x0, XB[i], VA[i], T1, T2));
-    const kp = { m: fresh ? mv : null, free, T1m, T2m, T, clock: 0, done: false, hip0, P, sw: {}, psi: {}, psiHold: {}, A1, B: st, ms: 0 };
+    // Draaien (bekken + rug: PAR[3..8]) met een menselijke snelheid (stap 5b, fix.turnRate): A' draait al mee (dat helpt de
+    // staande benen bij een techniekwissel), maar hoogstens wat in de tijd van het gewicht verplaatsen kan (yawLim hierboven);
+    // de rest van de draai A' → B duurt zo lang als nodig opdat de piek (1,875 × gemiddelde) ≤ KEY_TURN_RATE blijft,
+    // desnoods tot in de rust na het neerzetten. Zonder A' (in rust, of opnieuw plannen midden in een zet): rechtstreeks.
+    const turn = this.fix.turnRate !== false;
+    const rot = Math.max(...[3, 4, 5, 6, 7, 8].map((i) => Math.abs(XB[i] - (XA1 ? XA1[i] : XA[i]))));
+    const Tend = !turn ? T : XA1 ? T1 + Math.max(T2, (1.875 * rot) / DEG(KEY_TURN_RATE)) : Math.max(T, (1.875 * rot) / DEG(KEY_TURN_RATE));
+    const P = XA.map((x0, i) => (turn && i >= 3 && Tend > T
+      ? (XA1 ? trackN([0, T1, Tend], [x0, XA1[i], XB[i]], VA[i]) : trackN([0, Tend], [x0, XB[i]], VA[i]))
+      : track(x0, XA1 ? XA1[i] : x0, XB[i], VA[i], T1, T2)));
+    const kp = { m: fresh ? mv : null, free, T1m, T2m, T, Tend, clock: 0, after: 0, done: false, hip0, P, sw: {}, psi: {}, psiHold: {}, A1, B: st, ms: 0 };
     // voetstand van een staande voet: nu → A' → B
     for (const n of ['lf', 'rf']) {
       const fv = this.footVar[n];
@@ -896,7 +914,7 @@ export class RigClimber extends Climber {
       const b = bodyT(tau), R = isHand(n) ? b.sh[n] : b.hip[n];
       let E, toe = null;
       if (n === free) {
-        const u = kp.m ? (tau <= T1m ? 0 : (tau - T1m) / T2m) : mv.t;
+        const u = kp.m ? Math.min(1, tau <= T1m ? 0 : (tau - T1m) / T2m) : mv.t;
         E = u <= 0 ? mv.fromIK.clone() : this.movePath(n, mv, u, shared[n], st.feet[n] ?? 0);
         if (!isHand(n)) { const f = footTargets(mv.hold, SIDE[n], shared[n], st.feet[n] ?? 0, this.footSize); toe = f.toe.sub(f.ankle).normalize(); }
       } else if (isHand(n)) E = wristTarget(holds[n], SIDE[n], shared[n]);
@@ -933,7 +951,7 @@ export class RigClimber extends Climber {
       return this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs,
         clear: (p) => p.z >= 0.1 && penetration(g.R, p, 0.075, near).depth < 0.015 && penetration(p, g.E, 0.055, near, own).depth < 0.015 }).map((c) => c.cost);
     };
-    const J = KEY_STAGES, taus = Array.from({ length: J + 1 }, (_, j) => (T * j) / J);
+    const J = KEY_STAGES, taus = Array.from({ length: J + 1 }, (_, j) => (Tend * j) / J);
     for (const n of LIMBS) {
       const dA = this.swiv[n], axA = this.lastAxis[n];
       if (!dA || !axA || !holds[n] || !st.want[n] || (n !== free && !this.limbs[n].hold)) continue;
@@ -951,13 +969,13 @@ export class RigClimber extends Climber {
       // van een staande voet, S.hist): alleen wisselen bij duidelijke winst (choose). Het lichaam van B verandert niet.
       let wantB = st.want[n];
       if (isHand(n) && n !== free) {
-        const g = geo(n, T), [l1, l2] = this.seg[n];
+        const g = geo(n, Tend), [l1, l2] = this.seg[n];
         const sol = this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T,
           prev: carry(dA, axA, g.ax), prevAnt: this.ant[n] ? carry(this.ant[n], axA, g.ax) : null,
           clear: (p) => p.z >= 0.07 && segDist(p, g.b.X, g.b.neck) >= 0.15 });
         if (sol) wantB = sol.dir || sol.ant;
       }
-      const phiB = angOf(wantB, T);
+      const phiB = angOf(wantB, Tend);
       if (phiB == null) continue;
       // A' (houding na het gewicht verplaatsen): de knie/elleboog wordt daar naartoe getrokken; het vrije ledemaat houdt
       // tijdens het gewicht verplaatsen nog vast en blijft zoals in A
@@ -967,7 +985,7 @@ export class RigClimber extends Climber {
       // KEY_END per (90°)² weg van de keuze van de oplosser per stand): die kiest voor een staande voet met het kniegeheugen
       // (S.hist, zoals per beeld vroeger) en kwam zo soms in een onmogelijke kikker uit die het been per beeld dan ontweek.
       let layer = [{ phi: phiA, V: 0, from: -1 }];
-      const layers = [layer], maxStep = Math.max(Math.PI / 6, DEG(KEY_RATE) * T / J);
+      const layers = [layer], maxStep = Math.max(Math.PI / 6, DEG(KEY_RATE) * Tend / J);
       for (let j = 1; j <= J; j++) {
         const last = j === J, cost = ringCost(n, taus[j]);
         layer = ring.map((th, k) => {
@@ -979,7 +997,7 @@ export class RigClimber extends Climber {
           });
           best = best || loose;
           let c = last ? KEY_STAY * cost[k] + KEY_END * (wrapPi(th - phiB) / (Math.PI / 2)) ** 2 : cost[k];
-          if (!last && phiA1 != null && Math.abs(taus[j] - T1) <= T / (2 * J)) c += KEY_PULL * (wrapPi(th - phiA1) / (Math.PI / 2)) ** 2;
+          if (!last && phiA1 != null && Math.abs(taus[j] - T1) <= Tend / (2 * J)) c += KEY_PULL * (wrapPi(th - phiA1) / (Math.PI / 2)) ** 2;
           if (!last && n === free && taus[j] < T1m) c += KEY_HOLD * (wrapPi(th - phiA) / (Math.PI / 2)) ** 2;
           best.V += c;
           return best;
@@ -991,7 +1009,7 @@ export class RigClimber extends Climber {
       layers[J].forEach((st2, k) => { if (st2.V < layers[J][kEnd].V) kEnd = k; });
       for (let j = J, k = kEnd; j >= 0; j--) { xs[j] = layers[j][k].phi; k = layers[j][k].from; }
       kp.sw[n] = { tr: trackN(taus.slice(), xs, 0) };
-      const p2 = xs[J];
+      const p2 = trackAt(kp.sw[n].tr, T); // (stand bij het neerzetten; bij een langere draai loopt het pad nog door)
       // hand die verzet: handhoeken waarmee ze de nieuwe greep vastpakt in de geplande houding B (placeArm gaat er onderweg
       // in gewrichtsruimte naartoe). Is "vingers omhoog" daar onbereikbaar (beide pronatiegrenzen ongeveer even goed), dan
       // aan de kant waar de hand nu staat (anders draait de onderarm onderweg 160° om).
@@ -1026,10 +1044,13 @@ export class RigClimber extends Climber {
   keyTime(kp, dt) {
     if (kp.m) {
       const m = kp.m;
-      if (this.limbs[kp.free].move !== m) return kp.T;
-      return m.prep > 0 ? kp.T1m * (1 - m.prep / m.prep0) : kp.T1m + kp.T2m * m.t;
+      if (this.limbs[kp.free].move === m) return m.prep > 0 ? kp.T1m * (1 - m.prep / m.prep0) : kp.T1m + kp.T2m * m.t;
+      // na het neerzetten: eigen klok tot het einde van de (eventueel langere) draai (stap 5b)
+      const tau = Math.min(kp.Tend, kp.T + kp.after);
+      kp.after += dt;
+      return tau;
     }
-    kp.clock = Math.min(kp.T, kp.clock + dt);
+    kp.clock = Math.min(kp.Tend, kp.clock + dt);
     return kp.clock;
   }
 
@@ -1042,7 +1063,7 @@ export class RigClimber extends Climber {
     const kp = this.keyPlan;
     this.keyTau = kp ? this.keyTime(kp, dt) : 0;
     if (kp && !kp.done) {
-      if (this.keyTau >= kp.T) kp.done = true;
+      if (this.keyTau >= kp.Tend) kp.done = true;
       const x = kp.P.map((k) => trackAt(k, this.keyTau));
       x[0] += this.hipTarget.x - kp.hip0.x; // (pijltjes tijdens een zet: het heupdoel schuift mee)
       x[1] += this.hipTarget.y - kp.hip0.y;

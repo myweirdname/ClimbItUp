@@ -14,7 +14,7 @@ export function row(tag, personage) {
     zettenOmklap: b.zettenMetOmklap, zettenTerug: b.zettenMetTerugdraaien, zetten: b.zetten,
     knieMaxSnelheid: b.knieMax, elleboogMaxSnelheid: b.elleboogMax, bekkenMaxSnelheid: b.bekkenMax,
     standenOnmogelijk: `${s.zonderHoog.onmogelijk}/${s.zonderHoog.aantal} + ${s.metHoog.onmogelijk}/${s.metHoog.aantal}`,
-    bekkenIngedraaid: `${s.bekken.gedraaidPct}%`, heupWand: `${a.heupWandCm.p10}/${a.heupWandCm.mediaan}/${a.heupWandCm.p90}`,
+    bekkenIngedraaid: `${s.bekken.gedraaidPct}%${s.bekken.opGrensPct != null ? ` (+${s.bekken.opGrensPct}% op 15°, >30°: ${s.bekken.gedraaid30Pct}%, gem ${s.bekken.gemDraaiing}°)` : ''}`, heupWand: `${a.heupWandCm.p10}/${a.heupWandCm.mediaan}/${a.heupWandCm.p90}`,
     gouden: a.gouden,
   };
 }
