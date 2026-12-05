@@ -193,7 +193,7 @@ const SWIVEL_STEPS = 36;   // standen van elleboog/knie die we proberen (om de 1
 // voorkant van de dij 20° naar buiten gedraaid (zittend: voet wat naar binnen). In staande stand vallen de oude
 // (swing-twist) en de ISB-maat samen, dus het getal blijft −20; in een kikkerstand betekende het vroeger tot ~40°
 // ENDOrotatie (zie analyse §1) – dat was de scheve kant van het oude kompas, niet de bedoeling.
-const HIP_ROT_MID = -20;
+export const HIP_ROT_MID = -20;
 // Hoeveel de voet zelf (onder de enkel: subtalair + middenvoet) kan in- of uitdraaien bovenop de knierotatie.
 // VOORLOPIG: geen gepubliceerde bron gevonden voor voet-adductie/abductie; 15° is een ruwe schatting.
 const FOOT_YAW = 15;

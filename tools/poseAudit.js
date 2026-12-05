@@ -5,7 +5,8 @@
 import * as THREE from 'three';
 import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/rig.js';
 import { LIMBS, isHand } from '../src/climber.js';
-import { TOL } from '../src/anatomy.js';
+import { TOL, jointCost, HIP_ROT_MID } from '../src/anatomy.js';
+import { solveStance } from '../src/stance.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
@@ -105,6 +106,13 @@ export function measure(c, prevQ, prevHip) {
   // [naam, graden voorbij norm, niveau 1 extreem / 2 onmogelijk, graden voorbij uiterst]
   out.ang = c.anat ? c.anat.angles() : null;
   out.rom = c.anat ? c.anat.violations(out.ang) : [];
+  // Knie naar binnen is pas fout als het gewrichtsmodel het ook vindt: de heup draait naar binnen of sluit voorbij de
+  // norm. Een drop knee (bekken ingedraaid, knie naar binnen/omlaag, heup-endorotatie binnen het bereik) is een gewone
+  // klimtechniek; de oude telling (KneeIn, t.o.v. het bekken) rekende die ook als fout (stap 3b).
+  for (const n of ['lf', 'rf']) {
+    out[n + 'KneeInBad'] = !!out[n + 'KneeIn'] &&
+      out.rom.some((x) => x[0] === `${n}.heup.endorotatie` || x[0] === `${n}.heup.sluiten`);
+  }
   // Benen met de voet op een greep: heuprotatie (ISB) en enkel t.o.v. het heupgewricht
   for (const n of ['lf', 'rf']) {
     out[n + 'OnHold'] = !!c.limbs[n].hold;
@@ -141,7 +149,10 @@ const CHECKS = {
   armDoorRomp: (m) => ['lh', 'rh'].some((n) => m[n + 'ArmTorso'] < 0.07),
   knieAchterstevoren: (m) => ['lf', 'rf'].some((n) => m[n + 'KneeBack'] && m[n + 'KneeBend'] > 0.05),
   kikkerExtreem: (m) => ['lf', 'rf'].every((n) => m[n + 'KneeOut'] > 85 && m[n + 'KneeBend'] > 0.2),
+  // oude telling (knie wijst naar binnen t.o.v. het bekken; telt ook een drop knee), blijft voor vergelijkingen
   knieNaarBinnen: (m) => ['lf', 'rf'].some((n) => m[n + 'KneeIn'] && m[n + 'KneeBend'] > 0.1),
+  // knie naar binnen én de heup draait/sluit voorbij de norm (gewrichtsmodel): een echte fout, geen drop knee
+  knieNaarBinnenFout: (m) => ['lf', 'rf'].some((n) => m[n + 'KneeInBad'] && m[n + 'KneeBend'] > 0.1),
   knieInWand: (m) => ['lf', 'rf'].some((n) => m[n + 'KneeWall'] < 0.04),
   lichaamInWand: (m) => m.headWall < 0.1 || m.chestWall < 0.1 || m.hipWall < 0.12,
   verspringen: (m) => m.pop > 20, // > 600°/s
@@ -203,7 +214,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     // apart: standen met een enkel boven het heupgewricht (spelregel FOOT_ABOVE_HIP = stap 4) en zonder
     hoog: 0, hoogOnm: 0, laagOnm: 0, laagWaar: [],
     // bekken en rug (stap 3): hoe vaak ingedraaid / gekanteld, en de rughoeken
-    bekken: { gedraaid: 0, gekanteld: 0, rugGedraaid: 0, rugOpzij: 0 } };
+    // wisselKant = hoe vaak het bekken (> 15° gedraaid) naar de andere kant draait t.o.v. de vorige gedraaide stand
+    bekken: { gedraaid: 0, gedraaid30: 0, wisselKant: 0, gekanteld: 0, rugGedraaid: 0, rugOpzij: 0 } };
+  let lastSide = 0;
   // voetstand per voet op een greep (einde rustfase); apart voor een been in kikkerstand (heup voorbij spreiden)
   const voet = { alle: { tenen: 0, binnen: 0, buiten: 0 }, kikkerBeen: { tenen: 0, binnen: 0, buiten: 0 },
     // gehaald? hoek tussen de echte voet (enkel → bal) en de gewenste richting van die stand; op de tenen is ~15–30°
@@ -276,6 +289,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       // bekken t.o.v. de wand: draaien (rond verticaal) en zijwaarts kantelen; rug t.o.v. het bekken
       const P = c.anat.axes(c.B.hips), yaw = Math.atan2(-P.r.z, P.r.x) * DEG, roll = Math.asin(Math.max(-1, Math.min(1, P.r.y))) * DEG;
       if (Math.abs(yaw) > 15) stances.bekken.gedraaid++;
+      if (Math.abs(yaw) > 30) stances.bekken.gedraaid30++;
+      const side = Math.abs(yaw) > 15 ? Math.sign(yaw) : 0;
+      if (side) { if (lastSide && side !== lastSide) stances.bekken.wisselKant++; lastSide = side; }
       if (Math.abs(roll) > 10) stances.bekken.gekanteld++;
       if (last.ang && Math.abs(last.ang.spine.rot) > 10) stances.bekken.rugGedraaid++;
       if (last.ang && Math.abs(last.ang.spine.lat) > 10) stances.bekken.rugOpzij++;
@@ -328,7 +344,8 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       zonderHoog: { aantal: stances.n - stances.hoog, onmogelijk: stances.laagOnm,
         onmogelijkPct: +(100 * stances.laagOnm / Math.max(stances.n - stances.hoog, 1)).toFixed(1), bij: stances.laagWaar },
       metHoog: { aantal: stances.hoog, onmogelijk: stances.hoogOnm },
-      bekken: stances.bekken },
+      bekken: { ...stances.bekken, gedraaidPct: +(100 * stances.bekken.gedraaid / Math.max(stances.n, 1)).toFixed(0),
+        gedraaid30Pct: +(100 * stances.bekken.gedraaid30 / Math.max(stances.n, 1)).toFixed(0) } },
     voetstand: voet,
     benen: { beelden: legs.frames, dijVerdraaidPct: +(100 * legs.dij100 / Math.max(legs.frames, 1)).toFixed(1),
       enkelBovenHeupPct: +(100 * legs.enkelBoven / Math.max(legs.frames, 1)).toFixed(1) },
@@ -346,6 +363,7 @@ export function kort(r) {
     bekken: s.bekken, ernstUiterst: `${r.ernst.rust.uiterst.totaal}/${r.ernst.zet.uiterst.totaal}`,
     ernstNorm: `${r.ernst.rust.norm.totaal}/${r.ernst.zet.norm.totaal}`,
     onmogelijk: rz('onmogelijk'), dijVerdraaid: rz('dijVerdraaid'), knieNaarBinnen: rz('knieNaarBinnen'),
+    knieNaarBinnenFout: rz('knieNaarBinnenFout'),
     knieAchterstevoren: rz('knieAchterstevoren'), armDoorRomp: rz('armDoorRomp'), doorWand: rz('doorWand'),
     doorGreep: rz('doorGreep'), knieInWand: rz('knieInWand'), verspringen: rz('verspringen'), schokt: rz('lichaamSchokt'),
     heupWand: r.heupWandCm, slechtste: r.slechtste.slice(0, 3).map((x) => `zet ${x.zet} ${x.fase} ${x.score}: ${x.waarom}`),
@@ -466,4 +484,190 @@ export function stepTo(upto, { mid = false, dt = 1 / 30 } = {}) {
     if (!last) for (let t = 0; t < Math.max(w ?? 0.8, 0.8); t += dt) c.update(dt, still);
   }
   return beta[upto - 1];
+}
+// ---------- Bekken ingedraaid of frontaal? (stap 3b) ----------
+// Kost per beengewricht zoals solveLeg ze rekent (anatomy.js), om te zien welk gewricht een stand duur maakt
+function legJointCosts(an, a) {
+  const R = an.range('leg', a);
+  return { heupBuigen: jointCost(a.flex, R.flex[0], R.flex[1], 50), heupSpreiden: jointCost(a.abd, R.abd[0], R.abd[1], 10),
+    heupRotatie: jointCost(a.rot, R.rot[0], R.rot[1], HIP_ROT_MID), knie: jointCost(a.kflex, 0, R.kflex[1], 60) };
+}
+const r2 = (x) => +x.toFixed(2);
+// Dezelfde stand (zelfde invoer als in het spel) opnieuw oplossen zonder vorige stand (geen hysterese, geen
+// omdraaikost): vrij, alleen frontaal (|draaien| ≤ 10°) en alleen ingedraaid (≥ 15° links of rechts, de goedkoopste).
+function probeStance(c, S, st) {
+  const S0 = { ...S, prev: null };
+  const vrij = solveStance(c, S0), front = solveStance(c, S0, { yawLim: [-10, 10] });
+  const rin = solveStance(c, S0, { yawLim: [15, 60] }), lin = solveStance(c, S0, { yawLim: [-60, -15] });
+  const inn = rin.cost <= lin.cost ? rin : lin;
+  const yaw = (x) => Math.round(x.par[3] / DEG_R);
+  const legs = (x) => Object.fromEntries(Object.entries(x.legs || {}).map(([n, l]) =>
+    [n, Object.fromEntries(Object.entries(legJointCosts(c.anat, l.angles)).map(([k, v]) => [k, r2(v)]))]));
+  // kostposten: frontaal − ingedraaid (> 0 = frontaal duurder door die post)
+  const parts = Object.fromEntries(Object.keys(front.parts).map((k) => [k, r2(front.parts[k] - inn.parts[k])]));
+  const lf = legs(front), li = legs(inn), joints = {};
+  for (const n of Object.keys(lf)) for (const k of Object.keys(lf[n])) joints[k] = r2((joints[k] || 0) + lf[n][k] - (li[n]?.[k] || 0));
+  return { gekozen: { yaw: yaw(st), tech: st.tech, cost: st.cost }, vrij: { yaw: yaw(vrij), cost: vrij.cost },
+    frontaal: { yaw: yaw(front), cost: front.cost, parts: front.parts, benen: lf },
+    ingedraaid: { yaw: yaw(inn), cost: inn.cost, parts: inn.parts, benen: li },
+    verschil: r2(front.cost - inn.cost), posten: parts, gewrichten: joints };
+}
+const DEG_R = Math.PI / 180;
+// Bij welke stand (index van de zet in de beta) hoort een oplossing? De stand van zet i wordt opgelost in het eerste
+// beeld van zet i (startMove is al gebeurd, onFrame nog niet) en eventueel opnieuw tijdens zet i of de rust erna.
+function tracker(c) {
+  let cur = -1, phase = 'rust';
+  return {
+    onFrame: (ph, i) => { phase = ph; cur = i; },
+    idx: () => (phase === 'rust' && LIMBS.some((n) => c.limbs[n].move) ? cur + 1 : cur),
+  };
+}
+
+// Alle standen van de beta: waarom wint indraaien? Samenvatting + per stand (zet = index in de beta, 0 = eerste zet).
+// Duurt ~3× een audit (4 extra oplossingen per stand): starten zonder te wachten.
+export async function diagnose({ dt = 1 / 30, settle = 0.8 } = {}) {
+  const c = game.climber;
+  await c.loading;
+  const beta = game.wall.betaFor(charKey());
+  const tr = tracker(c), per = new Map();
+  c.stanceProbe = (S, st) => { if (S.holds.lf || S.holds.rf) per.set(tr.idx(), probeStance(c, S, st)); };
+  try { play(c, beta, { dt, settle, maxMoves: Infinity }, tr.onFrame); }
+  finally { c.stanceProbe = null; }
+  const all = [...per.entries()].map(([zet, d]) => ({ zet, ...d }));
+  const n = all.length, pct = (f) => Math.round((100 * all.filter(f).length) / Math.max(n, 1));
+  const avg = (get) => r2(all.reduce((s, d) => s + get(d), 0) / Math.max(n, 1));
+  const keys = (o) => Object.keys(o || {});
+  const posten = Object.fromEntries(keys(all[0]?.posten).map((k) => [k, avg((d) => d.posten[k])]));
+  const gewrichten = Object.fromEntries(['heupBuigen', 'heupSpreiden', 'heupRotatie', 'knie'].map((k) => [k, avg((d) => d.gewrichten[k] || 0)]));
+  const ds = all.map((d) => d.verschil);
+  return {
+    standen: n, lenig: c.anat.lenig,
+    gekozenGedraaidPct: pct((d) => Math.abs(d.gekozen.yaw) > 15), vrijGedraaidPct: pct((d) => Math.abs(d.vrij.yaw) > 15),
+    // hoe vaak is ingedraaid goedkoper dan frontaal, en met hoeveel
+    ingedraaidGoedkoperPct: pct((d) => d.verschil > 0), duidelijkGoedkoperPct: pct((d) => d.verschil > 1),
+    verschil: { p25: r2(quant(ds, 0.25)), mediaan: r2(quant(ds, 0.5)), p75: r2(quant(ds, 0.75)) },
+    // gekozen ingedraaid terwijl frontaal (zonder vorige stand) goedkoper is = hysterese / omdraaikost
+    plakt: pct((d) => Math.abs(d.gekozen.yaw) > 15 && d.verschil <= 0), vorigeWon: pct((d) => d.gekozen.tech === 'vorige'),
+    frontaalOnmogelijk: pct((d) => d.frontaal.parts.benen > 20), posten, gewrichten, per: all };
+}
+
+// Raster van N willekeurige rustmomenten (vast zaad, zelfde momenten bij elke run; Megan: zetten 5, 16, 25, 34, 37,
+// 44, 58, 67, 75, 80, 93, 103), van achter en iets van boven. Per tegel: bekkendraaiing, afstand heup–wand, kanteling,
+// techniek, voetstand, hoge voet; met diag ook frontaal vs. ingedraaid (kost zonder vorige stand). Daarna
+// saveSheet('naam.png'). Geeft per moment de cijfers terug (zelfde als op de tegel).
+export async function restSheet({ N = 12, seed = 20261204, cols = 4, title = '', diag = true, dt = 1 / 30, settle = 0.8 } = {}) {
+  const c = game.climber;
+  await c.loading;
+  const key = charKey(), beta = game.wall.betaFor(key);
+  let s = seed;
+  const rnd = () => ((s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296);
+  const chunk = beta.length / N, pick = [];
+  for (let k = 0; k < N; k++) pick.push(Math.min(beta.length, Math.floor(k * chunk + rnd() * chunk) + 1));
+  const cv = document.querySelector('#app canvas');
+  const W = 360, H = 440, TOP = 50, rows = Math.ceil(N / cols);
+  let grid = document.getElementById('sheet');
+  if (!grid) {
+    grid = document.createElement('canvas');
+    grid.id = 'sheet';
+    grid.style.cssText = 'position:fixed;left:0;top:0;z-index:99;background:#222;max-width:100vw;max-height:100vh';
+    document.body.appendChild(grid);
+  }
+  grid.width = cols * W; grid.height = rows * H + TOP;
+  const g = grid.getContext('2d');
+  g.fillStyle = '#222'; g.fillRect(0, 0, grid.width, grid.height);
+  g.fillStyle = '#fff'; g.font = 'bold 22px sans-serif';
+  g.fillText(title || `${key.replace('.glb', '')} – ${N} willekeurige rustmomenten`, 10, 25);
+  g.font = '13px sans-serif';
+  g.fillText('bekken: hoeveel graden ingedraaid (0 = recht naar de wand), afstand heup–wand, techniek die de oplosser koos, voetstand links/rechts' +
+    (diag ? '; kost frontaal vs. ingedraaid (zonder vorige stand)' : ''), 10, 43);
+  game.overview(true);
+  const want = new Set(pick.map((z) => z - 1)), out = [];
+  const tr = tracker(c), probes = new Map();
+  if (diag) c.stanceProbe = (S, st) => { const i = tr.idx(); if (want.has(i) && (S.holds.lf || S.holds.rf)) probes.set(i, probeStance(c, S, st)); };
+  let k = 0;
+  try {
+    play(c, beta, { dt, settle, maxMoves: Infinity }, tr.onFrame, (i) => {
+      if (!want.has(i)) return;
+      const h = c.hip, x = c.pel ? c.pel.x : [0, 0, 0.3, 0, 0];
+      game.camera.position.set(h.x, h.y + 0.8, h.z + 2.2);
+      game.controls.target.set(h.x, h.y + 0.1, 0.1);
+      game.controls.update();
+      game.render();
+      const sw = cv.width, sh = cv.height, sc = Math.min(sw / W, sh / H) * 0.75, cw = W * sc, ch = H * sc;
+      const x0 = (k % cols) * W, y0 = TOP + Math.floor(k / cols) * H;
+      g.drawImage(cv, (sw - cw) / 2, (sh - ch) / 2, cw, ch, x0, y0, W, H);
+      const yaw = Math.round(x[3] / DEG_R), roll = Math.round(x[4] / DEG_R), z = Math.round(100 * x[2]);
+      const feet = ['lf', 'rf'].map((n) => (c.limbs[n].hold && c.footPsi ? footVariant(c.footPsi(n)) : '–')).join('/');
+      const high = ['lf', 'rf'].filter((n) => c.limbs[n].hold && wp(c.B[n][2]).y > wp(c.B[n][0]).y);
+      const d = probes.get(i);
+      const row = { zet: i + 1, yaw, z, roll, tech: c.stance?.tech, voeten: feet, hoog: high, diag: d };
+      out.push(row);
+      const turn = Math.abs(yaw) < 5 ? 'recht' : `${Math.abs(yaw)}° ingedraaid (${yaw > 0 ? 'rechter' : 'linker'}heup naar de wand)`;
+      const lines = [`heup ${z} cm van de wand · kantel ${roll}° · techniek: ${row.tech}`,
+        `voeten ${feet}${high.length ? ' · HOGE VOET (' + high.join(',') + ')' : ''}`];
+      if (d) {
+        const top = Object.entries(d.posten).filter(([, v]) => Math.abs(v) >= 0.3).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+          .slice(0, 2).map(([p, v]) => `${p} ${v > 0 ? '+' : ''}${v.toFixed(1)}`).join(', ');
+        lines.push(`frontaal ${d.frontaal.cost.toFixed(1)} · in ${d.ingedraaid.yaw}° ${d.ingedraaid.cost.toFixed(1)}${top ? ' (' + top + ')' : ''}`);
+      }
+      g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(x0, y0, W, 20 + 15 * lines.length);
+      g.fillStyle = '#ff0'; g.font = 'bold 14px sans-serif';
+      g.fillText(`#${k + 1} zet ${i + 1} (rust): ${turn}`, x0 + 5, y0 + 16);
+      g.fillStyle = '#fff'; g.font = '12px sans-serif';
+      lines.forEach((t, j) => g.fillText(t, x0 + 5, y0 + 32 + 15 * j));
+      g.strokeStyle = '#555'; g.strokeRect(x0 + 0.5, y0 + 0.5, W - 1, H - 1);
+      k++;
+    });
+  } finally { c.stanceProbe = null; game.overview(false); }
+  return out;
+}
+// Per stand (index van de zet): hoeveel rustbeelden iets onmogelijks tonen, met de techniek vóór → na en de beenhoeken
+// (heup buigen/spreiden/rotatie, knie) die de oplosser per stand wou vs. wat het beeld toont. Om te zien of het been
+// per beeld de gekozen stand niet haalt (kniegeheugen tijdens overgangen, stap 5).
+export function restReport({ dt = 1 / 30, settle = 0.8 } = {}) {
+  const c = game.climber, key = charKey(), beta = game.wall.betaFor(key), still = { x: 0, y: 0 };
+  const fmt = (a) => [a.flex, a.abd, a.rot, a.kflex].map(Math.round).join('/');
+  const tech = (st) => (st ? `${st.tech} ${Math.round(st.par[3] / DEG_R)}°` : '-');
+  c.reset(game.wall.startFor(key));
+  for (let t = 0; t < 1; t += dt) c.update(dt, still);
+  const out = [];
+  let prev = null;
+  for (let i = 0; i < beta.length; i++) {
+    const [n, h, w] = beta[i];
+    if (!c.startMove(n, h).ok) break;
+    for (let t = 0; c.limbs[n].move && t < 5; t += dt) c.update(dt, still);
+    let bad = 0, frames = 0, worst = '';
+    for (let t = 0; t < Math.max(w ?? settle, settle); t += dt) {
+      c.update(dt, still);
+      frames++;
+      const v = c.anat.violations(c.anat.angles()).filter((x) => x[2] === 2);
+      if (v.length) { bad++; worst = v.map((x) => `${x[0]} +${Math.round(x[3])}`).join(', '); }
+    }
+    const st = c.stance, ang = c.anat.angles();
+    if (bad) {
+      const legs = Object.entries(st?.legs || {}).map(([f, l]) => `${f} ${fmt(l.angles)} → ${fmt(ang[f])}`).join('; ');
+      const high = ['lf', 'rf'].some((f) => c.limbs[f].hold && wp(c.B[f][2]).y > wp(c.B[f][0]).y);
+      out.push(`${i} ${n} ${bad}/${frames}${high ? ' HOOG' : ''} ${prev} → ${tech(st)} | ${worst} | ${legs}`);
+    }
+    prev = tech(st);
+    if (c.state !== 'climbing') break;
+  }
+  return out;
+}
+// A/B: dezelfde audit met twee instellingen van climber.fix (bv. stap 3 vs. 3b), bewaard onder twee labels.
+//   await PA.abAudit(['bekken-m3b', { front: false }], ['bekken-3b', { front: true }])
+export async function abAudit([tagA, fixA], [tagB, fixB], opts) {
+  const c = game.climber, keep = { ...c.fix }, out = {};
+  const short = (r) => {
+    const k = kort(r), b = k.bekken;
+    return { gedraaid: `${b.gedraaid}/${r.standen.aantal} (${b.gedraaidPct}%), >30°: ${b.gedraaid30Pct}%, wissel ${b.wisselKant}`,
+      zonderHoog: k.onmogelijkZonderHoog, metHoog: k.onmogelijkMetHoog, kikker: k.kikker, onmogelijk: k.onmogelijk,
+      ernstUiterst: k.ernstUiterst, ernstNorm: k.ernstNorm, dijVerdraaid: k.dijVerdraaid, knieAchterstevoren: k.knieAchterstevoren,
+      doorWand: k.doorWand, verspringen: k.verspringen, knieNaarBinnen: k.knieNaarBinnen, knieNaarBinnenFout: k.knieNaarBinnenFout,
+      heupWand: `${k.heupWand.p10}/${k.heupWand.mediaan}/${k.heupWand.p90}`, gouden: r.gouden.ok };
+  };
+  try {
+    for (const [tag, fx] of [[tagA, fixA], [tagB, fixB]]) { Object.assign(c.fix, keep, fx); out[tag] = short(await runAudit(tag, opts)); }
+  } finally { Object.assign(c.fix, keep); }
+  return out;
 }

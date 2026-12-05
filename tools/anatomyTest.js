@@ -190,7 +190,13 @@ export function spineChain(an, B) {
   return chain;
 }
 function poseSpine(an, B, side, p) {
-  const P = an.axes(B.hips), s = side === 'r' ? 1 : -1, chain = spineChain(an, B);
+  const chain = spineChain(an, B);
+  // vanuit de T-pose (zoals de verwachting geschreven is), niet bovenop de rug zoals het spel hem toevallig zette:
+  // anders hing de uitkomst af van de laatste stand (na een audit 62–63/66, stap 3b)
+  const T0 = new Map(B.torso || []); // [bot, T-pose] van heup/rug/nek/hoofd (findBones in rig.js)
+  for (const b of chain) if (T0.has(b)) b.quaternion.copy(T0.get(b));
+  B.hips.updateMatrixWorld(true);
+  const P = an.axes(B.hips), s = side === 'r' ? 1 : -1;
   // voorover = rond de rechteras zo dat "omhoog" naar voren kantelt (negatieve hoek, zie Anatomy.trunk)
   const parts = [[P.u, (p.rot || 0) * s], [P.f, (p.lat || 0) * s], [P.r, -(p.flex || 0)]];
   for (const [axis, deg] of parts) {

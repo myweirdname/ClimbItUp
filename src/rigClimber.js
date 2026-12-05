@@ -144,7 +144,10 @@ export class RigClimber extends Climber {
     // Houdingsregels (aan/uit om voor/na te kunnen meten met tools/poseAudit.js). Elleboog, knie, voet en hand
     // volgen altijd het anatomische gewrichtsmodel (anatomy.js).
     // pelvis: bekken + rug per stand samen met armen en benen opgelost (stance.js); uit = bekken vierkant naar de wand
-    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, feet: true, pelvis: true };
+    // front: frontaal is de gewone stand, indraaien alleen bij duidelijke winst (stance.js, stap 3b); uit = zoals stap 3
+    // kneeMem: de oplosser per stand rekent ook voor de voet die verzet met de knie zoals hij nu staat (geprobeerd in
+    // stap 3b: helpt Megan/X Bot, maakt Ninja slechter → staat uit tot de overgangen geregeld zijn, stap 5)
+    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, feet: true, pelvis: true, front: true, kneeMem: false };
     this.stance = null;  // houding van de huidige stand (solveStance): par, voetstanden, knie-/elleboogdoelen
     this.pel = null;     // bekken/rug zoals ze nu staan (vloeiend naar stance.par)
     this.footVar = {};   // voetstand per voet: { hold, shared, from, to (psi in graden), t (0..1 draaien) }
@@ -627,7 +630,10 @@ export class RigClimber extends Climber {
       const fv = this.footVar[n];
       cur[n] = fv && fv.hold === holds[n] && fv.shared === shared[n] ? fv.to : null;
       // een voet die blijft staan: rekenen met de knie zoals hij nu staat (hij draait niet zomaar naar de andere kant)
-      hist[n] = cur[n] != null ? { prev: this.swiv[n], prevAnt: this.ant[n] } : null;
+      // kneeMem (proef stap 3b, staat uit): ook een voet die verzet – het been per beeld neemt het kniegeheugen van de
+      // oude greep mee en kan de knie (nog) niet vrij naar de andere kant zwaaien (overgangen: stap 5). Megan zet 100:
+      // 611 → 14 onmogelijke rustbeelden, maar Ninja zet 101 juist slechter (voet klapt om).
+      hist[n] = cur[n] != null || (this.fix.kneeMem && this.ant[n]) ? { prev: this.swiv[n], prevAnt: this.ant[n] } : null;
     }
     // Tijdens een zet gaat het bekken mee met de hand/voet die verzet (zie pelvisNow): vertrekken vanuit waar het nu
     // staat, aankomen in de nieuwe stand wanneer de hand/voet landt
@@ -635,8 +641,10 @@ export class RigClimber extends Climber {
     this.stanceMove = LIMBS.map((n) => this.limbs[n].move).find(Boolean) || null;
     if (!holds.lf && !holds.rf) { this.stance = { par: NEUTRAL(HIP_Z), feet: {}, want: {}, tech: 'hangen' }; return; }
     const prev = this.stance && this.stance.tech !== 'hangen' ? this.stance.par : null;
-    this.stance = solveStance(this, { holds, shared, cur, hist, pathHard: PATH_HARD, prev, hip: this.hipTarget.clone() });
+    const S = { holds, shared, cur, hist, pathHard: PATH_HARD, prev, hip: this.hipTarget.clone() };
+    this.stance = solveStance(this, S);
     if (this.stanceLog) this.stanceLog.push(this.stance);
+    if (this.stanceProbe) this.stanceProbe(S, this.stance); // metingen (tools/poseAudit.js): zelfde invoer opnieuw oplossen
   }
 
   // Bekken en rug zoals ze nu staan: elk getal als kritisch gedempte veer naar de houding van de stand. Tijdens een
