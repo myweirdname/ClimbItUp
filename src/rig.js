@@ -1,6 +1,8 @@
 // Herbruikbare stukken om een Mixamo-personage aan de wand te zetten:
 // two-bone IK, botsing met de wand, grip van de hand, voetplaatsing.
 // Wand = vlak z = 0, klimmer staat aan de +z kant en kijkt naar -z.
+// Gebruikt door de laatste stappen van de keten (stance.js, body/*.js, rigClimber.js): waar pols en enkel op een greep
+// komen (wristTarget, footTargets), botsingen (penetration), grip van de vingers, botnamen (findBones).
 import * as THREE from 'three';
 import { gripPoint, GRIP, HOLD_RADIUS } from './holds.js';
 import { segDist } from './util.js';

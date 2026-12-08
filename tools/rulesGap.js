@@ -11,7 +11,8 @@
 import * as THREE from 'three';
 import { createWall } from '../src/wall.js';
 import { RigClimber } from '../src/rigClimber.js';
-import { Climber, contactPoint } from '../src/climber.js';
+import { Rules, contactPoint } from '../src/rules.js';
+import { StickClimber } from '../src/stickClimber.js';
 import { BODIES } from '../src/bodies.js';
 import { solveStance } from '../src/stance.js';
 import { gripPoint } from '../src/holds.js';
@@ -37,7 +38,7 @@ export async function rig(file) {
 const rules = new Map();
 function ruleBody(file) {
   let c = rules.get(file);
-  if (!c) { c = new Climber(new THREE.Scene()); c.setBody(BODIES[file]); rules.set(file, c); }
+  if (!c) { c = new Rules(BODIES[file]); rules.set(file, c); }
   return c;
 }
 
@@ -118,7 +119,7 @@ export async function gap({ seeds = [1, 7, 9], files = ADULTS, max = Infinity, w
 
 // Afspeeltest zoals game.replayBeta (main.js), maar voor elk personage × seed in één pagina: de beta van de
 // computerklimmer afspelen met het echte personage (eigen wand per seed). Geeft per combinatie: top gehaald, waar het
-// misliep, laagste kracht, grootste afstand pols/enkel ↔ greep (cm). stick = stokpoppetje (Climber).
+// misliep, laagste kracht, grootste afstand pols/enkel ↔ greep (cm). stick = stokpoppetje (StickClimber).
 export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'], dt = 1 / 30, settle = 1.2, fix = null } = {}) {
   const t0 = performance.now(), out = [];
   for (const seed of seeds) {
@@ -126,7 +127,7 @@ export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'
     scene.remove(wall.group);
     for (const file of files) {
       await new Promise((res) => setTimeout(res, 0)); // even de pagina laten ademen (de test zelf loopt synchroon)
-      const c = file === 'stick' ? new Climber(scene) : await rig(file);
+      const c = file === 'stick' ? new StickClimber(scene) : await rig(file);
       if (file === 'stick') c.root.visible = false;
       if (fix && c.fix) Object.assign(c.fix, fix); // (bv. { space: false })
       c.obstacles = wall.holds;

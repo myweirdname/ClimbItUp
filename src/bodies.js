@@ -19,10 +19,10 @@ export const BODIES = {
   'Ninja.glb':       body(0.205, 0.473, 0.093, -0.061, 0.519, 0.761),
   'Amy.glb':         body(0.128, 0.363, 0.076, -0.048, 0.389, 0.571),
   'XBot.glb':        body(0.152, 0.398, 0.082, -0.068, 0.562, 0.889),
-  stick:             body(0.19, 0.52, 0.11, 0, 0.62, 0.89), // = standaardmaten van Climber
+  stick:             body(0.19, 0.52, 0.11, 0, 0.62, 0.89), // = het stokpoppetje (stickClimber.js), standaard van Rules
 };
 
-// sleutel (bestand) per lichaam: de spelregels zoeken er de bereikbaarheidskaart mee op (reach.js, stap 4)
+// sleutel (bestand) per lichaam: de spelregels zoeken er de bereikbaarheidskaart mee op (reach.js)
 for (const [key, b] of Object.entries(BODIES)) b.key = key;
 
 // Referentielichaam van de natuurlijke wand (beslissing gebruiker B4, 2026-12-05): de wand wordt aangevuld tot DIT

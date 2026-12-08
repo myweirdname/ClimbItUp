@@ -138,8 +138,8 @@ export async function buildAll({ files = ['Megan.glb', 'Sophie.glb', 'ErikaArche
   return { s: +((performance.now() - t0) / 1000).toFixed(1), files: Object.keys(BUILT) };
 }
 
-// Stokpoppetje: geschaalde kaart van X Bot met de romp van het stokpoppetje (Climber: schouders ±0,19 op 0,52 m,
-// heupen ±0,11 op 0; borst/hoofd zoals BODY in climber.js)
+// Stokpoppetje: geschaalde kaart van X Bot met de romp van het stokpoppetje (stickClimber.js: schouders ±0,19 op 0,52 m,
+// heupen ±0,11 op 0; borst/hoofd zoals BODY in stickClimber.js)
 export const STICK = { like: 'XBot.glb', scale: { arm: 0.62 / 0.562, leg: 0.89 / 0.889 },
   torso: { hip: [0.11, 0, 0], sh: [0.19, 0.52, 0], chest: [0, 0.3, 0.09], head: [0, 0.74, 0.02] } };
 

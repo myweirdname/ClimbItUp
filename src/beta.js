@@ -1,5 +1,5 @@
 // Computerklimmer: zoekt een "beta" (de reeks zetten van start tot top) met dezelfde regels
-// als het spel (Climber.check): reikwijdte vanuit schouder/heup, een haalbare houding voor alle
+// als het spel (Rules.check in rules.js): reikwijdte vanuit schouder/heup, een haalbare houding voor alle
 // ledematen samen (plan: viol = 0), geen te onnatuurlijke houding (plan: cost), geen hand en voet op dezelfde greep.
 // Spel en computerklimmer rekenen met exact dezelfde planner (zelfde grepen → zelfde houding, ook in het spel); de
 // computerklimmer houdt alleen een kleine marge op het reiken en het ongemak (SAFETY).
@@ -8,20 +8,20 @@
 // minste zetten kostte. Loopt hij vast, dan kan er een greep bijgezet worden (suggest + addHold)
 // en zoekt hij verder zonder opnieuw te beginnen.
 import * as THREE from 'three';
-import { Climber, contactPoint, RULES, STAMINA, staminaRate } from './climber.js';
+import { Rules, contactPoint, RULES } from './rules.js';
+import { STAMINA, staminaRate, armLoad } from './stamina.js';
 import { HOLD_TYPES, TOP_Y, X_LIMIT } from './holds.js';
 
 export const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 export const SAFETY = { reach: 0.01, comfort: 0.1 };
 const _root = new THREE.Vector3();
 
-// Eén rekenlichaam per set lichaamsmaten (plan/solve van Climber met die maten)
+// Eén set spelregels per lichaam (rules.js: plan/solve/reachFrom met die maten en die bereikbaarheidskaart)
 const solvers = new Map();
 export function solverFor(body) {
   let c = solvers.get(body);
   if (!c) {
-    c = new Climber(new THREE.Scene());
-    if (body) c.setBody(body);
+    c = new Rules(body || null);
     solvers.set(body, c);
   }
   return c;
@@ -122,7 +122,8 @@ export class Climb {
     return st;
   }
 
-  // Belasting van de armen zoals Climber.updateStamina (skip = ledemaat dat in de lucht is)
+  // Belasting van de armen zoals Climber.updateStamina (stamina.js armLoad, zonder zwaaien; skip = ledemaat dat in de
+// lucht is; het zwaartepunt = het bekken van de geplande houding)
   load(s, skip, hip) {
     const c = this.c;
     let grip = 0, nh = 0, nf = 0, bend = 0, minX = Infinity, maxX = -Infinity;
@@ -138,8 +139,7 @@ export class Climb {
       bend += Math.max(0, 1 - d / c.len(LIMBS[k]));
     }
     const out = Math.max(0, minX - 0.05 - hip.x, hip.x - maxX - 0.05);
-    return (1 - STAMINA.footSupport[nf]) * ((nh === 1 ? STAMINA.oneHand : 1) * (grip / nh) + STAMINA.bend * bend) +
-      STAMINA.out * out;
+    return armLoad(nf, nh, grip / nh, bend, out);
   }
 
   // Mag ledemaat k vanuit toestand `node` naar greep j? Geeft { ns, key, hip, load } of null.

@@ -4,7 +4,7 @@
 // het lichaam iets doet wat een mens niet (graag) doet. Gescheiden voor "in rust" en "tijdens een zet".
 import * as THREE from 'three';
 import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/rig.js';
-import { LIMBS, isHand } from '../src/climber.js';
+import { LIMBS, isHand } from '../src/rules.js';
 import { TOL, jointCost, HIP_ROT_MID } from '../src/anatomy.js';
 import { solveStance } from '../src/stance.js';
 import { SIDE, segDist } from '../src/util.js';

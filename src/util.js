@@ -1,4 +1,4 @@
-// Kleine gedeelde hulpstukken (vroeger in meerdere bestanden apart uitgeschreven).
+// Kleine gedeelde hulpstukken: kant van een ledemaat, afstand tot een lijnstuk, gedempte veer, methoden toevoegen.
 // Let op: de rekenvolgorde is bewust exact die van de vroegere kopieën – anders verandert het spoor van de
 // regressietest (tools/regress.js) door afronding.
 import * as THREE from 'three';
@@ -42,4 +42,15 @@ export function smoothDamp1(x, v, target, T, dt) {
   const [w, e] = dampCoef(T, dt);
   const change = x - target, temp = (v + w * change) * dt;
   return [target + (change + temp) * e, (v - w * temp) * e];
+}
+
+// Methoden uit een ander bestand aan een klasse hangen, net als gewone klassemethoden (niet opsombaar). Zo blijft
+// RigClimber één object (`this`) terwijl elk deel van het lichaam zijn eigen bestand heeft (src/body/*.js).
+export function addMethods(cls, ...parts) {
+  for (const part of parts) {
+    for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(part))) {
+      if (k in cls.prototype) throw new Error(`addMethods: ${cls.name}.${k} bestaat al`);
+      Object.defineProperty(cls.prototype, k, { ...d, enumerable: false });
+    }
+  }
 }

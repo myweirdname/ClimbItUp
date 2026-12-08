@@ -15,6 +15,10 @@
 //  - grenzen hebben twee niveaus (zie LIM): "norm" (gemiddelde volwassene) en "uiterst" (lenige mensen); ze hangen
 //    van elkaar af (spreiden/draaien van de heupbuiging, heupbuiging van de knie, enkel van de knie, schouder van de
 //    armhoogte). Eén functie (bounds) levert ze voor de oplosser (solveArm/solveLeg) én de meetlat (violations).
+//
+// Plaats in de keten: de maatstaf van elke stap – de bereikbaarheidskaart (reach.js, vooraf gemaakt met solveArm/
+// solveLeg), de houding per stand (stance.js), de geplande overgang (body/transition.js) en het plaatsen per beeld
+// (body/limbs.js, body/feet.js) gebruiken dezelfde gewrichtshoeken, grenzen en kost.
 import * as THREE from 'three';
 import { SIDE } from './util.js';
 

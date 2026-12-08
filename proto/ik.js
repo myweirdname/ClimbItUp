@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Solver, Joint, Link, Goal, DOF, SOLVE_STATUS_NAMES } from 'https://esm.sh/closed-chain-ik@0.0.3/src/core/index.js?external=three';
 import { createWall } from '../src/wall.js';
-import { Climber, contactPoint } from '../src/climber.js';
+import { StickClimber as Climber } from '../src/stickClimber.js';
+import { contactPoint } from '../src/rules.js';
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });

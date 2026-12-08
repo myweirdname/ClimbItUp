@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createWall, WALL, HOLD_TYPES } from './wall.js';
-import { Climber, LIMBS, isHand } from './climber.js';
+import { LIMBS, isHand } from './rules.js';
+import { StickClimber } from './stickClimber.js';
 import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
 import { loadReach } from './reach.js';
@@ -68,7 +69,7 @@ const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
 let routeOnly = hasRoutes; // zoals boulderen: alleen grepen van je eigen route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
-const climber = charFile === 'stick' ? new Climber(scene) : new RigClimber(scene, charFile);
+const climber = charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
 climber.lenig = lenig;
 climber.obstacles = wall.holds; // het lichaam mag niet door grepen gaan
 climber.reset(startHolds());

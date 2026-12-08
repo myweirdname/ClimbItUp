@@ -25,7 +25,7 @@
 // game.wall / game.charFile even vervangen (poseAudit leest die) en daarna teruggezet.
 import * as THREE from 'three';
 import { createWall } from '../src/wall.js';
-import { Climber } from '../src/climber.js';
+import { StickClimber } from '../src/stickClimber.js';
 import { wp, bodySegments, penetration } from '../src/rig.js';
 import { VERSION } from '../src/version.js';
 import * as RG from './rulesGap.js';
@@ -195,7 +195,7 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
   await pause();
   const T0 = performance.now();
   const stick = file === 'stick';
-  const c = climber || (stick ? new Climber(scene) : await RG.rig(file));
+  const c = climber || (stick ? new StickClimber(scene) : await RG.rig(file));
   if (stick) c.root.visible = false;
   c.obstacles = wall.holds;
   const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));

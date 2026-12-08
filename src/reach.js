@@ -1,5 +1,8 @@
-// Bereikbaarheidskaart per personage en ledemaat ("capability map", Zacharias, Borst & Hirzinger 2007): stap 4 van de
-// analyse (.claude-notities) – de spelregels rekenen met HETZELFDE lichaam als het zichtbare personage.
+// Bereikbaarheidskaart per personage en ledemaat ("capability map", Zacharias, Borst & Hirzinger 2007): zo rekenen de
+// spelregels met HETZELFDE lichaam als het zichtbare personage, maar snel genoeg voor de computerklimmer (beta.js).
+//
+// Plaats in de keten: regels (rules.js) → KAART (dit bestand) → houding per stand (stance.js) → overgang
+// (body/transition.js) → beeld per beeld (rigClimber.js).
 //
 // Vooraf berekend met het gewrichtsmodel (tools/reachBuild.js, anatomy.js solveLeg/solveArm) voor een raster van
 // pols-/enkelposities t.o.v. het schouder-/heupgewricht, in de assen van het bekken (benen) / de borst (armen):

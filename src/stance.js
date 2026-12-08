@@ -1,8 +1,11 @@
-// Houding per stand (stap 3 van de analyse, .claude-notities): het bekken (positie + draaien / zijwaarts kantelen /
-// voor-achter) en de rug worden SAMEN met armen en benen opgelost, met één kostfunctie, één keer per stand (niet per
-// beeld). Vroeger stond het bekken altijd vierkant en recht naar de wand en moest alle aanpassing uit armen en benen
-// komen (kikker, "karatetrap", dij verdraaid). Een echte klimmer lost veel met de heup op: indraaien (heup tegen de
-// wand, drop knee, backstep), bekken kantelen, zijwaarts buigen.
+// Houding per stand: het bekken (positie + draaien / zijwaarts kantelen / voor-achter) en de rug worden SAMEN met armen
+// en benen opgelost, met één kostfunctie, één keer per stand (niet per beeld). Een echte klimmer lost veel met de heup
+// op: indraaien (heup tegen de wand, drop knee, backstep), bekken kantelen, zijwaarts buigen – zonder dat moet alle
+// aanpassing uit armen en benen komen (kikker, "karatetrap", dij verdraaid).
+//
+// Plaats in de keten: regels (rules.js) → kaart (reach.js) → HOUDING PER STAND (dit bestand) → overgang
+// (body/transition.js) → beeld per beeld (rigClimber.js). Opgeroepen door RigClimber.solveStanceNow (stand B) en
+// planKeys (tussenhouding A').
 //
 // Invoer: de 4 grepen van de stand (na de zet), de voetstanden (tenen / binnenkant / buitenkant, rig.js) en waar de
 // spelregels het bekken zetten (hipTarget). Uitvoer: 9 getallen (PAR) + de gekozen voetstand per voet + de gekozen
@@ -13,7 +16,7 @@
 //      + inspanning (zwaartepunt dicht bij de wand als de voeten op de wand staan; armen niet onnodig gebogen)
 //      + kleine voorkeur (recht naar de wand, dicht bij waar de spelregels het bekken zetten).
 // Zoeken: een handvol beginstanden per techniek (frontaal op verschillende afstanden, ingedraaid links/rechts, de
-// vorige oplossing), daarna lokaal verfijnen met een patroonzoektocht (zoals plan() in climber.js).
+// vorige oplossing), daarna lokaal verfijnen met een patroonzoektocht (zoals plan() in rules.js).
 import * as THREE from 'three';
 import { SIDE, segDist } from './util.js';
 import { wp, penetration, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb } from './rig.js';
@@ -29,6 +32,7 @@ const LO = [-0.12, -0.12, 0.18, -60 * DEG, -25 * DEG, -20 * DEG, -25 * DEG, -30 
 const HI = [0.12, 0.12, 0.55, 60 * DEG, 25 * DEG, 25 * DEG, 45 * DEG, 30 * DEG, 40 * DEG];
 const STEP = [0.04, 0.04, 0.05, 15 * DEG, 8 * DEG, 8 * DEG, 10 * DEG, 8 * DEG, 12 * DEG];
 export const NEUTRAL = (z) => [0, 0, z, 0, 0, 0, 0, 0, 0];
+export const HIP_Z = 0.23; // heupbot–wand bij hangen zonder voeten: de stand is dan NEUTRAL(HIP_Z)
 
 // Gewichten (zelfde schaal als jointCost in anatomy.js: 0,3 = aan de normgrens, 6 = 10° voorbij de norm)
 export const W = {
@@ -38,7 +42,7 @@ export const W = {
   yaw: 0.3, roll: 0.4, pitch: 0.4, // voorkeur recht naar de wand: per (30°)² / (15°)² / (15°)²
   hit: 8,        // per cm romp/hoofd in de wand of een greep (B.body-afstanden zoals pose() ze afdwingt)
   short: 50,     // per cm dat een arm meer dan 2 cm (sleutelbeen kan ~2–5 cm bijschuiven) of een been tekortschiet
-  // Tussenhouding A' van een zet (stap 5, S.reach): per cm dat het schouder-/heupgewricht van het vrije ledemaat verder
+  // Tussenhouding A' van een zet (S.reach): per cm dat het schouder-/heupgewricht van het vrije ledemaat verder
   // van zijn NIEUWE greep staat dan REACH_A × zijn lengte. Zacht (het lichaam beweegt tijdens het reiken nog verder naar B),
   // maar duidelijk: 1 cm kost evenveel als een gewricht ~3° voorbij zijn norm.
   reach: 2,
@@ -114,7 +118,7 @@ export function bodyAt(M, X, p) {
 // cur: { lf, rf } (huidige voetstand als de voet al op die greep staat, anders null), hist: { lf, rf } (knie zoals
 // hij nu staat, voor een voet die blijft staan), pathHard (zie choose in anatomy.js), prev: vorige oplossing }.
 // yawLim = [min, max] in graden: alleen voor metingen (tools/poseAudit.js: beste frontale vs. beste ingedraaide stand).
-// Tussenhouding A' van een zet (stap 5, rigClimber.planKeys): S.reach = { n, target } (het vrije ledemaat staat nog op zijn
+// Tussenhouding A' van een zet (body/transition.js planKeys): S.reach = { n, target } (het vrije ledemaat staat nog op zijn
 // oude greep in S.holds; zijn gewricht moet zijn nieuwe greep kunnen bereiken: kost W.reach), S.feetVars = { lf: [psi…] }
 // (toegelaten voetstanden), S.wide (m: hoe ver het bekken van S.hip mag), S.extra = [par…] (extra beginstanden),
 // S.histArm = { lh: { prev, prevAnt } } (elleboog zoals hij nu staat: zoals S.hist voor de knie), S.near = par van A.
@@ -178,7 +182,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
       parts.armen += cost;
       arms[n] = sol;
     }
-    // A' (stap 5): kan het vrije ledemaat vanaf hier zijn nieuwe greep bereiken?
+    // A': kan het vrije ledemaat vanaf hier zijn nieuwe greep bereiken?
     if (S.reach) {
       const n = S.reach.n, root = n[1] === 'h' ? b.sh[n] : b.hip[n], [l1, l2] = c.seg[n];
       const over = root.distanceTo(S.reach.target) - REACH_A * (l1 + l2);

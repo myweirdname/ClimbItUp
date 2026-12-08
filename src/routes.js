@@ -6,7 +6,7 @@
 //  4. loopt de zoektocht vast, dan wordt daar één greep bijgezet ("gat dichtschroeven").
 // Zo is elke route gegarandeerd beklimbaar, met de maten van het kleinste personage.
 import * as THREE from 'three';
-import { Climber, contactPoint, isHand } from './climber.js';
+import { Rules, contactPoint, isHand } from './rules.js';
 
 export const TOP_Y = 12.15;
 const X_MIN = -1.8, X_MAX = 1.8;
@@ -83,8 +83,7 @@ const REACH = 0.97;
 let solverClimber = null;
 function solver() {
   if (!solverClimber) {
-    solverClimber = new Climber(new THREE.Scene());
-    solverClimber.setBody(SMALL_BODY);
+    solverClimber = new Rules(SMALL_BODY);
   }
   return solverClimber;
 }
