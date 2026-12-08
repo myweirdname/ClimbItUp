@@ -7,7 +7,7 @@ import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/
 import { LIMBS, isHand } from '../src/rules.js';
 import { TOL, jointCost, HIP_ROT_MID } from '../src/anatomy.js';
 import { solveStance } from '../src/stance.js';
-import { SIDE, segDist } from '../src/util.js';
+import { SIDE, segDist, segSeg } from '../src/util.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const DEG = 180 / Math.PI;
@@ -78,6 +78,21 @@ export function measure(c, prevQ, prevHip) {
   out.thruHold = thruHold;
   out.thruWall = thruWall;
   out.holdPart = holdPart;
+  // Eigen lichaam (audit stap 5, C2): kleinste asafstand (lijnstuk tot lijnstuk) been–been (dij, scheen, voet), onderarm–dij,
+  // onderarm–onderarm. Zelfde maat als tools/regress.js (d). Twee voeten op één greep: apart (benen raken dan normaal).
+  {
+    const L = B.lf.map(wp), Rr = B.rf.map(wp), seg = (P) => [[P[0], P[1]], [P[1], P[2]], [P[2], P[3]]];
+    const ls = seg(L), rs = seg(Rr);
+    let leg = 9;
+    for (const a of ls) for (const b of rs) leg = Math.min(leg, segSeg(a[0], a[1], b[0], b[1]));
+    const fa = ['lh', 'rh'].map((n) => { const p = B[n].map(wp); return [p[1], p[2]]; });
+    let armLeg = 9;
+    for (const a of fa) for (const t of [[L[0], L[1]], [Rr[0], Rr[1]]]) armLeg = Math.min(armLeg, segSeg(a[0], a[1], t[0], t[1]));
+    out.legAx = leg;
+    out.feetShared = !!c.limbs.lf.hold && c.limbs.lf.hold === c.limbs.rf.hold;
+    out.armLegAx = armLeg;
+    out.armArmAx = segSeg(fa[0][0], fa[0][1], fa[1][0], fa[1][1]);
+  }
   // Romp achterover: hoek van heup→borst t.o.v. verticaal, naar achter (van de wand af) positief
   out.torsoLean = Math.atan2(chest.z - hips.z, chest.y - hips.y) * DEG;
   out.headWall = head.z;
@@ -128,7 +143,9 @@ export function measure(c, prevQ, prevHip) {
     if (overU > 0) sev.uiterst[cause] += w * overU;
   }
   sev.norm.botsing = BOTSING_W * 100 * (Math.max(0, thruHold - 0.01) + Math.max(0, thruWall - 0.01) +
-    ['lf', 'rf'].reduce((s, n) => s + Math.max(0, 0.04 - out[n + 'KneeWall']), 0));
+    ['lf', 'rf'].reduce((s, n) => s + Math.max(0, 0.04 - out[n + 'KneeWall']), 0) +
+    // eigen lichaam: as dichter dan 3 cm (echt door elkaar)
+    (out.feetShared ? 0 : Math.max(0, SELF_AX - out.legAx)) + Math.max(0, SELF_AX - out.armLegAx) + Math.max(0, SELF_AX - out.armArmAx));
   out.sev = sev;
   return { m: out, q };
 }
@@ -139,6 +156,7 @@ const CAUSES = ['heup', 'knie', 'enkel', 'arm', 'rugNek', 'botsing'];
 const CAUSE = { heup: 'heup', knie: 'knie', enkel: 'enkel', schouder: 'arm', elleboog: 'arm', onderarm: 'arm', pols: 'arm', rug: 'rugNek', nek: 'rugNek' };
 const SEV_W = { onderarm: 0.5, pols: 0.5, nek: 0.5 };
 const BOTSING_W = 5;
+const SELF_AX = 0.03; // m: asafstand tussen twee eigen ledematen waaronder ze echt door elkaar gaan
 
 // Wat telt als "fout" (drempels bewust ruim: alleen echt vreemde dingen)
 const CHECKS = {
@@ -158,6 +176,11 @@ const CHECKS = {
   lichaamSchokt: (m) => m.hipJerk > 0.012, // snelheid verandert > 0,36 m/s in één beeld (1/30 s)
   doorGreep: (m) => m.thruHold > 0.02,   // lichaamsdeel > 2 cm in een greep
   doorWand: (m) => m.thruWall > 0.02,    // lichaamsdeel > 2 cm in de wand
+  // eigen lichaam (audit stap 5): asafstand < 3 cm = echt door elkaar (zoals tools/regress.js (d))
+  beenDoorBeen: (m) => !m.feetShared && m.legAx < SELF_AX,
+  beenDoorBeenSamen: (m) => m.feetShared && m.legAx < SELF_AX, // twee voeten op één greep (apart: benen raken dan normaal)
+  onderarmDoorDij: (m) => m.armLegAx < SELF_AX,
+  onderarmen: (m) => m.armArmAx < SELF_AX,
   rompAchterover: (m) => m.torsoLean > 25,
   buitenBereik: (m) => m.rom.length > 0,               // een gewricht > 5° voorbij de norm (extreem of erger)
   onmogelijk: (m) => m.rom.some((x) => x[2] === 2),    // een gewricht > 5° voorbij uiterst (geen mens kan dit)
@@ -189,6 +212,8 @@ function play(c, beta, { dt, settle, maxMoves }, onFrame, onStance) {
   return f;
 }
 
+// namen van de botten in measure() (boneRot), voor sprongBij
+const BONE_NAMES = ['bekken', 'borst', 'lh.boven', 'lh.onder', 'lh.hand', 'rh.boven', 'rh.onder', 'rh.hand', 'lf.dij', 'lf.scheen', 'lf.voet', 'rf.dij', 'rf.scheen', 'rf.voet'];
 const quant = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
 
 export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, worstN = 10 } = {}) {
@@ -268,7 +293,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     pelPrev = m.pelYaw;
     const r0 = m.boneRot;
     if (rot2 && rot1 && r0) rot1.forEach((x, b) => {
-      if (x > 15 && x > 2 * Math.max(rot2[b], r0[b])) { sprongen++; sprongMax = Math.max(sprongMax, x); if (sprongBij.length < 12) sprongBij.push(`${i}:${Math.round(x)}`); }
+      if (x > 15 && x > 2 * Math.max(rot2[b], r0[b])) { sprongen++; sprongMax = Math.max(sprongMax, x); if (sprongBij.length < 12) sprongBij.push(`${i}:${Math.round(x)}:${BONE_NAMES[b]}`); }
     });
     rot2 = rot1; rot1 = r0;
     const t = tally[phase];
@@ -427,7 +452,8 @@ export function kort(r) {
     onmogelijk: rz('onmogelijk'), dijVerdraaid: rz('dijVerdraaid'), knieNaarBinnen: rz('knieNaarBinnen'),
     knieNaarBinnenFout: rz('knieNaarBinnenFout'),
     knieAchterstevoren: rz('knieAchterstevoren'), armDoorRomp: rz('armDoorRomp'), doorWand: rz('doorWand'),
-    doorGreep: rz('doorGreep'), knieInWand: rz('knieInWand'), verspringen: rz('verspringen'), schokt: rz('lichaamSchokt'),
+    doorGreep: rz('doorGreep'), knieInWand: rz('knieInWand'), beenDoorBeen: rz('beenDoorBeen'), beenDoorBeenSamen: rz('beenDoorBeenSamen'),
+    onderarmDoorDij: rz('onderarmDoorDij'), onderarmen: rz('onderarmen'), verspringen: rz('verspringen'), schokt: rz('lichaamSchokt'),
     heupWand: r.heupWandCm, slechtste: r.slechtste.slice(0, 3).map((x) => `zet ${x.zet} ${x.fase} ${x.score}: ${x.waarom}`),
     bewegen: r.bewegen && { sprongen: `${r.bewegen.sprongen} (max ${r.bewegen.sprongMax}°)`, knie: r.bewegen.knieMax, elleboog: r.bewegen.elleboogMax,
       bekken: r.bewegen.bekkenMax, omklap: r.bewegen.zettenMetOmklap, terug: r.bewegen.zettenMetTerugdraaien, zetten: r.bewegen.zetten },

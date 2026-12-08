@@ -152,8 +152,10 @@ export const limbMethods = {
     const refS = at.clone().multiplyScalar(Math.cos(kf)).addScaledVector(d, Math.sin(kf));
     refS.addScaledVector(sd, -refS.dot(sd)).normalize();
     const medS = new THREE.Vector3().crossVectors(sd, refS).multiplyScalar(-SIDE[n]);
+    // scheenbeendraaiing hoogstens TWIST_RATE, ook met een geplande overgang: ze wordt niet gepland maar per beeld uit de
+    // teenrichting gekozen en kon dan in één beeld 25–48° omspringen (audit stap 5: Erika sprongen 8 → 4 met deze grens)
     const prevK = this.krot[n] ?? sol.krot, maxK = TWIST_RATE * dt;
-    this.krot[n] = planned ? sol.krot : prevK + THREE.MathUtils.clamp(sol.krot - prevK, -maxK, maxK);
+    this.krot[n] = prevK + THREE.MathUtils.clamp(sol.krot - prevK, -maxK, maxK);
     const k = DEG(this.krot[n]);
     an.setFrame(B[n][1], sd, refS.multiplyScalar(Math.cos(k)).addScaledVector(medS, Math.sin(k)));
   },

@@ -12,7 +12,11 @@
  * Bekken en rug (de 9 getallen van stance.js PAR) gaan als minimum-jerk-krommen (Flash & Hogan 1985) door A → A' → B,
  * met een menselijke draaisnelheid (KEY_TURN_RATE). Per knie/elleboog wordt de hoek rond de lijn gewricht → pols/enkel
  * (de "swivel", Tolani, Goswami & Badler 2000) gepland met een kortste-pad-zoektocht over tijdstippen × 36 standen:
- * ongemak volgens het gewrichtsmodel (anatomy.js) + botsing + draaien. De voetstand van een staande voet draait mee.
+ * ongemak volgens het gewrichtsmodel (anatomy.js) + botsing (wand, grepen, romp, en sinds audit stap 5 ook de eigen
+ * ledematen: been–been, onderarm–dij) + draaien. Gaan de benen door elkaar, dan wijkt het goedkoopste been uit. Vindt een
+ * knie geen weg zonder de wand (rond de as: aan de ene kant de wand, aan de andere een onmogelijke heup), dan leunt het
+ * bekken in dat stuk van de overgang gepland verder van de wand, en kan dat niet (armen al gestrekt) dan buigt het pad van
+ * de voet die verzet even van de wand weg en omlaag. De voetstand van een staande voet draait mee.
  * Een hand/voet die verzet volgt een minimum-jerk-pad met een kleine boog van de wand, om andere grepen heen (pathLift)
  * en om schouder/hoofd/heup heen (planDetour).
  * Per beeld leest het lichaam de plannen uit: keyPelvis (bekken + rug), keyDir (knie/elleboog), movePath (hand/voet).
@@ -25,7 +29,7 @@ import { LIM, carry } from '../anatomy.js';
 import { HOLD_RADIUS } from '../holds.js';
 import { wristTarget, footTargets, penetration, GRIP_FINGERS, gripThumb } from '../rig.js';
 import { solveStance, bodyAt, NEUTRAL, HIP_Z } from '../stance.js';
-import { SIDE, PAIR, segDist, smoothDampArr } from '../util.js';
+import { SIDE, PAIR, segDist, segSeg, smoothDampArr } from '../util.js';
 
 const DEG = THREE.MathUtils.degToRad;
 export const PREP = 0.25;      // deel van een zet waarin eerst het gewicht verschuift (hand/voet houdt nog vast)
@@ -80,6 +84,21 @@ const KEY_STAY = 8;
 // °/s: zo snel draait een knie/elleboog hoogstens rond zijn as tijdens een geplande overgang (anders "springt" hij liever
 // 180° in een tiende van een seconde dan even een greep of de wand te raken)
 const KEY_RATE = 360;
+// Eigen lichaam (audit stap 5, C2): dij/scheen niet door het andere been, onderarm niet door een dij. Asafstand (as tot as)
+// kleiner dan SELF_GAP kost SELF_COST per tijdstip. Bewust lager dan een botsing met wand/greep (COLLIDE 150) en met een eigen
+// kost i.p.v. "niet vrij": met 150 (en 6 cm) week een been liever uit met een heup voorbij haar uiterste grens (Megan
+// onmogelijk tijdens zetten 1,4 → 3,0%); 20 ≈ een gewricht ~15° voorbij de norm: uitwijken mag ongemakkelijk zijn, niet onmogelijk.
+// 3,5 cm: net boven de meetlatgrens "door elkaar" (3 cm); 6 cm verbood ook gewone houdingen met de benen dicht bij elkaar.
+const SELF_GAP = 0.035, SELF_COST = 20;
+// Leunen (zie planKeys): knie dichter dan LEAN_SEE bij de wand → bekken verder weg, LEAN_GAIN × wat tot LEAN_AIM ontbreekt
+// (bekken 1 cm verder schuift de knie minder dan 1 cm), hoogstens LEAN_MAX; bult minstens ±LEAN_HALF s breed; LEAN_N monsters
+const LEAN_SEE = 0.07, LEAN_AIM = 0.1, LEAN_GAIN = 1.5, LEAN_MAX = 0.25, LEAN_HALF = 0.25, LEAN_N = 40, LEAN_ITER = 4;
+// m: een vasthoudende arm blijft bij het leunen minstens zoveel korter dan gestrekt (een arm die tijdens de overgang gestrekt
+// raakt, wisselt van elleboogstand naar draaiing van de bovenarm: de arm sprong dan 15–20° in één beeld)
+const LEAN_SLACK = 0.03;
+// Voetpad buigen (zie planKeys): even van de wand weg én omlaag (elk DIP_GAIN × wat de knie mist), hoogstens DIP_MAX, zolang
+// de enkel binnen DIP_REACH × de beenlengte van het heupgewricht blijft
+const DIP_GAIN = 1.5, DIP_MAX = 0.22, DIP_REACH = 0.98;
 export const mj = (u) => u * u * u * (10 - 15 * u + 6 * u * u); // minimum jerk (Flash & Hogan 1985): 0 → 1
 // Quintisch segment met versnelling 0 aan beide uiteinden (minimum jerk) en snelheden v0, v1 (× duur): u = 0..1
 function quintic(x0, x1, v0, v1, u) {
@@ -100,7 +119,12 @@ function trackN(ts, xs, v0) {
 }
 // A (tijd 0) → A' (tijd T1) → B (tijd T1 + T2); T1 = 0: rechtstreeks A → B
 const track = (x0, x1, x2, v0, T1, T2) => (T1 > 1e-6 ? trackN([0, T1, T1 + T2], [x0, x1, x2], v0) : trackN([0, T2], [x0, x2], v0));
+// (k.bump: geplande extra verschuiving bovenop de kromme, bv. bekken even verder van de wand – zie planKeys "leunen")
 export function trackAt(k, tau) {
+  const x = trackBase(k, tau);
+  return k.bump ? x + k.bump(tau) : x;
+}
+function trackBase(k, tau) {
   const { ts, xs, v } = k, n = ts.length;
   if (tau <= ts[0]) return xs[0];
   if (tau >= ts[n - 1]) return xs[n - 1];
@@ -275,24 +299,57 @@ export const transitionMethods = {
       }
     }
     // Alle 36 knie-/elleboogstanden rond de as (t.o.v. refOf) van ledemaat n op tijd tau: ongemak volgens het
-    // gewrichtsmodel + COLLIDE bij een botsing (wand, greep, romp; zelfde regels als per beeld in pose: een marge maakte
-    // goede standen tot "botsing" en dwong omwegen af)
+    // gewrichtsmodel + COLLIDE bij een botsing (wand, greep, romp, eigen ledematen; zelfde regels als per beeld in pose:
+    // een marge maakte goede standen tot "botsing" en dwong omwegen af)
     const ring = Array.from({ length: 36 }, (_, k) => (2 * Math.PI * k) / 36);
-    const ringCost = (n, tau) => {
-      const g = geo(n, tau), [l1, l2] = this.seg[n], r0 = refOf(g.ax), neg = straightArm(n, g);
-      const dirs = ring.map((a) => { const d = r0.clone().applyAxisAngle(g.ax, a); return neg ? d.negate() : d; });
+    // knie/elleboog van een ander ledemaat m op tijd tau volgens zijn plan (null: nog niet gepland)
+    const midAt = (m, tau) => {
+      const sp = kp.sw[m];
+      if (!sp) return null;
+      const g = geo(m, tau), c = this.anat.circle(g.R, g.E, ...this.seg[m]);
+      return { R: g.R, E: g.E, K: c.center.clone().addScaledVector(refOf(g.ax).applyAxisAngle(g.ax, trackAt(sp.tr, tau)), c.r) };
+    };
+    // Eigen lichaam (audit C2): dij en scheen niet door het andere been, onderarm niet door een dij. Asafstand ≥ SELF_GAP
+    // (as tot as; benen die elkaar raken mogen). Twee voeten op één greep: de schenen mogen samenkomen, alleen de dijen tellen.
+    // (de andere ledematen één keer per (n, tau) opzoeken, dan elke kandidaat-knie/elleboog p toetsen)
+    const selfClearAt = (n, tau) => {
       if (isHand(n)) {
-        return this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T, all: true, dirs,
-          clear: (p) => p.z >= 0.07 && segDist(p, g.b.X, g.b.neck) >= 0.15 }).map((c) => c.cost);
+        const legs = ['lf', 'rf'].map((m) => midAt(m, tau)).filter(Boolean);
+        return (R, p, E) => legs.every((o) => segSeg(p, E, o.R, o.K) >= SELF_GAP);
       }
-      const own = [holds[n], n === free ? mv.fromHold : null].filter(Boolean);
-      return this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs,
-        clear: (p) => p.z >= 0.1 && penetration(g.R, p, 0.075, near).depth < 0.015 && penetration(p, g.E, 0.055, near, own).depth < 0.015 }).map((c) => c.cost);
+      const o = midAt(PAIR[n], tau), arms = ['lh', 'rh'].map((m) => midAt(m, tau)).filter(Boolean);
+      const sharedFeet = !!holds[n] && holds[n] === holds[PAIR[n]] && n !== free && PAIR[n] !== free;
+      return (R, p, E) => {
+        if (o) {
+          if (segSeg(R, p, o.R, o.K) < SELF_GAP || segSeg(R, p, o.K, o.E) < SELF_GAP || segSeg(p, E, o.R, o.K) < SELF_GAP) return false;
+          if (!sharedFeet && segSeg(p, E, o.K, o.E) < SELF_GAP) return false;
+        }
+        return arms.every((a) => segSeg(R, p, a.K, a.E) >= SELF_GAP);
+      };
+    };
+    const ownOf = (n) => [holds[n], n === free ? mv.fromHold : null].filter(Boolean);
+    const clearOf = (n, g) => {
+      if (isHand(n)) return (p) => p.z >= 0.07 && segDist(p, g.b.X, g.b.neck) >= 0.15;
+      const own = ownOf(n);
+      return (p) => p.z >= 0.1 && penetration(g.R, p, 0.075, near).depth < 0.015 && penetration(p, g.E, 0.055, near, own).depth < 0.015;
+    };
+    const ringDirs = (n, g) => {
+      const r0 = refOf(g.ax), neg = straightArm(n, g);
+      return ring.map((a) => { const d = r0.clone().applyAxisAngle(g.ax, a); return neg ? d.negate() : d; });
+    };
+    const ringCost = (n, tau) => {
+      const g = geo(n, tau), [l1, l2] = this.seg[n], dirs = ringDirs(n, g), clear = clearOf(n, g);
+      const cost = isHand(n) ? this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T, all: true, dirs, clear }).map((c) => c.cost)
+        : this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs, clear }).map((c) => c.cost);
+      const self = selfClearAt(n, tau), c = this.anat.circle(g.R, g.E, l1, l2);
+      if (!(isHand(n) && c.r < 0.02)) dirs.forEach((d, k) => { if (!self(g.R, c.center.clone().addScaledVector(d, c.r), g.E)) cost[k] += SELF_COST; });
+      return cost;
     };
     const J = KEY_STAGES, taus = Array.from({ length: J + 1 }, (_, j) => (Tend * j) / J);
-    for (const n of LIMBS) {
+    // Plan per ledemaat; daarna opnieuw voor wie nog door een ander ledemaat gaat (het eerste ledemaat kende de andere niet)
+    const planLimb = (n) => {
       const dA = this.swiv[n], axA = this.lastAxis[n];
-      if (!dA || !axA || !holds[n] || !st.want[n] || (n !== free && !this.limbs[n].hold)) continue;
+      if (!dA || !axA || !holds[n] || !st.want[n] || (n !== free && !this.limbs[n].hold)) return;
       const dirAt = (tau, phi) => { const ax = geo(n, tau).ax; return refOf(ax).applyAxisAngle(ax, phi); };
       // hoek (rond de as, t.o.v. refOf) van de knie-/elleboogrichting `want` op tijd tau
       const angOf = (want, tau) => {
@@ -314,7 +371,7 @@ export const transitionMethods = {
         if (sol) wantB = sol.dir || sol.ant;
       }
       const phiB = angOf(wantB, Tend);
-      if (phiB == null) continue;
+      if (phiB == null) return;
       // Kortste pad (dynamisch programmeren) over J tijdstippen × 36 standen: kost = ongemak + botsing per stand + KEY_SMOOTH
       // per (90°)² draaien tussen twee tijdstippen. Begin = hoe het ledemaat nu staat. Einde: ook gekozen (ongemak in B +
       // KEY_END per (90°)² weg van de keuze van de oplosser per stand): die kiest voor een staande voet met het kniegeheugen
@@ -343,7 +400,7 @@ export const transitionMethods = {
       let kEnd = 0;
       layers[J].forEach((st2, k) => { if (st2.V < layers[J][kEnd].V) kEnd = k; });
       for (let j = J, k = kEnd; j >= 0; j--) { xs[j] = layers[j][k].phi; k = layers[j][k].from; }
-      kp.sw[n] = { tr: trackN(taus.slice(), xs, 0) };
+      kp.sw[n] = { tr: trackN(taus.slice(), xs, 0), V: layers[J][kEnd].V };
       const p2 = trackAt(kp.sw[n].tr, T); // (stand bij het neerzetten; bij een langere draai loopt het pad nog door)
       // hand die verzet: handhoeken waarmee ze de nieuwe greep vastpakt in de geplande houding B (placeArm gaat er onderweg
       // in gewrichtsruimte naartoe). Is "vingers omhoog" daar onbereikbaar (beide pronatiegrenzen ongeveer even goed), dan
@@ -354,6 +411,106 @@ export const transitionMethods = {
         const sol = this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T,
           dirs: [straightArm(n, g) ? d.negate() : d], prevPro: hA.pro });
         if (sol) kp.handB = { pro: sol.angles.pro, wflex: sol.angles.wflex, wdev: sol.angles.wdev };
+      }
+    };
+    // gaat het geplande pad van n ergens door een ander ledemaat?
+    const selfHit = (n) => {
+      if (!kp.sw[n]) return false;
+      for (let j = 0; j <= 2 * J; j++) {
+        const tau = (Tend * j) / (2 * J), o = midAt(n, tau);
+        if (!selfClearAt(n, tau)(o.R, o.K, o.E)) return true;
+      }
+      return false;
+    };
+    // Armen eerst (ze kennen de benen nog niet), dan elk been apart (zonder het andere been). Gaan de benen door elkaar, dan
+    // wijkt één been uit voor het andere: beide keuzes gepland, de goedkoopste (ongemak + botsing van beide paden) wint.
+    // Tot slot een arm opnieuw als hij nog door een dij gaat.
+    const planAll = () => {
+      kp.sw = {};
+      for (const n of ['lh', 'rh']) planLimb(n);
+      const solo = {};
+      for (const n of ['lf', 'rf']) {
+        const o = kp.sw[PAIR[n]];
+        delete kp.sw[PAIR[n]];
+        planLimb(n);
+        solo[n] = kp.sw[n];
+        if (o) kp.sw[PAIR[n]] = o;
+      }
+      if (solo.lf && solo.rf && selfHit('lf')) {
+        const opts = ['lf', 'rf'].map((n) => {
+          kp.sw.lf = solo.lf; kp.sw.rf = solo.rf;
+          planLimb(n); // n wijkt uit voor het andere been
+          return { lf: kp.sw.lf, rf: kp.sw.rf, V: kp.sw.lf.V + kp.sw.rf.V };
+        });
+        const pick = opts[0].V <= opts[1].V ? opts[0] : opts[1];
+        kp.sw.lf = pick.lf; kp.sw.rf = pick.rf;
+      }
+      for (const n of ['lh', 'rh']) if (selfHit(n)) planLimb(n);
+    };
+    planAll();
+    // Leunen (audit stap 5, C1): vindt een knie geen weg zonder de wand (rond de as ligt aan de ene kant de wand, aan de andere
+    // kant een onmogelijke heupdraaiing – vaak een staand been terwijl het bekken draait, of een voet die onder het lichaam
+    // door verzet), dan gaat het bekken in dat stuk van de overgang verder van de wand: de cirkel van de knie schuift mee naar
+    // buiten en het been strekt (kleinere cirkel). Een vloeiende bult op de afstand heupbot–wand (PAR[2]), 0 bij A en bij B,
+    // zo groot als nodig maar niet verder dan de vasthoudende handen reiken; daarna alles opnieuw plannen.
+    {
+      let A = 0, D = 0, applied = null; // (applied: de bult waarmee laatst gepland werd)
+      for (let it = 0; it < LEAN_ITER; it++) {
+        let worst = 0, t0w = Infinity, t1w = -Infinity, onFree = false;
+        for (const n of ['lf', 'rf']) {
+          if (!kp.sw[n]) continue;
+          for (let j = 0; j <= LEAN_N; j++) {
+            const tau = (Tend * j) / LEAN_N, o = midAt(n, tau);
+            if (o.K.z < LEAN_SEE) {
+              worst = Math.max(worst, LEAN_AIM - o.K.z); t0w = Math.min(t0w, tau); t1w = Math.max(t1w, tau);
+              if (n === free) onFree = true;
+            }
+          }
+        }
+        if (!worst) break;
+        const mid = (t0w + t1w) / 2, half = Math.min(Math.max(LEAN_HALF, (t1w - t0w) / 2 + LEAN_HALF / 2), mid, Tend - mid);
+        if (half < 0.08) break; // (botsing aan het begin of het einde: dat is A of B zelf, leunen helpt daar niet)
+        const bump = (a, m, h) => (x) => { const d = Math.abs(x - m); return d < h ? a * Math.cos((Math.PI * d) / (2 * h)) ** 2 : 0; };
+        // (1) bekken verder van de wand, niet verder dan de handen die vasthouden reiken (arm LEAN_SLACK korter dan gestrekt)
+        const reachOk = (a) => {
+          P[2].bump = bump(a, mid, half); bodies.clear();
+          for (const n of ['lh', 'rh']) {
+            if (!holds[n] || n === free) continue;
+            const w = wristTarget(holds[n], SIDE[n], shared[n]), L = this.seg[n][0] + this.seg[n][1] - LEAN_SLACK;
+            for (let j = -2; j <= 2; j++) if (bodyT(mid + (j * half) / 3).sh[n].distanceTo(w) > L) return false;
+          }
+          return true;
+        };
+        let a = Math.min(LEAN_MAX, A + LEAN_GAIN * worst);
+        while (a > A + 0.005 && !reachOk(a)) a = A + 0.7 * (a - A);
+        P[2].bump = applied; bodies.clear();
+        if (a > A + 0.005) {
+          A = a; P[2].bump = applied = bump(A, mid, half); bodies.clear();
+          planAll();
+          kp.lean = { A: +A.toFixed(3), D, mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
+          continue;
+        }
+        // (2) kan het lichaam niet verder leunen (armen al gestrekt) en is het de voet die verzet: zijn pad buigt even van de
+        // wand weg en omlaag (been meer gestrekt, kleinere cirkel), zoals pathLift om grepen – zolang het been reikt
+        if (!onFree || !fresh || isHand(free)) break;
+        const uOf = (tau) => THREE.MathUtils.clamp((tau - T1m) / T2m, 0, 1);
+        const um = uOf(mid), uh = Math.min(Math.max(0.15, (uOf(t1w) - uOf(t0w)) / 2 + 0.1), um, 1 - um);
+        if (uh < 0.05) break;
+        const legOk = (d) => {
+          mv.dip = d ? ((b) => (u) => new THREE.Vector3(0, -b(u), b(u)))(bump(d, um, uh)) : null;
+          const [l1, l2] = this.seg[free];
+          for (let j = -2; j <= 2; j++) {
+            const u = um + (j * uh) / 3;
+            if (bodyT(T1m + u * T2m).hip[free].distanceTo(this.movePath(free, mv, u, shared[free], st.feet[free] ?? 0)) > DIP_REACH * (l1 + l2)) return false;
+          }
+          return true;
+        };
+        let d = Math.min(DIP_MAX, D + DIP_GAIN * worst);
+        while (d > D + 0.005 && !legOk(d)) d = D + 0.7 * (d - D);
+        if (d <= D + 0.005) { legOk(D); break; }
+        D = d; legOk(D);
+        planAll();
+        kp.lean = { A: +A.toFixed(3), D: +D.toFixed(3), mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
       }
     }
     kp.ms = +(performance.now() - t0).toFixed(1);
@@ -371,6 +528,7 @@ export const transitionMethods = {
     if (isHand(n)) p.y += Math.sin(Math.PI * u) * 0.03;
     const o = m.detour && m.detour(u);
     if (o) { p.x += o.x; p.y += o.y; }
+    if (m.dip) p.add(m.dip(u)); // (voetpad even van de wand weg en omlaag, planKeys)
     return p;
   },
 

@@ -28,6 +28,7 @@ import { createWall } from '../src/wall.js';
 import { StickClimber } from '../src/stickClimber.js';
 import { wp, bodySegments, penetration } from '../src/rig.js';
 import { VERSION } from '../src/version.js';
+import { segSeg } from '../src/util.js';
 import * as RG from './rulesGap.js';
 import * as AT from './anatomyTest.js';
 import * as PA from './poseAudit.js';
@@ -69,28 +70,8 @@ function fnv() {
   };
 }
 const quant = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
-const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
-// Kortste afstand tussen lijnstukken p1–q1 en p2–q2 (Ericson, Real-Time Collision Detection, 5.1.9)
-export function segSeg(p1, q1, p2, q2) {
-  const d1x = q1.x - p1.x, d1y = q1.y - p1.y, d1z = q1.z - p1.z;
-  const d2x = q2.x - p2.x, d2y = q2.y - p2.y, d2z = q2.z - p2.z;
-  const rx = p1.x - p2.x, ry = p1.y - p2.y, rz = p1.z - p2.z;
-  const a = d1x * d1x + d1y * d1y + d1z * d1z, e = d2x * d2x + d2y * d2y + d2z * d2z, f = d2x * rx + d2y * ry + d2z * rz;
-  const EPS = 1e-12;
-  let s, t;
-  if (a <= EPS && e <= EPS) return Math.sqrt(rx * rx + ry * ry + rz * rz);
-  if (a <= EPS) { s = 0; t = clamp01(f / e); } else {
-    const c = d1x * rx + d1y * ry + d1z * rz;
-    if (e <= EPS) { t = 0; s = clamp01(-c / a); } else {
-      const b = d1x * d2x + d1y * d2y + d1z * d2z, den = a * e - b * b;
-      s = den !== 0 ? clamp01((b * f - c * e) / den) : 0;
-      t = (b * s + f) / e;
-      if (t < 0) { t = 0; s = clamp01(-c / a); } else if (t > 1) { t = 1; s = clamp01((b - c) / a); }
-    }
-  }
-  const x = rx + d1x * s - d2x * t, y = ry + d1y * s - d2y * t, z = rz + d1z * s - d2z * t;
-  return Math.sqrt(x * x + y * y + z * z);
-}
+// Kortste afstand tussen lijnstukken: zelfde functie als het lichaam (src/util.js, Ericson 5.1.9)
+export { segSeg };
 
 // ---------- (d) nieuwe checks per beeld ----------
 // Straal van de worsten zoals bodySegments (rig.js): dij 0,075, scheen 0,055, voet 0,04, onderarm 0,04 m.
@@ -275,6 +256,9 @@ async function auditOne(file, wall) {
       bekkenMax: +String(b.bekkenMax).split('/')[2],
       doorWandRust: r.rust.doorWand, doorWandZet: r.zet.doorWand, knieInWandRust: r.rust.knieInWand, knieInWandZet: r.zet.knieInWand,
       doorGreepRust: r.rust.doorGreep, doorGreepZet: r.zet.doorGreep,
+      // eigen lichaam (audit stap 5): as < 3 cm, in de meetlat zelf
+      beenDoorBeenRust: r.rust.beenDoorBeen, beenDoorBeenZet: r.zet.beenDoorBeen,
+      onderarmDoorDijRust: r.rust.onderarmDoorDij, onderarmDoorDijZet: r.zet.onderarmDoorDij,
       kort: PA.kort(r),
     };
   } finally { Object.assign(g, keep); }
@@ -421,8 +405,9 @@ export function compare(cur, base) {
   for (const [f, m] of Object.entries(cur.meetlat || {})) {
     const b = base?.meetlat?.[f], who = short(f);
     const rel = (regel, k, d) => {
-      const ok = !b || m[k] <= b[k] + d + 1e-9;
-      row('c meetlat', `${who}: ${regel}`, b?.[k], m[k], `≤ nul + ${d}`, !b ? 'NIEUW' : ok ? 'GROEN' : 'ROOD');
+      const nieuw = b?.[k] == null; // (check die er bij de nulmeting nog niet was)
+      const ok = nieuw || m[k] <= b[k] + d + 1e-9;
+      row('c meetlat', `${who}: ${regel}`, b?.[k], m[k], `≤ nul + ${d}`, nieuw ? 'NIEUW' : ok ? 'GROEN' : 'ROOD');
     };
     const abs = (regel, k, lim, cmp = (x) => x <= lim) => row('c meetlat', `${who}: ${regel}`, b?.[k], m[k], `≤ ${lim}`, cmp(m[k]) ? 'GROEN' : 'ROOD');
     row('c meetlat', `${who}: gouden in audit`, b?.gouden, m.gouden, 'alles ok', /^(\d+)\/\1$/.test(m.gouden) ? 'GROEN' : 'ROOD');
@@ -435,7 +420,8 @@ export function compare(cur, base) {
     abs('grootste sprong °', 'sprongMax', GRENS.sprongMax);
     abs('zetten met omklappen', 'omklap', GRENS.omklap);
     abs('bekken max °/s', 'bekkenMax', GRENS.bekken);
-    for (const [regel, k] of [['door wand', 'doorWand'], ['knie in wand', 'knieInWand'], ['door greep', 'doorGreep']]) {
+    for (const [regel, k] of [['door wand', 'doorWand'], ['knie in wand', 'knieInWand'], ['door greep', 'doorGreep'],
+      ['been door been', 'beenDoorBeen'], ['onderarm door dij', 'onderarmDoorDij']]) {
       rel(`${regel} rust %`, k + 'Rust', GRENS.botsing);
       rel(`${regel} zet %`, k + 'Zet', GRENS.botsing);
     }
