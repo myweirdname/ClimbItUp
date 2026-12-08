@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createWall, WALL, HOLD_TYPES } from './wall.js';
-import { Climber, LIMBS, isHand, RULES } from './climber.js';
+import { Climber, LIMBS, isHand } from './climber.js';
 import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
 import { loadReach } from './reach.js';
@@ -61,10 +61,8 @@ sun.shadow.camera.bottom = -4;
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
-// bereikbaarheidskaarten van de personages (de spelregels rekenen met het anatomische lichaam, stap 4)
+// bereikbaarheidskaarten van de personages (de spelregels rekenen met het anatomische lichaam)
 await loadReach();
-// ?regels=oud: de vroegere spelregels (puntlichaam), alleen om voor/na te vergelijken
-if (params.get('regels') === 'oud') RULES.body = 'oud';
 const wall = createWall(scene, { mode: wallMode, seed });
 const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;

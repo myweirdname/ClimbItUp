@@ -15,11 +15,11 @@
 // Zoeken: een handvol beginstanden per techniek (frontaal op verschillende afstanden, ingedraaid links/rechts, de
 // vorige oplossing), daarna lokaal verfijnen met een patroonzoektocht (zoals plan() in climber.js).
 import * as THREE from 'three';
-import { wp, penetration, segDist, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb } from './rig.js';
+import { SIDE, segDist } from './util.js';
+import { wp, penetration, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb } from './rig.js';
 import { LIM, jointCost } from './anatomy.js';
 
 const DEG = Math.PI / 180;
-const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 
 // Parameters: bekken t.o.v. waar de regels het zetten (dx, dy in m), afstand heupbot–wand (z, m), bekken draaien
 // rond de verticale as (yaw: + = rechterheup naar de wand), zijwaarts kantelen (roll: + = rechterheup omlaag),
@@ -36,11 +36,6 @@ export const W = {
   effort: 1.0,   // per (10 cm)² zwaartepunt verder van de wand dan EFFORT_Z (alleen met een voet op de wand)
   bend: 1.0,     // per (90°)² elleboogbuiging van een arm aan een greep (hangen met gestrekte armen spaart kracht)
   yaw: 0.3, roll: 0.4, pitch: 0.4, // voorkeur recht naar de wand: per (30°)² / (15°)² / (15°)²
-  // per (30°)² dat het bekken anders draait dan in de vorige stand: omdraaien kost tijd en kracht, en de overgang
-  // wordt (nog) nergens gecontroleerd (stap 5). Zonder dit wisselde het bekken bij bijna gelijke kost elke zet van
-  // +50° naar −50°, en tijdens de zet kruisten de benen. Alleen nog met fix.front = false (stap 3); met fix.front
-  // remt TECH.flip alleen het wisselen van kant (zie hieronder).
-  turn: 0.5,
   hit: 8,        // per cm romp/hoofd in de wand of een greep (B.body-afstanden zoals pose() ze afdwingt)
   short: 50,     // per cm dat een arm meer dan 2 cm (sleutelbeen kan ~2–5 cm bijschuiven) of een been tekortschiet
   // Tussenhouding A' van een zet (stap 5, S.reach): per cm dat het schouder-/heupgewricht van het vrije ledemaat verder
@@ -55,7 +50,7 @@ export const W = {
 const REACH_A = 0.95;
 const EFFORT_Z = 0.25; // m: zwaartepunt tot zo ver van de wand kost geen extra kracht
 
-// Techniek kiezen (stap 3b, fix.front). Op een verticale wand met de voeten onder je is frontaal (borst en bekken
+// Techniek kiezen. Op een verticale wand met de voeten onder je is frontaal (borst en bekken
 // naar de wand) de gewone stand; indraaien (drop knee, backstep, heup tegen de wand) is een techniek die je kiest
 // omdat ze iets oplevert. Gemeten na stap 3 (Megan, 105 standen): in 2 van de 3 standen scheelde ingedraaid minder dan
 // 2 punten met frontaal, meestal alleen doordat het zwaartepunt een paar cm dichter bij de wand kwam – toch stond het
@@ -116,7 +111,6 @@ export function bodyAt(M, X, p) {
 }
 
 // De stand oplossen. c = RigClimber; S = { holds: {lh, rh, lf, rf}, shared: {...}, hip: Vector3 (regels),
-// zHint/planPar: afstand tot de wand en bekkenstand (PAR) van de anatomische spelregels (stap 4, Climber.planAnat),
 // cur: { lf, rf } (huidige voetstand als de voet al op die greep staat, anders null), hist: { lf, rf } (knie zoals
 // hij nu staat, voor een voet die blijft staan), pathHard (zie choose in anatomy.js), prev: vorige oplossing }.
 // yawLim = [min, max] in graden: alleen voor metingen (tools/poseAudit.js: beste frontale vs. beste ingedraaide stand).
@@ -126,13 +120,13 @@ export function bodyAt(M, X, p) {
 // S.histArm = { lh: { prev, prevAnt } } (elleboog zoals hij nu staat: zoals S.hist voor de knie), S.near = par van A.
 export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {}) {
   const t0 = performance.now();
-  const M = c.torsoModel, an = c.anat, front = c.fix.front !== false;
+  const M = c.torsoModel, an = c.anat;
   const hands = ['lh', 'rh'].filter((n) => S.holds[n]), feet = ['lf', 'rf'].filter((n) => S.holds[n]);
   const near = c.obstacles.filter((h) => Math.abs(h.pos.x - S.hip.x) < 1.4 && Math.abs(h.pos.y - S.hip.y) < 1.7);
   const wrist = {}, ft = {};
   for (const n of hands) wrist[n] = wristTarget(S.holds[n], SIDE[n], S.shared[n]);
   for (const n of feet) {
-    const vars = S.shared[n] || !c.fix.feet || !c.footSize ? [0] : S.feetVars?.[n] || Object.values(FOOT_VARIANTS);
+    const vars = S.shared[n] || !c.footSize ? [0] : S.feetVars?.[n] || Object.values(FOOT_VARIANTS);
     ft[n] = vars.map((psi) => [psi, footTargets(S.holds[n], SIDE[n], S.shared[n], psi, c.footSize)]);
   }
   // rugbereik bij de lenigheid van dit personage (zelfde LIM als de meetlat), nulstand zoals angles()
@@ -163,7 +157,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
           if (!best || r.c < best.c) best = r;
           if (psi === S.cur?.[n]) cur = r;
         }
-        // hysterese zoals chooseFoot: de huidige voetstand blijft bij (bijna) gelijke kost
+        // hysterese: de huidige voetstand blijft bij (bijna) gelijke kost
         if (cur && cur.c <= best.c + 0.3 + 0.1 * best.c) best = cur;
         legs.cost += best.c;
         legs.pick[n] = best;
@@ -206,8 +200,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
     }
     if (S.near) for (let i = 0; i < 9; i++) parts.voorkeur += (i < 3 ? W.near : W.nearTurn) * ((p[i] - S.near[i]) / (i < 3 ? 0.1 : 30 * DEG)) ** 2;
     parts.voorkeur += W.shift * (p[0] * p[0] + p[1] * p[1]) / 0.0064 + W.yaw * (p[3] / (30 * DEG)) ** 2 +
-      W.roll * (p[4] / (15 * DEG)) ** 2 + W.pitch * (p[5] / (15 * DEG)) ** 2 +
-      (S.prev && !front ? W.turn * ((p[3] - S.prev[3]) / (30 * DEG)) ** 2 : 0);
+      W.roll * (p[4] / (15 * DEG)) ** 2 + W.pitch * (p[5] / (15 * DEG)) ** 2;
     const cost = parts.benen + parts.armen + parts.rug + parts.botsing + parts.inspanning + parts.voorkeur + parts.reik;
     return { cost, parts, b, legs, arms, tr };
   };
@@ -240,49 +233,32 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
   };
 
   // beginstanden per techniek: frontaal (op drie afstanden), ingedraaid links/rechts (borst draait half terug)
-  const z0 = S.zHint ?? 0.3;
+  const z0 = 0.3;
   const seeds = [
     ['frontaal', [0, 0, z0 - 0.06, 0, 0, 0, 0, 0, 0]], ['frontaal', [0, 0, z0, 0, 0, 0, 0, 0, 0]],
     ['frontaal', [0, 0, z0 + 0.08, 0, 0, 0, 0, 0, 0]],
     ['rechts in', [0, 0, z0, 35 * DEG, 0, 0, 0, 0, -15 * DEG]], ['links in', [0, 0, z0, -35 * DEG, 0, 0, 0, 0, 15 * DEG]],
   ];
-  let results, win;
-  if (!front) {
-    // stap 3: verfijnen vanuit de beste frontale, de beste ingedraaide en de vorige oplossing; de vorige blijft bij
-    // twijfel (hysterese), omdraaien kost W.turn
-    const scored = seeds.map(([tech, p]) => ({ tech, p, cost: evalP(clampP(p)).cost }));
-    const bestOf = (f) => scored.filter(f).sort((a, b) => a.cost - b.cost)[0];
-    const starts = [bestOf((s) => s.tech === 'frontaal'), bestOf((s) => s.tech !== 'frontaal')];
-    results = starts.map((s) => ({ tech: s.tech, ...search(s.p, budget) }));
-    let prevRes = null;
-    if (S.prev) { prevRes = { tech: 'vorige', ...search(S.prev, budget) }; results.push(prevRes); }
-    results.sort((a, b) => a.cost - b.cost);
-    win = results[0];
-    if (prevRes && prevRes !== win && prevRes.cost <= win.cost + 0.3 + 0.1 * win.cost) win = prevRes;
-  } else {
-    // stap 3b: elke techniek apart (draaien binnen haar eigen bereik), vanuit haar beste beginstand of de vorige
-    // oplossing als die bij deze techniek hoort; daarna kiezen met de drempels van TECH
-    const range = { frontaal: [-TECH.front, TECH.front], 'rechts in': [TECH.front, HI[3]], 'links in': [LO[3], -TECH.front] };
-    const res = {};
-    for (const [tech, [a, b]] of Object.entries(range)) {
-      const yr = [Math.max(a, lo[3]), Math.min(b, hi[3])];
-      if (yr[0] > yr[1]) continue; // (alleen bij metingen met yawLim)
-      const cand = seeds.filter((sd) => sd[0] === tech).map(([, p]) => p);
-      if (S.prev && S.prev[3] >= yr[0] && S.prev[3] <= yr[1]) cand.push(S.prev);
-      // de houding waarmee de spelregels deze stand goedkeurden (stap 4): het lichaam kan minstens dat
-      if (S.planPar && S.planPar[3] >= yr[0] - 1e-9 && S.planPar[3] <= yr[1] + 1e-9) cand.push(S.planPar);
-      for (const p of S.extra || []) if (p[3] >= yr[0] - 1e-9 && p[3] <= yr[1] + 1e-9) cand.push(p);
-      const start = cand.map((p) => ({ p, cost: evalP(clampP(p, yr)).cost })).sort((x, y) => x.cost - y.cost)[0];
-      res[tech] = { tech, ...search(start.p, budget, yr) };
-    }
-    const F = res.frontaal, R = res['rechts in'], L = res['links in'];
-    let turned = R && L ? (R.cost <= L.cost ? R : L) : R || L;
-    // vorige stand ingedraaid: naar de andere kant alleen bij duidelijke winst t.o.v. dezelfde kant
-    const same = S.prev ? (S.prev[3] > TECH.front ? R : S.prev[3] < -TECH.front ? L : null) : null;
-    if (same && R && L) { const other = same === R ? L : R; turned = other.cost < same.cost - TECH.flip ? other : same; }
-    win = F && !(turned && turned.cost < F.cost - TECH.turn) ? F : turned;
-    results = [F, R, L].filter(Boolean);
+  // elke techniek apart (draaien binnen haar eigen bereik), vanuit haar beste beginstand of de vorige
+  // oplossing als die bij deze techniek hoort; daarna kiezen met de drempels van TECH
+  const range = { frontaal: [-TECH.front, TECH.front], 'rechts in': [TECH.front, HI[3]], 'links in': [LO[3], -TECH.front] };
+  const res = {};
+  for (const [tech, [a, b]] of Object.entries(range)) {
+    const yr = [Math.max(a, lo[3]), Math.min(b, hi[3])];
+    if (yr[0] > yr[1]) continue; // (alleen bij metingen met yawLim)
+    const cand = seeds.filter((sd) => sd[0] === tech).map(([, p]) => p);
+    if (S.prev && S.prev[3] >= yr[0] && S.prev[3] <= yr[1]) cand.push(S.prev);
+    for (const p of S.extra || []) if (p[3] >= yr[0] - 1e-9 && p[3] <= yr[1] + 1e-9) cand.push(p);
+    const start = cand.map((p) => ({ p, cost: evalP(clampP(p, yr)).cost })).sort((x, y) => x.cost - y.cost)[0];
+    res[tech] = { tech, ...search(start.p, budget, yr) };
   }
+  const front = res.frontaal, right = res['rechts in'], left = res['links in'];
+  let turned = right && left ? (right.cost <= left.cost ? right : left) : right || left;
+  // vorige stand ingedraaid: naar de andere kant alleen bij duidelijke winst t.o.v. dezelfde kant
+  const same = S.prev ? (S.prev[3] > TECH.front ? right : S.prev[3] < -TECH.front ? left : null) : null;
+  if (same && right && left) { const other = same === right ? left : right; turned = other.cost < same.cost - TECH.flip ? other : same; }
+  const win = front && !(turned && turned.cost < front.cost - TECH.turn) ? front : turned;
+  const results = [front, right, left].filter(Boolean);
 
   // eindstand fijn uitrekenen (36 standen voor knie/elleboog): voetstanden en knie-/elleboogrichting (wereld) als doel
   // (in de wereld, niet t.o.v. het bekken: tijdens de zet draait het bekken nog, de greep niet)

@@ -3,6 +3,7 @@
 // Wand = vlak z = 0, klimmer staat aan de +z kant en kijkt naar -z.
 import * as THREE from 'three';
 import { gripPoint, GRIP, HOLD_RADIUS } from './holds.js';
+import { segDist } from './util.js';
 
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _bq = new THREE.Quaternion();
 export const wp = (o) => o.getWorldPosition(new THREE.Vector3());
@@ -35,49 +36,6 @@ export function twoBoneIK(upper, lower, end, target) {
   }
   const from = wp(end).sub(a).normalize(), to = target.clone().sub(a).normalize();
   rotateWorld(upper, _q.setFromUnitVectors(from, to));
-}
-
-// Draai de knie (of elleboog) rond de as heup→enkel, zonder dat de voet beweegt.
-// `dir` = gewenste richting waarin de knie wijst; `amount` 0..1 hoe sterk.
-export function swingJoint(upper, lower, end, dir, amount) {
-  const a = wp(upper), b = wp(lower), c = wp(end);
-  const axis = c.clone().sub(a).normalize();
-  const cur = b.clone().sub(a);
-  cur.addScaledVector(axis, -cur.dot(axis));
-  const want = dir.clone().addScaledVector(axis, -dir.dot(axis));
-  if (cur.lengthSq() < 1e-8 || want.lengthSq() < 1e-8) return;
-  cur.normalize();
-  want.normalize();
-  const ang = Math.atan2(new THREE.Vector3().crossVectors(cur, want).dot(axis), cur.dot(want)) * amount;
-  rotateWorld(upper, _q.setFromAxisAngle(axis, ang));
-}
-
-// Kies voor elleboog/knie de eerste richting uit `dirs` (rond de lijn begin→eind) waarvoor ok(positie van het
-// gewricht) klopt (vrij van wand en lichaam) én test(richting) (bv. niet te sterk verdraaid). Lukt test nergens,
-// dan de eerste die ok is; lukt ook dat niet, de laatste. Past niets toe; geeft de richting terug (of null bij
-// een gestrekt ledemaat). Toepassen met swingJoint(..., richting, 1).
-export function pickSwivel(upper, lower, end, dirs, ok, test) {
-  const a = wp(upper), b = wp(lower), c = wp(end);
-  const axis = c.clone().sub(a).normalize();
-  const off = b.clone().sub(a);
-  const along = off.dot(axis);
-  const r = off.addScaledVector(axis, -along).length();
-  if (r < 0.01) return null;
-  const center = a.clone().addScaledVector(axis, along);
-  let last = null, fallback = null;
-  for (let i = 0; i < dirs.length; i++) {
-    const d = dirs[i];
-    const p = d.clone().addScaledVector(axis, -d.dot(axis));
-    if (p.lengthSq() < 1e-6) continue;
-    p.normalize();
-    p.idx = i; // (voor testen: welke kandidaat)
-    last = p;
-    if (ok && !ok(center.clone().addScaledVector(p, r))) continue;
-    if (!fallback) { fallback = p; p.why = 'draaiing'; }
-    if (!test || test(p)) { p.why = 'ok'; return p; }
-  }
-  if (!fallback && last) last.why = 'niets vrij';
-  return fallback || last;
 }
 
 // Sleutelbeen: vanaf de rustpositie `bind` omhoog draaien met hoek `raise` (rad), zodat de schouder meegaat
@@ -114,34 +72,8 @@ export function aim(bone, child, dir, amount = 1) {
   rotateWorld(bone, new THREE.Quaternion().slerp(q, amount));
 }
 
-// Draaiing van een bot om zijn eigen lengteas (lokale Y bij Mixamo) t.o.v. de rustpositie, in radialen
-export function twistOf(bone, bind) {
-  const rel = bind.clone().invert().multiply(bone.quaternion);
-  return 2 * Math.atan2(rel.y, rel.w);
-}
-// Begrens die draaiing tot ±max (gewrichten kunnen maar beperkt om hun as draaien)
-// Rond ±180° is niet te zeggen aan welke kant de grens ligt; dan blijven we aan de kant van het vorige beeld
-// (anders klapt het bot in één beeld van +max naar −max: zichtbaar "verspringen").
-export function limitTwist(bone, bind, max) {
-  const t = twistOf(bone, bind);
-  const wrapped = Math.atan2(Math.sin(t), Math.cos(t));
-  const last = bone.userData.twist;
-  if (Math.abs(wrapped) <= max) { bone.userData.twist = wrapped; return; }
-  const side = last != null && Math.abs(wrapped) > Math.PI - 0.8 ? Math.sign(last) || 1 : Math.sign(wrapped);
-  bone.userData.twist = side * max;
-  const fix = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), side * max - wrapped);
-  bone.quaternion.multiply(fix);
-  bone.updateMatrixWorld(true);
-}
-
 // ---------- Botsingen lichaam ↔ wand en grepen ----------
 // Lichaamsdelen zijn "worsten" (lijnstuk + dikte), grepen bollen. Wand = vlak z = 0 (ruis tot ~0).
-const _ab = new THREE.Vector3(), _ap = new THREE.Vector3();
-export function segDist(p, a, b) {
-  _ab.subVectors(b, a);
-  const t = Math.max(0, Math.min(1, _ap.subVectors(p, a).dot(_ab) / Math.max(_ab.lengthSq(), 1e-9)));
-  return p.distanceTo(_ap.copy(a).addScaledVector(_ab, t));
-}
 // Hoe diep steekt lijnstuk a-b (dikte r) in de wand en in een greep? skip = grepen die dit deel mag raken.
 export function penetration(a, b, r, holds, skip) {
   const wall = Math.max(0, r - Math.min(a.z, b.z));

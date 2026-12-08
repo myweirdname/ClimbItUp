@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { gripPoint, shareOffset } from './holds.js';
 import { REACH as REACH_MAPS, Q as RQ } from './reach.js';
+import { SIDE } from './util.js';
 
 /*
  * Klimmer als fysisch lichaam: "punten en stokjes" met position-based dynamics (PBD).
@@ -21,9 +22,8 @@ export const isHand = (n) => n === 'lh' || n === 'rh';
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 
 // ---------- Afmetingen & instellingen ----------
-const GOAL_Z = 0.3;           // gewenste afstand heup tot de wand
+const START_Z = 0.3;          // afstand heup tot de wand vóór de eerste reset
 const TORSO = 0.52;           // heup -> schouders
-const REACH = 0.97;           // maximaal % gestrekt
 const OFF = {                 // schouder/heupgewricht t.o.v. bekkencentrum
   lh: V(-0.19, TORSO, 0), rh: V(0.19, TORSO, 0),
   lf: V(-0.11, 0, 0),     rf: V(0.11, 0, 0),
@@ -34,20 +34,12 @@ const POLE = {                // richting waarin elleboog/knie buigt
   lh: V(-0.35, -0.6, 1), rh: V(0.35, -0.6, 1),   // ellebogen omlaag/naar achter, niet opzij
   lf: V(-0.8, 0.7, 0.9), rf: V(0.8, 0.7, 0.9),   // knieën naar buiten en omhoog (kikkerstand)
 };
-const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
-const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]];
-// Werkgeheugen voor plan() (geen nieuwe objecten per aanroep)
-const PLAN = Object.fromEntries(['px', 'py', 'dz2', 'lim', 'near', 'hand', 'above', 'spread'].map((k) => [k, new Float64Array(8)]));
-const FOOT_ABOVE_HIP = 0.17;  // hoogste "high step": voet tot net boven heuphoogte (gemeten aan de enkel, ±8 cm boven de greep)
-const MAX_DISCOMFORT = 0.8;   // houdingen die "duurder" zijn mag je niet aannemen
-// De spelregels van check() op één plek, zodat de computerklimmer (beta.js) exact dezelfde gebruikt
-// slack: kleine marge bovenop 97% van de arm/het been (het contactpunt is nu de echte pols/enkel, geen vingertop meer)
-// body: 'anat' = de regels rekenen met het anatomische lichaam van het personage (bereikbaarheidskaart, reach.js;
-//       stap 4 van de analyse), 'oud' = het vroegere puntlichaam (heup op GOAL_Z, bollen van 0,97 × de lengte,
-//       FOOT_ABOVE_HIP, spagaat-kost). Alleen om voor/na te meten; zonder kaart (niet geladen) altijd 'oud'.
-// comfortAnat: grootste anatomische ongemak van een stand (planAnat, zelfde schaal als p.cost) – zie ANAT.
-export const RULES = { reach: REACH, slack: 0.015, viol: 0.03, comfort: MAX_DISCOMFORT, hipZ: GOAL_Z, body: 'anat', comfortAnat: 2.5 };
-// ---------- Regels met het anatomische lichaam (stap 4) ----------
+// De spelregels van check() op één plek, zodat de computerklimmer (beta.js) exact dezelfde gebruikt. De regels rekenen
+// met het anatomische lichaam van het personage (bereikbaarheidskaart, reach.js): zie ANAT en plan().
+// comfort: grootste anatomische ongemak van een stand (plan, zelfde schaal als p.cost) – zie ANAT.
+// reach: deel van de arm-/beenlengte waarbinnen de computerklimmer een greep bijzet (beta.js suggest).
+export const RULES = { reach: 0.97, comfort: 2.5 };
+// ---------- Regels met het anatomische lichaam ----------
 // Het bekken (heupbot) heeft 4 vrijheden: x, y, afstand tot de wand z en draaien (yaw: + = rechterheup naar de wand,
 // zoals stance.js); de rug staat recht (de houdingsoplosser per stand mag daarna verfijnen: hij kan alles wat de regels
 // kunnen, dus wat de regels toelaten kan het lichaam ook). Kost = anatomisch ongemak van de 4 ledematen (kaart) +
@@ -169,9 +161,9 @@ export class Climber {
     this.limbs = {};
     for (const n of LIMBS) this.limbs[n] = { name: n, hold: null, pos: V(), move: null };
 
-    this.hip = V(0, 1, GOAL_Z);       // bekkencentrum (afgeleid van de punten)
+    this.hip = V(0, 1, START_Z);      // bekkencentrum (afgeleid van de punten)
     this.hipTarget = this.hip.clone(); // doel voor de "spieren" (met de anatomische regels ook de afstand tot de wand)
-    this.hipYaw = 0;                   // draaiing van het bekken volgens de regels (alleen RULES.body = 'anat')
+    this.hipYaw = 0;                   // draaiing van het bekken volgens de regels
     this.com = V();
     this.comVel = V();
     this.shift = V();
@@ -220,136 +212,16 @@ export class Climber {
     return LIMBS.filter((n) => this.limbs[n].hold).map((n) => ({ name: n, pos: this.limbs[n].pos, hold: this.limbs[n].hold }));
   }
 
-  // Houdingsplanner: welke bekkenpositie zou een klimmer kiezen?
-  // Klimregels als "kosten": armen zo gestrekt mogelijk, benen niet diep gehurkt,
-  // voet niet boven de heup, zwaartepunt boven de voeten. We zoeken het minimum.
-  // De kosten hebben soms twee dalen (laag hangen met gebogen benen, of hoog staan met gebogen armen).
-  // Daarom zoeken we vanuit twee vaste beginpunten (hangend en staand) en nemen we het beste dal:
-  // dezelfde grepen geven zo altijd dezelfde houding, in het spel én in de wandcontrole (beta.js).
-  plan(contacts) {
-    if (this.rb()) return this.planAnat(contacts);
-    // Per contact alles vooraf uitrekenen (dit wordt duizenden keren per wandcontrole aangeroepen)
-    const n = contacts.length, { px: PX, py: PY, dz2: DZ2, lim: LIM, near: NEAR, hand: HAND, above: ABOVE, spread: SPREAD } = PLAN;
-    // Balanspunt: boven de voeten (dubbel gewicht), tussen de handen als je hangt
-    let bx = 0, bw = 0, nh = 0, nf = 0, seedH = 0, seedF = 0;
-    for (let i = 0; i < n; i++) {
-      const c = contacts[i], o = this.off(c.name), len = this.len(c.name), h = isHand(c.name);
-      PX[i] = c.pos.x - o.x;                 // waar de heup moet zijn om recht onder/boven het contact te zitten
-      PY[i] = c.pos.y - o.y;
-      DZ2[i] = (c.pos.z - GOAL_Z) * (c.pos.z - GOAL_Z);
-      LIM[i] = len * REACH;                  // verder kan niet
-      NEAR[i] = h ? len * REACH * 0.97 : 0.75 * len; // dichter = arm gebogen / diep gehurkt
-      HAND[i] = h ? 1 : 0;
-      ABOVE[i] = c.pos.y - FOOT_ABOVE_HIP;   // voet niet hoger dan dit boven de heup
-      SPREAD[i] = 0.23 * len;                // zoveel mag een voet op heuphoogte opzij staan
-      bx += c.pos.x * (h ? 1 : 2);
-      bw += h ? 1 : 2;
-      if (h) { nh++; seedH += PY[i] - 0.84 * len; } else { nf++; seedF += PY[i] + 0.81 * len; }
-    }
-    bx /= Math.max(bw, 1);
-    const wBal = nf ? 4 : 0.5;
-    const cost = (x, y) => {
-      let c = wBal * (x - bx) * (x - bx);
-      for (let i = 0; i < n; i++) {
-        const dx = PX[i] - x, dy = PY[i] - y;
-        const d = Math.sqrt(dx * dx + dy * dy + DZ2[i]);
-        const t = NEAR[i] - d;
-        if (HAND[i]) {
-          if (t > 0) c += 4 * t * t;         // arm gebogen
-          if (dy < 0) c += 3 * dy * dy;      // schouder boven de hand = opdrukken
-        } else {
-          if (t > 0) c += 3 * t * t;         // diep gehurkt
-          const above = ABOVE[i] - y;
-          if (above > 0) c += 500 * above * above;
-          // spagaat: hoe hoger de voet, hoe minder ver opzij (±40° vanaf loodrecht + wat ruimte
-          // voor knieën naar buiten). Een high step vlak onder het lichaam blijft mogelijk.
-          const wide = Math.abs(dx) - (SPREAD[i] + 0.8 * Math.max(0, -dy));
-          if (wide > 0) c += 8 * wide * wide;
-        }
-        if (d > LIM[i]) c += 500 * (d - LIM[i]) * (d - LIM[i]);
-      }
-      return c;
-    };
-    // Eenvoudige patroonzoektocht (robuust en snel genoeg) vanuit elk beginpunt
-    let bestX = 0, bestY = 0, bestC = Infinity;
-    const descend = (x, y) => {
-      let best = cost(x, y), s = 0.2;
-      for (let it = 0; it < 200 && s > 0.004; it++) {
-        let moved = false;
-        for (let k = 0; k < 8; k++) {
-          const nx = x + DIRS[k][0] * s, ny = y + DIRS[k][1] * s;
-          const c = cost(nx, ny);
-          if (c < best) { best = c; x = nx; y = ny; moved = true; break; }
-        }
-        if (!moved) s *= 0.5;
-      }
-      if (best < bestC - 1e-9) { bestC = best; bestX = x; bestY = y; }
-    };
-    if (nh) descend(bx, seedH / nh);   // hangend
-    if (nf) descend(bx, seedF / nf);   // staand
-    if (!nh && !nf) descend(bx, 1);
-    const p = V(bestX, Math.max(bestY, 0.6), GOAL_Z);
-    p.cost = bestC; // hoe "ongemakkelijk" de beste houding is
-    return p;
-  }
-
-  // Zoek een bekkenpositie waarbij elk vastgezet ledemaat zijn greep kan bereiken.
-  // `base` is de gewenste houding (planner); zonder base gebruiken we een snelle schatting.
-  solve(contacts, shift, givenBase = null) {
-    if (this.rb()) return this.solveAnat(contacts, shift, givenBase);
-    const base = V();
-    if (givenBase) base.copy(givenBase);
-    else {
-      for (const c of contacts) base.add(this.preferredHip(c.name, c.pos));
-      base.divideScalar(Math.max(contacts.length, 1));
-    }
-    base.z = GOAL_Z;
-    const p = base.clone().add(shift);
-    p.z = GOAL_Z;
-    const a = V();
-    let viol = 0;
-    for (let it = 0; it < 40; it++) {
-      viol = 0;
-      for (const c of contacts) {
-        a.copy(p).add(this.off(c.name));
-        const dz = c.pos.z - a.z;
-        const max = this.len(c.name) * REACH;
-        const maxXY = Math.sqrt(Math.max(max * max - dz * dz, 0.01));
-        const dx = c.pos.x - a.x, dy = c.pos.y - a.y;
-        const dxy = Math.hypot(dx, dy);
-        if (dxy > maxXY) {
-          const k = (dxy - maxXY) / dxy;
-          p.x += dx * k;
-          p.y += dy * k;
-          viol = Math.max(viol, dxy - maxXY);
-        }
-        if (!isHand(c.name) && p.y < c.pos.y - FOOT_ABOVE_HIP) {
-          viol = Math.max(viol, c.pos.y - FOOT_ABOVE_HIP - p.y);
-          p.y = c.pos.y - FOOT_ABOVE_HIP;
-        }
-      }
-      if (viol < 1e-4) break;
-    }
-    if (p.y < 0.6) p.y = 0.6;
-    viol = 0;
-    for (const c of contacts) {
-      a.copy(p).add(this.off(c.name));
-      viol = Math.max(viol, a.distanceTo(c.pos) - this.len(c.name) * REACH);
-      if (!isHand(c.name)) viol = Math.max(viol, c.pos.y - FOOT_ABOVE_HIP - p.y);
-    }
-    return { p, viol, base };
-  }
-
-  // ---------- Regels met het anatomische lichaam (stap 4, zie ANAT en reach.js) ----------
-  // Kaarten van dit lichaam (null = oude regels: schakelaar uit of kaarten niet geladen)
+  // ---------- Regels met het anatomische lichaam (zie ANAT en reach.js) ----------
+  // Kaarten van dit lichaam (main.js laadt ze met loadReach() vóór de wand gemaakt wordt)
   rb() {
-    if (RULES.body !== 'anat') return null;
-    return REACH_MAPS[(this.body && this.body.key) || 'stick'] || null;
+    const key = (this.body && this.body.key) || 'stick', R = REACH_MAPS[key];
+    if (!R) throw new Error(`Geen bereikbaarheidskaart voor ${key} (loadReach() niet gedaan, of tools/reachBuild.js)`);
+    return R;
   }
   // Schouder-/heupgewricht van ledemaat `name` als het bekken (heupbot) in p staat, gedraaid over yaw
   rootAt(name, p, yaw = 0, out = V()) {
     const R = this.rb();
-    if (!R) { const o = this.off(name); return out.set(p.x + o.x, p.y + o.y, GOAL_Z); }
     const t = isHand(name) ? R.torso.sh : R.torso.hip, L = SIDE[name] * t[0], c = Math.cos(yaw), s = Math.sin(yaw);
     return out.set(p.x + L * c - t[2] * s, p.y + t[1], p.z - L * s - t[2] * c);
   }
@@ -360,7 +232,7 @@ export class Climber {
     return map.query(s * (dx * c - dz * sn), dy, -dx * sn - dz * c, s, c, sn, root.z, map.reach - margin);
   }
   // Reikt ledemaat `name` tot t vanuit het gewricht zoals het lichaam nu staat (pose p, yaw)? = "te ver?" in check().
-  // Alleen de afstand (volle lengte van arm/been): de gewrichtshoeken worden gecontroleerd in de NIEUWE stand (planAnat
+  // Alleen de afstand (volle lengte van arm/been): de gewrichtshoeken worden gecontroleerd in de NIEUWE stand (plan
   // met de 4 grepen) – een klimmer verplaatst eerst zijn heup en reikt dan; die nieuwe stand is daarvoor zelf een
   // geldige tussenstand (3 grepen vast, het vrije ledemaat reikt). Geprobeerd: ook de gewrichtshoeken vanuit de huidige
   // stand eisen → vanaf de startgrepen kon geen enkele greep meer (heup mag niet bijschuiven).
@@ -381,7 +253,9 @@ export class Climber {
     return 0;
   }
 
-  planAnat(contacts) {
+  // Houdingsplanner: welke bekkenhouding (x, y, afstand tot de wand, draaien) zou een klimmer kiezen voor deze grepen?
+  // Dezelfde grepen geven altijd dezelfde houding, in het spel én in de wandcontrole (beta.js). p.viol > 0 = kan niet.
+  plan(contacts) {
     const R = this.rb(), T = R.torso, n = contacts.length, P = APLAN;
     let bx = 0, bw = 0, hx = 0, nh = 0, nf = 0, seedH = 0, seedF = 0;
     for (let i = 0; i < n; i++) {
@@ -470,7 +344,7 @@ export class Climber {
     p.cost = raw * ANAT.scale;  // zoals vroeger: hoe "ongemakkelijk" de beste houding is
     return p;
   }
-  // Eén stap van planAnat: raster over hoogte (y0..y1) × afstand tot de wand bij draaiing yaw, dan patroonzoektocht
+  // Eén stap van plan(): raster over hoogte (y0..y1) × afstand tot de wand bij draaiing yaw, dan patroonzoektocht
   // vanuit het beste rasterpunt (turn: ook het draaien, binnen dezelfde kant). Geeft [x, y, z, yaw, kost].
   stageAnat(cost, bx, y0, y1, yaw, turn) {
     const W = ANAT;
@@ -498,7 +372,7 @@ export class Climber {
     cost(bp[0], bp[1], bp[2], bp[3]); // (zet viol voor dit punt)
     return [...bp, bc];
   }
-  // Patroonzoektocht over (x, y, z, yaw) vanuit elk beginpunt (gebruikt door solveAnat: pijltjes van de speler)
+  // Patroonzoektocht over (x, y, z, yaw) vanuit elk beginpunt (gebruikt door solve: pijltjes van de speler)
   searchAnat(cost, seeds, pull = null) {
     const W = ANAT, lo = [-Infinity, 0.6, W.zMin, -W.yawMax], hi = [Infinity, Infinity, W.zMax, W.yawMax];
     let bestP = null, bestC = Infinity;
@@ -525,12 +399,13 @@ export class Climber {
     }
     return bestP;
   }
-  // Bekken zo dicht mogelijk bij base + shift (pijltjes van de speler), maar zo dat alle ledematen hun greep houden
-  solveAnat(contacts, shift, givenBase) {
-    const base = givenBase || this.planAnat(contacts);
+  // Bekken zo dicht mogelijk bij base (planner) + shift (pijltjes van de speler), maar zo dat alle ledematen hun greep
+  // houden. Geeft { p, viol, base }.
+  solve(contacts, shift, givenBase = null) {
+    const base = givenBase || this.plan(contacts);
     const keep = (p) => { const o = V(p.x, p.y, p.z); o.yaw = p.yaw; o.viol = p.viol; o.cost = p.cost; o.anat = p.anat; return o; };
     if (!shift || (Math.abs(shift.x) < 1e-6 && Math.abs(shift.y) < 1e-6)) return { p: keep(base), viol: base.viol, base };
-    // zelfde kost als planAnat + een trekkracht naar de gewenste plek
+    // zelfde kost als plan + een trekkracht naar de gewenste plek
     const wx = base.x + shift.x, wy = base.y + shift.y;
     const R = this.rb(), T = R.torso, n = contacts.length;
     const ev = (x, y, z, yaw) => {
@@ -567,23 +442,12 @@ export class Climber {
   len(name) {
     return (this.body && this.body.len[name]) || LEN(name);
   }
-  preferredHip(name, p) {
-    const h = p.clone().sub(this.off(name));
-    // hand: arm bijna gestrekt omhoog; voet: been licht gebogen
-    if (isHand(name)) h.y -= 0.84 * this.len(name);
-    else h.y += 0.81 * this.len(name);
-    return h;
-  }
-
   rootPos(name) {
     return this.p[LIMB_P[name].root].pos;
   }
   // Schouder/heupgewricht volgens het model: geplande heuppositie + lichaamsmaat (voor de spelregels)
   ruleRoot(name) {
-    if (this.rb()) return this.rootAt(name, this.hipTarget, this.hipYaw);
-    const p = this.hipTarget.clone().add(this.off(name));
-    p.z = GOAL_Z;
-    return p;
+    return this.rootAt(name, this.hipTarget, this.hipYaw);
   }
 
   // ---------- Regels: kan dit ledemaat deze greep pakken? ----------
@@ -601,40 +465,24 @@ export class Climber {
     }
     const target = contactPoint(hold, name);
     const after = [...others, { name, pos: target, hold }];
-    if (this.rb()) {
-      // Anatomisch (stap 4): kan het ledemaat de greep pakken terwijl het lichaam nog staat zoals nu (gewrichten binnen
-      // hun bereik, knie/elleboog niet in de wand), en kan het lichaam daarna zo staan?
-      if (!this.reachFrom(name, this.hipTarget, this.hipYaw, target)) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
-      const p = this.plan(after);
-      if (p.viol > 0) {
-        // welk ledemaat kan in de beste houding niet, en waarom?
-        let why = 'Die houding gaat niet met je andere ledematen';
-        for (const c of after) {
-          if (this.limbQuery(c.name, this.rootAt(c.name, p, p.yaw), c.pos, p.yaw) >= 0) continue;
-          const own = c.name === name, hand = isHand(c.name);
-          why = RQ.why === 3 ? (hand ? 'Elleboog zou in de wand gaan' : 'Knie zou in de wand gaan')
-            : !hand && own && c.pos.y > p.y ? 'Voet te hoog – duw je lichaam eerst omhoog'
-              : own ? (hand ? 'Zo kan je arm niet' : 'Zo kan je been niet (te ver opzij of te hoog)') : why;
-          break;
-        }
-        return { ok: false, reason: why };
+    // Kan het ledemaat de greep pakken terwijl het lichaam nog staat zoals nu, en kan het lichaam daarna zo staan
+    // (gewrichten binnen hun bereik, knie/elleboog niet in de wand)?
+    if (!this.reachFrom(name, this.hipTarget, this.hipYaw, target)) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
+    const p = this.plan(after);
+    if (p.viol > 0) {
+      // welk ledemaat kan in de beste houding niet, en waarom?
+      let why = 'Die houding gaat niet met je andere ledematen';
+      for (const c of after) {
+        if (this.limbQuery(c.name, this.rootAt(c.name, p, p.yaw), c.pos, p.yaw) >= 0) continue;
+        const own = c.name === name, hand = isHand(c.name);
+        why = RQ.why === 3 ? (hand ? 'Elleboog zou in de wand gaan' : 'Knie zou in de wand gaan')
+          : !hand && own && c.pos.y > p.y ? 'Voet te hoog – duw je lichaam eerst omhoog'
+            : own ? (hand ? 'Zo kan je arm niet' : 'Zo kan je been niet (te ver opzij of te hoog)') : why;
+        break;
       }
-      if (p.cost > RULES.comfortAnat) return { ok: false, reason: 'Te onnatuurlijke houding' };
-      return { ok: true };
+      return { ok: false, reason: why };
     }
-    // Bereikbaar vanuit de houding waar het lichaam naartoe gaat? (het model, niet het animatiebot:
-    // anders hangt "te ver" af van het moment in de animatie en kan de wandcontrole niets garanderen)
-    const reach = this.ruleRoot(name).distanceTo(target);
-    if (reach > this.len(name) * RULES.reach + RULES.slack) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
-    // En is de nieuwe houding haalbaar voor alle ledematen samen?
-    const r = this.solve(after, this.shift);
-    if (r.viol < RULES.viol && this.plan(after).cost > RULES.comfort) {
-      return { ok: false, reason: 'Te onnatuurlijke houding (spagaat?)' };
-    }
-    if (r.viol > RULES.viol) {
-      const high = !isHand(name) && target.y - FOOT_ABOVE_HIP > r.p.y + 0.02;
-      return { ok: false, reason: high ? 'Voet te hoog – duw je lichaam eerst omhoog' : 'Die houding gaat niet met je andere ledematen' };
-    }
+    if (p.cost > RULES.comfort) return { ok: false, reason: 'Te onnatuurlijke houding' };
     return { ok: true };
   }
 

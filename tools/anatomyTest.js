@@ -16,9 +16,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Anatomy, LIM } from '../src/anatomy.js';
 import { findBones, rotateWorld } from '../src/rig.js';
+import { SIDE } from '../src/util.js';
 
 const D = Math.PI / 180;
-const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const LEVEL = ['gewoon', 'extreem', 'onmogelijk'];
 export const ADULTS = ['Megan.glb', 'Sophie.glb', 'ErikaArcher.glb', 'Ninja.glb', 'XBot.glb'];
 

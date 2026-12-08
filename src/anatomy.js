@@ -16,36 +16,24 @@
 //    van elkaar af (spreiden/draaien van de heupbuiging, heupbuiging van de knie, enkel van de knie, schouder van de
 //    armhoogte). Eén functie (bounds) levert ze voor de oplosser (solveArm/solveLeg) én de meetlat (violations).
 import * as THREE from 'three';
+import { SIDE } from './util.js';
 
 const D = 180 / Math.PI;
 
-// Normale bewegingsbereiken in graden.
+// Bronnen van de normale bewegingsbereiken (de getallen zelf staan in LIM hieronder; de vroegere tabel ROM met één
+// niveau is opgegaan in de normwaarden van LIM).
 //  AAOS = American Academy of Orthopaedic Surgeons, tabel "Normal ROM values according to AAOS"
 //         (Hendriks e.a. 2020, PRS Global Open, bijlage SDC1)
 //  L&H  = Luttgens & Hamilton 1997, Kinesiology (tabel op WikEM "Range of motion by joint")
 //  Knie-rotatie: ~45° exo / ~25° endo tussen 30° en 90° buiging (passieve rotatie, 17 normale knieën);
 //         Mossberg & Smith 1983: totaal 35–44° bij 70–110° buiging. Gestrekte knie: ~0 ("screw-home").
-export const ROM = {
-  neck:     { flex: 45, ext: 45, lat: 45, rot: 60 },                    // AAOS
-  spine:    { flex: 45, ext: 25, lat: 25, rot: 30 },                    // L&H (thoracolumbaal)
-  shoulder: { ext: 60, ir: 90, er: 90 },                                // AAOS (strekken); rotatie L&H, arm opzij
-  elbow:    { flex: 150 },                                              // AAOS
-  forearm:  { pro: 80, sup: 80 },                                       // L&H
-  wrist:    { flex: 80, ext: 70, rad: 20, uln: 30 },                    // AAOS; radiaal/ulnair L&H
-  hip:      { flex: 120, ext: 20, abd: 40, add: 20, ir: 40, er: 50 },   // AAOS; rotatie L&H (AAOS-norm 42/44)
-  knee:     { flex: 135, ir: 25, er: 45 },                              // AAOS; rotatie zie boven
-  ankle:    { dorsi: 20, plantar: 50 },                                 // AAOS
-};
 export const TOL = 5; // speling: meetfout van een goniometer is ±5°
-// Een elleboog/knie is een scharnier: de onderarm/het scheenbeen hoort te buigen in het vlak dat bij de draaiing
-// van het bovenste bot past. Afwijking > HINGE_MAX = "gewricht buigt zijwaarts" (normale draagstand ~10–15°).
-export const HINGE_MAX = 30;
 
 // ---------- Grenzen met twee niveaus: [norm, uiterst] in graden ----------
 // norm    = gemiddelde volwassene (normtabellen); binnen de norm = "gewoon"
 // uiterst = wat lenige mensen halen (gemiddelde + 2 SD waar een SD gepubliceerd is, anders gemeten onder belasting
 //           of bij atleten); tussen norm en uiterst = "extreem maar menselijk", voorbij uiterst = "onmogelijk".
-// SCHATTING = geen open bron gevonden: voorlopig getal, met de reden erbij (zoals FOOT_YAW).
+// SCHATTING = geen open bron gevonden: voorlopig getal, met de reden erbij (zoals LIM.ankle.yaw).
 // Bronnen:
 //  AAOS-tabel = "Normative values for hip ROM according to AAOS", Sports Health 2021;13(2):149, tabel 1
 //               (https://pmc.ncbi.nlm.nih.gov/articles/PMC8167346/table/table1-1941738120953418), gemiddelde ± SD
@@ -76,13 +64,13 @@ export const LIM = {
   },
   knee: {
     flex: [135, 155],   // AAOS 135; uiterst SCHATTING: CDC-gemiddelde 138–142, diep hurken/knielen vraagt ~150–155
-    ir: [25, 35], er: [45, 60], // rotatie scheenbeen (zie ROM); uiterst SCHATTING (+~30%)
+    ir: [25, 35], er: [45, 60], // rotatie scheenbeen (zie bronnen bovenaan); uiterst SCHATTING (+~30%)
     hinge: [25, 35],    // zijwaarts knikken: echt ~0–5°, de rest is meetfout van het model (vroeger HINGE_MAX)
   },
   ankle: {
     dorsiBent: [20, 39], dorsiStraight: [4, 25], // Baumbach 2014: onbelast (norm) / belast (uiterst)
     plantar: [50, 65],  // AAOS 50; uiterst SCHATTING (CDC-gemiddelde vrouwen 62)
-    yaw: [15, 25],      // voet in/uit onder de enkel: SCHATTING (zie FOOT_YAW)
+    yaw: [15, 25],      // voet in/uit onder de enkel: SCHATTING
   },
   shoulder: {
     // rotatie (swing-twist vanuit de T-pose = klinisch bij arm 90° opzij) in functie van de armhoogte:
@@ -137,8 +125,8 @@ export function bounds(part, a) {
       krot: { x: a.krot, hi: ['knie.endorotatie', [K.ir[0] * k, K.ir[1] * k]], lo: ['knie.exorotatie', [K.er[0] * k, K.er[1] * k]] },
       khinge: { x: a.khinge, hi: ['knie.zijwaarts', K.hinge] },
       dorsi: { x: a.dorsi, hi: ['enkel.dorsaal', mix(A.dorsiStraight, A.dorsiBent, kneeBend / 20)], lo: ['enkel.plantair', A.plantar] },
-      // voet in-/uitdraaien onder de enkel t.o.v. het scheenbeen (SCHATTING, zie FOOT_YAW): de oplosser hield zich er
-      // al aan, de meetlat keek er nog niet naar (stap 2: tenen de wand in met de knie opzij moet opvallen)
+      // voet in-/uitdraaien onder de enkel t.o.v. het scheenbeen (SCHATTING); sinds stap 2 ook in de meetlat (tenen de
+      // wand in met de knie opzij moet opvallen)
       fyaw: { x: a.fyaw, hi: ['enkel.voetNaarBinnen', A.yaw], lo: ['enkel.voetNaarBuiten', A.yaw] },
     };
   }
@@ -163,40 +151,12 @@ export function bounds(part, a) {
     rot: { x: Math.abs(a.rot), hi: [nm + '.draaien', R.rot] },
   };
 }
-// De vroegere vaste grenzen (één niveau, niet gekoppeld): alleen voor de oplosser in mode.lims = 'vast', om voor/na
-// te kunnen meten. Zelfde vorm als bounds (paar = [grens, grens]).
-function oldBounds(part, a) {
-  const P = (x) => [x, x];
-  if (part === 'leg') {
-    const k = Math.min(1, Math.max(0, a.kflex || 0) / 90);
-    return {
-      flex: { x: a.flex, hi: ['', P(ROM.hip.flex)], lo: ['', P(ROM.hip.ext)] },
-      abd: { x: a.abd, hi: ['', P(ROM.hip.abd)], lo: ['', P(ROM.hip.add)] },
-      rot: { x: a.rot, hi: ['', P(ROM.hip.ir)], lo: ['', P(ROM.hip.er)] },
-      kflex: { x: a.kflex, hi: ['', P(ROM.knee.flex)] },
-      krot: { x: a.krot, hi: ['', P(ROM.knee.ir * k)], lo: ['', P(ROM.knee.er * k)] },
-      dorsi: { x: a.dorsi, hi: ['', P(ROM.ankle.dorsi)], lo: ['', P(ROM.ankle.plantar)] },
-    };
-  }
-  return {
-    rot: { x: a.rot, hi: ['', P(ROM.shoulder.er)], lo: ['', P(ROM.shoulder.ir)] },
-    behind: { x: a.behind, hi: ['', P(ROM.shoulder.ext)] },
-    pro: { x: a.pro, hi: ['', P(ROM.forearm.pro)], lo: ['', P(ROM.forearm.sup)] },
-    wflex: { x: a.wflex, hi: ['', P(ROM.wrist.flex)], lo: ['', P(ROM.wrist.ext)] },
-    wdev: { x: a.wdev, hi: ['', P(ROM.wrist.rad)], lo: ['', P(ROM.wrist.uln)] },
-  };
-}
-
-const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const SWIVEL_STEPS = 36;   // standen van elleboog/knie die we proberen (om de 10°)
 // Comfortabele heuprotatie: 20° exorotatie (heupen open). In ISB betekent dit wat de bedoeling altijd was: de
 // voorkant van de dij 20° naar buiten gedraaid (zittend: voet wat naar binnen). In staande stand vallen de oude
 // (swing-twist) en de ISB-maat samen, dus het getal blijft −20; in een kikkerstand betekende het vroeger tot ~40°
 // ENDOrotatie (zie analyse §1) – dat was de scheve kant van het oude kompas, niet de bedoeling.
 export const HIP_ROT_MID = -20;
-// Hoeveel de voet zelf (onder de enkel: subtalair + middenvoet) kan in- of uitdraaien bovenop de knierotatie.
-// VOORLOPIG: geen gepubliceerde bron gevonden voor voet-adductie/abductie; 15° is een ruwe schatting.
-const FOOT_YAW = 15;
 // Botsing (knie/elleboog in wand, romp of greep) kost meer dan een gewricht ~50° buiten zijn normale bereik:
 // een lenige klimmer haalt een extreme kikkerstand, maar een knie door de wand ziet iedereen.
 const COLLIDE = 150;
@@ -303,15 +263,11 @@ export class Anatomy {
     this.zero = null;
     this.zero = this.angles();
     this.lenig = 1; // lenigheid (zie LENIG): de oplosser rekent met grenzen tussen norm (1) en uiterst (2)
-    // Oplosser: rot 'isb' (klinische heuprotatie + nulstand) of 'swing' (vroeger: swing-twist vanuit de T-pose,
-    // zonder nulstand); lims 'koppel' (gekoppelde grenzen, LIM) of 'vast' (vroeger: ROM, één niveau). Alleen om
-    // voor/na te meten; de meetlat (angles/violations) gebruikt altijd ISB + gekoppelde grenzen.
-    this.mode = { rot: 'isb', lims: 'koppel' };
   }
 
   // Bereik [laag, hoog] per hoek voor de oplosser, bij de lenigheid van dit personage (zelfde bounds als de meetlat)
   range(part, a) {
-    const b = this.mode.lims === 'vast' ? oldBounds(part, a) : bounds(part, a), L = this.lenig, out = {};
+    const b = bounds(part, a), L = this.lenig, out = {};
     for (const [k, v] of Object.entries(b)) out[k] = [v.lo ? -lv(v.lo[1], L) : -Infinity, v.hi ? lv(v.hi[1], L) : Infinity];
     return out;
   }
@@ -469,18 +425,16 @@ export class Anatomy {
   // toe (teenrichting binnen het bereik), krot (scheenbeendraaiing), cost, ok (vrij), hard (graden buiten bereik), via }.
   solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS, want, wantW = WANT_W, pathHard, all = false, dirs = null, soft = false }) {
     const s = SIDE[n];
-    const L = P.r.clone().multiplyScalar(s), M = L.clone().negate();
     const c = this.circle(H, A, l1, l2);
     const wantP = want && wantOn(want, c.axis);
     // Gestrekt been: de knie ligt vast, maar de dij kan nog om haar as draaien (heuprotatie) – dan kiezen we
     // die draaiing (voorkant van de dij = kandidaatrichting) i.p.v. een kniestand.
     const straight = c.r < 0.02;
     const u1 = perp(P.f, c.axis), u2 = new THREE.Vector3().crossVectors(c.axis, u1);
-    const db = comb(P, this.rest[n]).normalize();
-    const z = this.zero[n], isb = this.mode.rot === 'isb';
+    const z = this.zero[n];
     const zeroD = z.dorsi;
-    const kz = isb ? z.krot : 0, fz = isb ? z.fyaw : 0; // nulstand scheenbeen/voet (zoals angles() meet)
-    const FY = isb ? lv(LIM.ankle.yaw, this.lenig) : FOOT_YAW;
+    const kz = z.krot, fz = z.fyaw; // nulstand scheenbeen/voet (zoals angles() meet)
+    const FY = lv(LIM.ankle.yaw, this.lenig);
     const cands = [];
     // dirs (stap 5, geplande overgang): alleen deze knierichtingen (wereld, loodrecht op heup→enkel gelegd) i.p.v. de
     // standen rond de cirkel; bij een gestrekt been = voorkant van de dij
@@ -491,10 +445,8 @@ export class Anatomy {
       const d = K.clone().sub(H).normalize(), sd = straight ? d.clone() : c.end.clone().sub(K).normalize();
       // voorkant van de dij: het scheenbeen buigt naar achter (gestrekt: de kandidaatrichting zelf)
       const at = straight ? perp(dir, d) : perp(sd, d).negate();
-      // heuphoeken: ISB met nulstand, precies zoals angles() (vroeger: swing-twist vanuit de T-pose, ruw)
-      let flex, abd, rot;
-      if (isb) { const hp = this.hipAngles(n, P, d, at); flex = hp.flex; abd = hp.abd; rot = hp.rot - z.rot; }
-      else { flex = atan2D(d.dot(P.f), -d.dot(P.u)); abd = asinD(d.dot(L)); rot = this.twist(at, carry(P.f, db, d), carry(M, db, d)); }
+      // heuphoeken: ISB met nulstand, precies zoals angles()
+      const hp = this.hipAngles(n, P, d, at), flex = hp.flex, abd = hp.abd, rot = hp.rot - z.rot;
       const kflex = acosD(d.dot(sd)), kr = kflex / D;
       const R = this.range('leg', { flex, abd, rot, kflex }); // gekoppelde grenzen (zelfde als de meetlat)
       const refS = perp(at.clone().multiplyScalar(Math.cos(kr)).addScaledVector(d, Math.sin(kr)), sd);
@@ -548,7 +500,7 @@ export class Anatomy {
     if (!isFinite(u1.x)) u1.copy(perp(T.f, c.axis));
     const u2 = new THREE.Vector3().crossVectors(c.axis, u1);
     const hb = comb(T, this.rest[n]).normalize();
-    const z = this.zero[n], isb = this.mode.rot === 'isb', koppel = this.mode.lims !== 'vast';
+    const z = this.zero[n];
     const Lat = T.r.clone().multiplyScalar(s);
     const cands = [];
     // dirs (stap 5): alleen deze elleboogrichtingen (wereld); bij een gestrekte arm = voorkant van de bovenarm
@@ -560,7 +512,7 @@ export class Anatomy {
       const behind = asinD(-h.dot(T.f)), elev = acosD(-h.dot(T.u)), cross = asinD(-h.dot(Lat));
       const ab = straight ? perp(dir, h) : perp(a, h); // de onderarm buigt naar de voorkant van de bovenarm
       // schouderrotatie zoals angles() ze meet: swing-twist vanuit de T-pose, min de nulstand van dit model
-      const rot = this.twist(ab, carry(T.f, hb, h), carry(T.u, hb, h)) - (isb ? z.rot : 0);
+      const rot = this.twist(ab, carry(T.f, hb, h), carry(T.u, hb, h)) - z.rot;
       const eflex = acosD(h.dot(a)), fr = eflex / D;
       const R = this.range('arm', { rot, behind, elev, cross, eflex }); // gekoppeld aan de armhoogte
       const thumbRef = perp(ab.clone().multiplyScalar(Math.cos(fr)).addScaledVector(h, -Math.sin(fr)), a);
@@ -569,7 +521,7 @@ export class Anatomy {
       let cost = jointCost(rot, R.rot[0], R.rot[1], 30) + jointCost(behind, -90, R.behind[1], 0) +
         jointCost(hand.pro, R.pro[0], R.pro[1], 0) + jointCost(hand.wflex, R.wflex[0], R.wflex[1], 0) +
         jointCost(hand.wdev, R.wdev[0], R.wdev[1], -5) +
-        (koppel ? outCost(cross, R.cross[1]) + outCost(eflex, R.eflex[1]) : 0) + // arm over het midden, elleboog
+        outCost(cross, R.cross[1]) + outCost(eflex, R.eflex[1]) + // arm over het midden, elleboog
         0.6 * ((hand.fingers.angleTo(fingers) + hand.thumb.angleTo(thumb)) / (Math.PI / 3)) ** 2 +
         (straight ? 0 : down * (1 + dir.y)); // elleboog liefst laag (minste inspanning)
       const ok = straight || !clear || clear(E);
@@ -584,7 +536,7 @@ export class Anatomy {
   }
 
   // Teenrichting zo dicht mogelijk bij `toe`, maar binnen het enkelbereik t.o.v. het scheenbeen zoals het nu staat
-  // (draaien ±FOOT_YAW, dorsaal/plantair volgens ROM), gemeten zoals angles() het doet.
+  // (draaien ±LIM.ankle.yaw, dorsaal/plantair volgens LIM.ankle), gemeten zoals angles() het doet.
   // (prev = vorige uitkomst: wijst de gewenste teen bijna langs het scheenbeen, dan is de draairichting onbepaald
   // en houden we die van het vorige beeld aan – anders tolt de voet rond het scheenbeen)
   footWithin(n, toe, prev) {
@@ -594,7 +546,7 @@ export class Anatomy {
     const z = this.zero[n];
     // enkelbereik hangt af van de kniebuiging (kuitspier, zie LIM.ankle)
     const R = this.range('leg', { kflex: acosD(K.sub(H).normalize().dot(sd)) });
-    const FY = this.mode.rot === 'isb' ? lv(LIM.ankle.yaw, this.lenig) : FOOT_YAW;
+    const FY = lv(LIM.ankle.yaw, this.lenig);
     const ref = prev && Math.abs(toe.dot(sd)) > 0.9 ? prev : toe;
     const yaw = Math.max(z.fyaw - FY, Math.min(z.fyaw + FY, atan2D(ref.dot(med), ref.dot(as)))) / D;
     const tYaw = as.clone().multiplyScalar(Math.cos(yaw)).addScaledVector(med, Math.sin(yaw));

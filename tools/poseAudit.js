@@ -7,9 +7,9 @@ import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/
 import { LIMBS, isHand } from '../src/climber.js';
 import { TOL, jointCost, HIP_ROT_MID } from '../src/anatomy.js';
 import { solveStance } from '../src/stance.js';
+import { SIDE, segDist } from '../src/util.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
-const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const DEG = 180 / Math.PI;
 
 // Richting waarin het middengewricht (elleboog/knie) uitsteekt, loodrecht op de lijn begin→eind
@@ -25,11 +25,6 @@ const angleTo = (u, w) => Math.acos(Math.max(-1, Math.min(1, u.dot(w)))) * DEG;
 // u projecteren loodrecht op as
 const perp = (u, axis) => u.clone().addScaledVector(axis, -u.dot(axis)).normalize();
 
-// Afstand van punt p tot lijnstuk a-b
-function segDist(p, a, b) {
-  const ab = b.clone().sub(a), t = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / ab.lengthSq()));
-  return p.distanceTo(a.clone().addScaledVector(ab, t));
-}
 
 export function measure(c, prevQ, prevHip) {
   const B = c.B, out = {};
@@ -530,9 +525,11 @@ export async function worstSheet(list, { title = '', cols = 5, view = 'side', dt
   return `${slot}/${list.length} beelden`;
 }
 // Filmstrook (stap 5): per zet `cols` momenten van het begin van de zet tot het landen (+ een beeld rust), met een vaste
-// camera (vanaf de heup bij het begin van de zet), één rij per instelling van climber.fix (bv. stap 4 vs. stap 5). Daarna
-// saveSheet('naam.png').   await PA.moveStrip([21, 34], { variants: [['stap 4', { keys: false }], ['stap 5', { keys: true }]] })
-export async function moveStrip(zetten, { variants = [['stap 4', { keys: false }], ['stap 5', { keys: true }]], cols = 8, title = '',
+// camera (vanaf de heup bij het begin van de zet), één rij per instelling van climber.fix (bv. met/zonder makeSpace). Daarna
+// saveSheet('naam.png').   await PA.moveStrip([21, 34], { variants: [['zonder space', { space: false }], ['nu', {}]] })
+// (De vroegere schakelaars pelvis/front/keys/turnRate/feet bestaan niet meer: vergelijken met stap 2–5 kan alleen nog met
+// een oude commit.)
+export async function moveStrip(zetten, { variants = [['nu', {}]], cols = 8, title = '',
   view = 'side', dt = 1 / 30, settle = 0.8 } = {}) {
   const c = game.climber;
   await c.loading;
@@ -803,7 +800,7 @@ export function restReport({ dt = 1 / 30, settle = 0.8 } = {}) {
   }
   return out;
 }
-// A/B: dezelfde audit met twee instellingen van climber.fix (bv. stap 3 vs. 3b), bewaard onder twee labels.
+// A/B: dezelfde audit met twee instellingen van climber.fix (clav, dqs, torso, look, space), bewaard onder twee labels.
 //   await PA.abAudit(['bekken-m3b', { front: false }], ['bekken-3b', { front: true }])
 export async function abAudit([tagA, fixA], [tagB, fixB], opts) {
   const c = game.climber, keep = { ...c.fix }, out = {};

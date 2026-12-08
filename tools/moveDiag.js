@@ -104,7 +104,7 @@ export async function turnDiag({ dt = 1 / 30, settle = 0.8 } = {}) {
   // wisselen van kant tussen opeenvolgende ingedraaide standen
   let side = 0, flips = 0;
   for (const r of rows) { const s = Math.abs(r.zo.yaw) > 15.5 ? Math.sign(r.zo.yaw) : 0; if (s) { if (side && s !== side) flips++; side = s; } }
-  return { standen: n, keys: c.fix.keys,
+  return { standen: n,
     ingedraaid: { zo: turned('zo'), geenHist: turned('geenHist'), geenVorige: turned('geenVorige'), geenCur: turned('geenCur'), vers: turned('vers') },
     // ingedraaid terwijl de verse oplossing frontaal is (= geschiedenis houdt het ingedraaid), en omgekeerd
     plaktIn: pct((r) => Math.abs(r.zo.yaw) > 15.5 && Math.abs(r.vers.yaw) <= 15.5), plaktFrontaal: pct((r) => Math.abs(r.zo.yaw) <= 15.5 && Math.abs(r.vers.yaw) > 15.5),

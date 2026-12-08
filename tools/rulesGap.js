@@ -15,10 +15,10 @@ import { Climber, contactPoint } from '../src/climber.js';
 import { BODIES } from '../src/bodies.js';
 import { solveStance } from '../src/stance.js';
 import { gripPoint } from '../src/holds.js';
+import { PAIR } from '../src/util.js';
 
 export const ADULTS = ['Megan.glb', 'Sophie.glb', 'ErikaArcher.glb', 'Ninja.glb', 'XBot.glb'];
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
-const PAIR = { lh: 'rh', rh: 'lh', lf: 'rf', rf: 'lf' };
 const scene = new THREE.Scene();
 const rigs = new Map();
 
@@ -49,15 +49,13 @@ export function stancesOf(start, beta) {
 }
 
 // Eén stand: waar zetten de regels het bekken, en wat vindt het lichaam ervan?
-export function judge(file, holds, { r, c = ruleBody(file), seed = !!r.fix.planSeed } = {}) {
+export function judge(file, holds, { r, c = ruleBody(file) } = {}) {
   const contacts = LIMBS.map((n) => ({ name: n, pos: contactPoint(holds[n], n), hold: holds[n] }));
   const plan = c.plan(contacts);
   const sol = c.solve(contacts, new THREE.Vector3(), plan);
   const hip = sol.p.clone();
   const shared = Object.fromEntries(LIMBS.map((n) => [n, holds[n] === holds[PAIR[n]]]));
   const S = { holds, shared, cur: {}, hist: {}, pathHard: 25, prev: null, hip };
-  // anatomische regels (stap 4): de bekkenstand van de planner als vertrekpunt, zoals RigClimber.solveStanceNow
-  if (c.rb() && seed) { S.zHint = hip.z; S.planPar = [0, 0, hip.z, sol.p.yaw || 0, 0, 0, 0, 0, 0]; }
   const st = solveStance(r, S);
   const v = r.anat.violations(st.angles);
   const lvl = Math.max(0, ...v.map((x) => x[2]));
@@ -70,7 +68,7 @@ export function judge(file, holds, { r, c = ruleBody(file), seed = !!r.fix.planS
 
 // Kloof over alle standen van de beta's (personages × seeds). Geeft per personage en seed de tellingen en de
 // slechtste standen (graden voorbij uiterst), plus het totaal.
-export async function gap({ seeds = [1, 7, 9], files = ADULTS, max = Infinity, wallOpts = {}, planSeed = false } = {}) {
+export async function gap({ seeds = [1, 7, 9], files = ADULTS, max = Infinity, wallOpts = {} } = {}) {
   const t0 = performance.now();
   const rows = [], worst = [];
   const tot = { n: 0, onm: 0, eigen: 0, hoog: 0, hoogOnm: 0, faal: 0 };
@@ -80,7 +78,6 @@ export async function gap({ seeds = [1, 7, 9], files = ADULTS, max = Infinity, w
     for (const file of files) {
       const r = await rig(file);
       r.obstacles = wall.holds;
-      r.fix.planSeed = planSeed;
       // de beta, of (haalt dit personage de top niet: wand op het referentielichaam afgesteld, B4) de beste weg tot waar
       // het vastliep – ook die standen keurden de regels goed
       const beta = wall.betaFor(file) || (wall.pathFor && wall.pathFor(file));
@@ -131,7 +128,7 @@ export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'
       await new Promise((res) => setTimeout(res, 0)); // even de pagina laten ademen (de test zelf loopt synchroon)
       const c = file === 'stick' ? new Climber(scene) : await rig(file);
       if (file === 'stick') c.root.visible = false;
-      if (fix && c.fix) Object.assign(c.fix, fix); // (bv. { keys: false } = stap 4)
+      if (fix && c.fix) Object.assign(c.fix, fix); // (bv. { space: false })
       c.obstacles = wall.holds;
       const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));
       const res0 = wall.resultFor && wall.resultFor(file);
@@ -179,48 +176,44 @@ export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'
 }
 
 // Hoge voeten in ALLE beelden van de afspeeltest: hoe vaak staat de enkel boven het heupgewricht, en hoe vaak met een
-// vrij gestrekt been (knie < 90° gebogen = "karatetrap")? mode: 'anat' | 'oud' (spelregels, ook voor de wandcontrole).
-export async function highFeet({ seeds = [1, 7, 9], files = ['Megan.glb', 'Sophie.glb', 'Ninja.glb', 'XBot.glb'], mode = 'anat', dt = 1 / 30, settle = 1.2 } = {}) {
-  const { RULES } = await import('../src/climber.js');
-  const old = RULES.body;
-  RULES.body = mode;
+// vrij gestrekt been (knie < 90° gebogen = "karatetrap")? (De vergelijking met de oude spelregels, mode 'oud', bestaat
+// niet meer: die regels zijn weg sinds de opruiming van 2026-12-08; de cijfers staan in de projectnotities.)
+export async function highFeet({ seeds = [1, 7, 9], files = ['Megan.glb', 'Sophie.glb', 'Ninja.glb', 'XBot.glb'], dt = 1 / 30, settle = 1.2 } = {}) {
   const tot = { beelden: 0, boven: 0, karate: 0, max: 0, waar: [] };
   const wp = (b) => b.getWorldPosition(new THREE.Vector3());
-  try {
-    for (const seed of seeds) {
-      const wall = createWall(scene, { mode: 'natural', seed });
-      scene.remove(wall.group);
-      for (const file of files) {
-        await new Promise((res) => setTimeout(res, 0));
-        const c = await rig(file);
-        c.obstacles = wall.holds;
-        const beta = wall.betaFor(file) || wall.pathFor(file);
-        c.reset(wall.startFor(file));
-        const still = { x: 0, y: 0 };
-        const frame = (i) => {
-          c.update(dt, still);
-          for (const n of ['lf', 'rf']) {
-            if (!c.limbs[n].hold && !c.limbs[n].move) continue;
-            tot.beelden++;
-            const H = wp(c.B[n][0]), K = wp(c.B[n][1]), A = wp(c.B[n][2]);
-            const above = A.y - H.y;
-            if (above <= 0) continue;
-            tot.boven++;
-            const knee = K.clone().sub(H).normalize().angleTo(A.clone().sub(K).normalize()) * 180 / Math.PI;
-            if (knee < 90) { tot.karate++; if (tot.waar.length < 10) tot.waar.push(`${file.replace('.glb', '')} s${seed} zet ${i} ${n} +${Math.round(above * 100)} cm knie ${Math.round(knee)}°`); }
-            if (above > tot.max) tot.max = above;
-          }
-        };
-        for (let t = 0; t < settle; t += dt) frame(-1);
-        for (let i = 0; i < beta.length; i++) {
-          const [n, hold, wait] = beta[i];
-          if (!c.startMove(n, hold).ok) break;
-          for (let t = 0; c.limbs[n].move && t < 5; t += dt) frame(i);
-          for (let t = 0; t < (wait ?? settle); t += dt) frame(i);
-          if (c.state !== 'climbing') break;
+  for (const seed of seeds) {
+    const wall = createWall(scene, { mode: 'natural', seed });
+    scene.remove(wall.group);
+    for (const file of files) {
+      await new Promise((res) => setTimeout(res, 0));
+      const c = await rig(file);
+      c.obstacles = wall.holds;
+      const beta = wall.betaFor(file) || wall.pathFor(file);
+      c.reset(wall.startFor(file));
+      const still = { x: 0, y: 0 };
+      const frame = (i) => {
+        c.update(dt, still);
+        for (const n of ['lf', 'rf']) {
+          if (!c.limbs[n].hold && !c.limbs[n].move) continue;
+          tot.beelden++;
+          const H = wp(c.B[n][0]), K = wp(c.B[n][1]), A = wp(c.B[n][2]);
+          const above = A.y - H.y;
+          if (above <= 0) continue;
+          tot.boven++;
+          const knee = K.clone().sub(H).normalize().angleTo(A.clone().sub(K).normalize()) * 180 / Math.PI;
+          if (knee < 90) { tot.karate++; if (tot.waar.length < 10) tot.waar.push(`${file.replace('.glb', '')} s${seed} zet ${i} ${n} +${Math.round(above * 100)} cm knie ${Math.round(knee)}°`); }
+          if (above > tot.max) tot.max = above;
         }
+      };
+      for (let t = 0; t < settle; t += dt) frame(-1);
+      for (let i = 0; i < beta.length; i++) {
+        const [n, hold, wait] = beta[i];
+        if (!c.startMove(n, hold).ok) break;
+        for (let t = 0; c.limbs[n].move && t < 5; t += dt) frame(i);
+        for (let t = 0; t < (wait ?? settle); t += dt) frame(i);
+        if (c.state !== 'climbing') break;
       }
     }
-  } finally { RULES.body = old; }
-  return { mode, beelden: tot.beelden, enkelBovenHeupPct: +(100 * tot.boven / tot.beelden).toFixed(2), karatetrap: tot.karate, maxCm: Math.round(tot.max * 100), waar: tot.waar };
+  }
+  return { beelden: tot.beelden, enkelBovenHeupPct: +(100 * tot.boven / tot.beelden).toFixed(2), karatetrap: tot.karate, maxCm: Math.round(tot.max * 100), waar: tot.waar };
 }

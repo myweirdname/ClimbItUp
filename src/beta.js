@@ -1,8 +1,8 @@
 // Computerklimmer: zoekt een "beta" (de reeks zetten van start tot top) met dezelfde regels
 // als het spel (Climber.check): reikwijdte vanuit schouder/heup, een haalbare houding voor alle
-// ledematen samen (solve), geen te onnatuurlijke houding (plan), geen hand en voet op dezelfde greep.
-// Omdat het echte personage nooit precies hangt waar de planner denkt (animatie, kanteling van het
-// bovenlijf), is de computerklimmer een beetje strenger dan het spel (SAFETY).
+// ledematen samen (plan: viol = 0), geen te onnatuurlijke houding (plan: cost), geen hand en voet op dezelfde greep.
+// Spel en computerklimmer rekenen met exact dezelfde planner (zelfde grepen → zelfde houding, ook in het spel); de
+// computerklimmer houdt alleen een kleine marge op het reiken en het ongemak (SAFETY).
 //
 // Zoeken = "best-first": altijd verder vanaf de toestand die het verst staat (progress) en het
 // minste zetten kostte. Loopt hij vast, dan kan er een greep bijgezet worden (suggest + addHold)
@@ -12,11 +12,7 @@ import { Climber, contactPoint, RULES, STAMINA, staminaRate } from './climber.js
 import { HOLD_TYPES, TOP_Y, X_LIMIT } from './holds.js';
 
 export const LIMBS = ['lh', 'rh', 'lf', 'rf'];
-export const SAFETY = { reach: 0.045, viol: 0.006, comfort: 0.1 };
-// Met het anatomische lichaam (RULES.body = 'anat', stap 4) rekenen spel en computerklimmer met exact dezelfde
-// planner (zelfde grepen → zelfde houding, ook in het spel): alleen een kleine marge op het reiken en het ongemak.
-export const SAFETY_ANAT = { reach: 0.01, comfort: 0.1 };
-const ZERO = new THREE.Vector3();
+export const SAFETY = { reach: 0.01, comfort: 0.1 };
 const _root = new THREE.Vector3();
 
 // Eén rekenlichaam per set lichaamsmaten (plan/solve van Climber met die maten)
@@ -35,13 +31,6 @@ export function solverFor(body) {
 function holdPoints(h) {
   const pos = new THREE.Vector3(h.x, h.y, HOLD_TYPES[h.type].depth / 2);
   return { hand: contactPoint({ pos, type: h.type }, 'lh'), foot: contactPoint({ pos, type: h.type }, 'lf') };
-}
-// Waar de heup uitkomt als het lichaam rust (zoals hipTarget in het spel: plan + solve)
-function settled(c, contacts, plan) {
-  if (c.rb()) return plan; // anatomisch: de planner geeft de houding zelf (x, y, afstand tot de wand, draaien)
-  const p = c.solve(contacts, ZERO, plan).p;
-  p.cost = plan.cost;
-  return p;
 }
 const keyOf = (s) => ((s[0] * 1024 + s[1]) * 1024 + s[2]) * 1024 + s[3];
 
@@ -121,22 +110,14 @@ export class Climb {
     return LIMBS.map((n, k) => ({ name: n, pos: k < 2 ? this.pts[s[k]].hand : this.pts[s[k]].foot, hold: this.H[s[k]] }));
   }
 
-  // Kan het lichaam zo hangen (solve + plan), en waar komt de heup? Eén keer per toestand berekend.
+  // Kan het lichaam zo hangen (plan), en waar komt de heup? Eén keer per toestand berekend.
   state(s, key, cache) {
     let st = cache ? this.states.get(key) : null;
     if (st) return st;
     const c = this.c, after = this.contacts(s);
     st = { ok: false };
-    if (c.rb()) {
-      const plan = c.plan(after);
-      if (plan.viol <= 0 && plan.cost <= RULES.comfortAnat - SAFETY_ANAT.comfort) st = { ok: true, hip: plan, load: this.load(s, -1, plan) };
-    } else if (c.solve(after, ZERO).viol <= RULES.viol - SAFETY.viol) {
-      const plan = c.plan(after);
-      if (plan.cost <= RULES.comfort - SAFETY.comfort) {
-        const hip = settled(c, after, plan);
-        st = { ok: true, hip, load: this.load(s, -1, hip) };
-      }
-    }
+    const plan = c.plan(after);
+    if (plan.viol <= 0 && plan.cost <= RULES.comfort - SAFETY.comfort) st = { ok: true, hip: plan, load: this.load(s, -1, plan) };
     if (cache) this.states.set(key, st);
     return st;
   }
@@ -169,14 +150,8 @@ export class Climb {
     const hand = k < 2;
     if (hand ? s[2] === j || s[3] === j : s[0] === j || s[1] === j) return null; // hand + voet op één greep
     const t = hand ? this.pts[j].hand : this.pts[j].foot;
-    if (c.rb()) {
-      // reikt het ledemaat tot de greep terwijl het lichaam nog staat zoals in deze toestand? (zoals check() in het spel)
-      if (!c.reachFrom(n, node.hip, node.hip.yaw, t, SAFETY_ANAT.reach)) return null;
-    } else {
-      const off = c.off(n);
-      const d = Math.hypot(node.hip.x + off.x - t.x, node.hip.y + off.y - t.y, RULES.hipZ + off.z - t.z);
-      if (d > c.len(n) * RULES.reach + RULES.slack - SAFETY.reach) return null;
-    }
+    // reikt het ledemaat tot de greep terwijl het lichaam nog staat zoals in deze toestand? (zoals check() in het spel)
+    if (!c.reachFrom(n, node.hip, node.hip.yaw, t, SAFETY.reach)) return null;
     const ns = s.slice();
     ns[k] = j;
     const key = keyOf(ns);
@@ -297,13 +272,8 @@ export class Climb {
 export function stance(H, body, s) {
   const c = solverFor(body);
   const contacts = LIMBS.map((n, k) => ({ name: n, pos: holdPoints(H[s[k]])[k < 2 ? 'hand' : 'foot'], hold: H[s[k]] }));
-  if (c.rb()) {
-    const hip = c.plan(contacts);
-    return { ok: hip.viol <= 0 && hip.cost <= RULES.comfortAnat - SAFETY_ANAT.comfort, cost: hip.cost, hip };
-  }
-  const viol = c.solve(contacts, ZERO).viol;
   const hip = c.plan(contacts);
-  return { ok: viol <= RULES.viol - SAFETY.viol && hip.cost <= RULES.comfort - SAFETY.comfort, cost: hip.cost, hip };
+  return { ok: hip.viol <= 0 && hip.cost <= RULES.comfort - SAFETY.comfort, cost: hip.cost, hip };
 }
 
 // Startpositie voor een lichaam: de gewone startgrepen als dat lukt; anders (bv. een klein personage)
