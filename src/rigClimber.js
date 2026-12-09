@@ -97,6 +97,7 @@ export class RigClimber extends Climber {
     });
     character.scale.setScalar(0.01);
     character.quaternion.copy(YAW);
+    this.homePos = character.position.clone(); // plaats zoals geladen (reset zet ze terug, zie daar)
     this.scene.add(character);
     this.character = character;
     this.B = findBones(character);
@@ -166,6 +167,11 @@ export class RigClimber extends Climber {
     if (!this.ready) { this.pendingStart = start; return; }
     this.frameJob = null; // (een beeld dat nog aan het rekenen was: weg)
     super.reset(start);
+    // Personage terug op zijn plaats van na het laden. pose() schuift het personage elk beeld BIJ (position += doel − heupbot),
+    // dus de nieuwe plaats hangt in de laatste decimaal af van de vorige; zonder dit stond een gebruikt personage na reset
+    // ±1e-16 m anders dan een vers geladen en bewoog het daarna net anders (audit 2, T1: Sophie seed 7 ander spoor). Ook na
+    // een val (fallPose verschuift het personage). De botten zelf hoeven niet terug: animatie en pose() zetten ze opnieuw.
+    this.character.position.copy(this.homePos);
     this.swiv = {};
     this.krot = {};
     this.safeOn = {};

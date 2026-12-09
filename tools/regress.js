@@ -21,7 +21,8 @@
 //       aan het einde van elke rust en 0,4 s na het neerzetten (limbError).
 //   (f) tijden, ter info: eerste beeld van een zet (p50/max), wand maken (wall.info.ms).
 //   (g) reset = vers (audit 2, T1): elk volwassen personage dat de hele run al speelde, wordt na reset(start seed 7)
-//       vergeleken met een vers geladen object: dezelfde botstanden en hetzelfde spoor (30 zetten).
+//       vergeleken met een vers geladen object: EXACT dezelfde botstanden en plaats van het personage (ulp = 0) en hetzelfde
+//       spoor (30 zetten).
 //   (h) pijltjes tijdens een zet (audit 2, T2): één vaste zet (PIJL) waarbij de pijltjes tijdens de zet het heupdoel
 //       > 10 cm verschuiven (de stand wordt dan opnieuw gepland); erdoor 0, onmogelijk, sprongen, spoor.
 //
@@ -90,8 +91,6 @@ export const BEKEND = [
     reden: 'zelfde zet als de sprong van 84° (Ninja s7 zet 11), beslissing A' },
   { regel: 'Erika: ernst voorbij uiterst zet', waarde: 0.3, datum: '2026-12-09',
     reden: '"nooit onmogelijk": 0,1 → 0,3 aanvaard (CLAUDE.md "Niets door de wand"); met de nulmeting van 2026-12-09 is 0,3 de nul zelf' },
-  { regel: 'Sophie: reset = vers', waarde: 1, datum: '2026-12-09',
-    reden: 'fout T1 (audit 2): na reset alle botten ≤ 1e-12 gelijk (zoals bij iedereen ±14 botten in de laatste decimaal), maar het spoor van 30 zetten wijkt af; wordt in een latere stap opgelost. Waarde = 1 (spoor) + botten > 1e-12' },
 ];
 const known = (regel) => BEKEND.find((b) => b.regel === regel);
 
@@ -328,6 +327,7 @@ async function auditOne(file, wall) {
 
 // ---------- (g) reset = vers (audit 2, T1) ----------
 // Het personage uit rulesGap.rig heeft de hele run al gespeeld (andere seeds, meetlat). Na reset(start seed 7) moet het exact
+// (tot op de laatste decimaal, ook de plaats van het personage zelf)
 // zo staan als een vers geladen object (lokale draaiing en positie van elk bot), en 30 zetten moeten hetzelfde spoor geven als
 // een vers object. Spoor van het gebruikte object = de rij (b) seed 7 (dat speelde eerst seed 1).
 async function resetOne(file, wall, usedH30) {
@@ -340,12 +340,16 @@ async function resetOne(file, wall, usedH30) {
   const A = bonesOf(used), B = bonesOf(fresh);
   let n = 0, ulp = 0, maxDeg = 0, maxPos = 0, maxQ = 0;
   const names = [];
+  // het personage zelf (plaats en draaiing): daar zat de oorzaak van T1
+  const ca = used.character, cb = fresh.character;
+  if (!ca.position.equals(cb.position) || !ca.quaternion.equals(cb.quaternion)) { ulp++; names.push('personage'); }
   for (let i = 0; i < A.length; i++) {
     const qa = A[i].quaternion, qb = B[i].quaternion;
     const dq = Math.max(Math.abs(qa.x - qb.x), Math.abs(qa.y - qb.y), Math.abs(qa.z - qb.z), Math.abs(qa.w - qb.w));
     const dp = A[i].position.distanceTo(B[i].position);
-    // Exact (ulp) vs. echt anders (> 1e-12). Gemeten 2026-12-09: bij ALLE personages verschillen na reset 12–14 botten (nek,
-    // hoofd, armen) in de laatste decimaal (±1e-15); alleen bij Sophie groeit dat uit tot een ander spoor (T1).
+    // Exact (ulp) vs. echt anders (> 1e-12). Tot audit 2 stap 2 verschilden na reset bij ALLE personages 12–14 botten (nek,
+    // hoofd, armen) in de laatste decimaal (±1e-15) en bij Sophie groeide dat uit tot een ander spoor (T1). Oorzaak: de plaats
+    // van het personage (pose() schuift het bij); reset zet die nu terug → de toets is exact (ulp = 0).
     if (dq > 0 || dp > 0) { ulp++; maxQ = Math.max(maxQ, dq, dp); }
     if (dq > 1e-12 || dp > 1e-12) {
       n++;
@@ -642,11 +646,11 @@ export function compare(cur, base) {
   }
   // (g) reset = vers
   for (const [f, r] of Object.entries(cur.reset || {})) {
-    // val voor BEKEND: 1 als het spoor anders is + aantal botten > 1e-12 anders
-    const ok = r.anders === 0 && r.zelfdeSpoor, txt = (x) => x && `${x.anders} botten > 1e-12 anders (${x.ulp ?? '–'} in de laatste decimaal, max ${x.maxQ ?? '–'}), spoor ${x.zelfdeSpoor ? 'zelfde' : 'anders'}`;
+    // val voor BEKEND: 1 als het spoor anders is + aantal botten dat niet exact gelijk is (ulp)
+    const ok = r.anders === 0 && r.ulp === 0 && r.zelfdeSpoor, txt = (x) => x && `${x.anders} botten > 1e-12 anders (${x.ulp ?? '–'} in de laatste decimaal, max ${x.maxQ ?? '–'}), spoor ${x.zelfdeSpoor ? 'zelfde' : 'anders'}`;
     row('g reset', `${short(f)}: reset = vers`, txt(base?.reset?.[f]),
       `${txt(r)}${r.anders ? ` (max ${r.maxGraden}°, ${r.maxPosM} m; ${r.welke.join(', ')}…)` : ''}; spoor vers ${r.versH30}${r.zelfdeSpoor ? '' : ` ≠ gebruikt ${r.gebruiktH30}`}`,
-      'spoor identiek, botten ≤ 1e-12', ok ? 'GROEN' : 'ROOD', (r.zelfdeSpoor ? 0 : 1) + r.anders);
+      'spoor identiek, alles exact gelijk (ulp 0)', ok ? 'GROEN' : 'ROOD', (r.zelfdeSpoor ? 0 : 1) + r.ulp);
   }
   // (h) pijltjes tijdens een zet
   if (cur.pijl) {
