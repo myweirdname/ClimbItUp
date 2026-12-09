@@ -22,9 +22,11 @@ const params = new URLSearchParams(location.search);
 // Standaard Erika Archer: realistisch en haalt de top van elke natuurlijke wand (die is afgesteld op het gemiddelde
 // lichaam; Megan en Sophie zijn kleiner dan gemiddeld en lopen er vaak op vast)
 const charFile = params.get('char') || 'ErikaArcher.glb';
-// Wand: natuurlijk (vrij klimmen, alle grepen) of met routes (kleur = route)
-const WALLS = [['natural', 'Natuurlijk'], ['routes', 'Routes (experimenteel)'], ['mixed', 'Gemengd (experimenteel)'],
-  ['zaal', 'Testzaal (lichaam testen)']];
+// Wand: natuurlijk (vrij klimmen, alle grepen), testzaal, of met routes (kleur = route). Routes/Gemengd = oude experimentele
+// routegenerator (routes.js, laadt heel traag): grijs onderaan de lijst ("do not use") tot er beslist is wat ermee gebeurt;
+// via ?wall=routes / ?wall=mixed nog bereikbaar.
+const WALLS = [['natural', 'Natuurlijk'], ['zaal', 'Testzaal (lichaam testen)'],
+  ['routes', 'Routes – do not use', true], ['mixed', 'Gemengd – do not use', true]];
 const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wall') : 'natural';
 // Testzaal (src/hall/): compacte boulderzaal met vaste problemen om het lichaam te testen (geen spel). Kracht en vallen uit,
 // de regels melden alleen (hall/testMode.js). Het lichaam denkt nog overal "verticaal vlak z = 0" (stap Z1 = voor-toestand).
@@ -119,7 +121,11 @@ const charSel = document.getElementById('char');
 for (const [label, file] of CHARACTERS) charSel.add(new Option(label, file, false, file === charFile));
 charSel.onchange = () => reloadWith('char', charSel.value);
 const wallSel = document.getElementById('wall');
-for (const [key, label] of WALLS) wallSel.add(new Option(label, key, false, key === wallMode));
+for (const [key, label, off] of WALLS) {
+  const o = new Option(label, key, false, key === wallMode);
+  o.disabled = !!off && key !== wallMode;
+  wallSel.add(o);
+}
 wallSel.onchange = () => reloadWith('wall', wallSel.value);
 // Lenigheid: meteen toepassen (geen herladen), onthouden in de adresbalk. Het stokpoppetje heeft geen gewrichtsmodel.
 // (een oude index.html uit de browsercache heeft de keuzelijst nog niet: dan gewoon overslaan)
