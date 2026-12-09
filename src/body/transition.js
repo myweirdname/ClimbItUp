@@ -25,11 +25,12 @@
  */
 import * as THREE from 'three';
 import { LIMBS, isHand } from '../rules.js';
-import { LIM, carry } from '../anatomy.js';
+import { LIM, carry, beyond, TOL } from '../anatomy.js';
 import { HOLD_RADIUS } from '../holds.js';
 import { wristTarget, footTargets, penetration, GRIP_FINGERS, gripThumb } from '../rig.js';
 import { solveStance, bodyAt, NEUTRAL, HIP_Z } from '../stance.js';
 import { SIDE, PAIR, segDist, segSeg, smoothDampArr } from '../util.js';
+import { wall, KNEE_CLEAR, ELBOW_CLEAR, SAFE } from '../wallShape.js';
 
 const DEG = THREE.MathUtils.degToRad;
 export const PREP = 0.25;      // deel van een zet waarin eerst het gewicht verschuift (hand/voet houdt nog vast)
@@ -84,6 +85,8 @@ const KEY_STAY = 8;
 // °/s: zo snel draait een knie/elleboog hoogstens rond zijn as tijdens een geplande overgang (anders "springt" hij liever
 // 180° in een tiende van een seconde dan even een greep of de wand te raken)
 const KEY_RATE = 360;
+// Kniepad: een stand voorbij het uiterste bereik (onmogelijk volgens de meetlat) kost meer dan een botsing (COLLIDE 150)
+const IMPOSSIBLE = 300;
 // Eigen lichaam (audit stap 5, C2): dij/scheen niet door het andere been, onderarm niet door een dij. Asafstand (as tot as)
 // kleiner dan SELF_GAP kost SELF_COST per tijdstip. Bewust lager dan een botsing met wand/greep (COLLIDE 150) en met een eigen
 // kost i.p.v. "niet vrij": met 150 (en 6 cm) week een been liever uit met een heup voorbij haar uiterste grens (Megan
@@ -99,6 +102,12 @@ const LEAN_SLACK = 0.03;
 // Voetpad buigen (zie planKeys): even van de wand weg én omlaag (elk DIP_GAIN × wat de knie mist), hoogstens DIP_MAX, zolang
 // de enkel binnen DIP_REACH × de beenlengte van het heupgewricht blijft
 const DIP_GAIN = 1.5, DIP_MAX = 0.22, DIP_REACH = 0.98;
+// Herpositioneren ("niets door de wand", 2026-12-08): kan het bekken niet verder van de wand leunen (armen al bijna gestrekt),
+// dan gaat het heupgewricht van het been dat botst even van zijn enkel weg (het been strekt: de cirkel van de knie wordt kleiner
+// en raakt de wand niet meer), STRETCH_GAIN × wat de knie mist, hoogstens STRETCH_MAX, zolang de vasthoudende armen (LEAN_SLACK)
+// en de staande benen (STRETCH_REACH × hun lengte) het toelaten. Vaak gaat dat wél als leunen niet gaat: wie rechtop gaat
+// staan op zijn voet komt dichter bij zijn handgrepen, wie van de wand leunt verder.
+const STRETCH_GAIN = 1.5, STRETCH_MAX = 0.2, STRETCH_REACH = 0.99;
 export const mj = (u) => u * u * u * (10 - 15 * u + 6 * u * u); // minimum jerk (Flash & Hogan 1985): 0 → 1
 // Quintisch segment met versnelling 0 aan beide uiteinden (minimum jerk) en snelheden v0, v1 (× duur): u = 0..1
 function quintic(x0, x1, v0, v1, u) {
@@ -329,9 +338,9 @@ export const transitionMethods = {
     };
     const ownOf = (n) => [holds[n], n === free ? mv.fromHold : null].filter(Boolean);
     const clearOf = (n, g) => {
-      if (isHand(n)) return (p) => p.z >= 0.07 && segDist(p, g.b.X, g.b.neck) >= 0.15;
+      if (isHand(n)) return (p) => wall.dist(p) >= ELBOW_CLEAR && segDist(p, g.b.X, g.b.neck) >= 0.15;
       const own = ownOf(n);
-      return (p) => p.z >= 0.1 && penetration(g.R, p, 0.075, near).depth < 0.015 && penetration(p, g.E, 0.055, near, own).depth < 0.015;
+      return (p) => wall.dist(p) >= KNEE_CLEAR && penetration(g.R, p, 0.075, near).depth < 0.015 && penetration(p, g.E, 0.055, near, own).depth < 0.015;
     };
     const ringDirs = (n, g) => {
       const r0 = refOf(g.ax), neg = straightArm(n, g);
@@ -339,10 +348,24 @@ export const transitionMethods = {
     };
     const ringCost = (n, tau) => {
       const g = geo(n, tau), [l1, l2] = this.seg[n], dirs = ringDirs(n, g), clear = clearOf(n, g);
-      const cost = isHand(n) ? this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T, all: true, dirs, clear }).map((c) => c.cost)
-        : this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs, clear }).map((c) => c.cost);
+      // (een stand voorbij het UITERSTE bereik – anatomy.js beyond > TOL – kost IMPOSSIBLE, meer dan een botsing: aanraken mag,
+      // onmogelijk nooit. Vroeger koos het pad liever een knie 7° voorbij het uiterste (kost ±60) dan een knie dicht bij de wand
+      // (150) – Ninja seed 7 zet 13, de hele rust lang)
+      const part = isHand(n) ? 'arm' : 'leg';
+      const cost = (isHand(n) ? this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T, all: true, dirs, clear })
+        : this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs, clear }))
+        .map((c) => c.cost + (beyond(part, c.angles) > TOL ? IMPOSSIBLE : 0));
       const self = selfClearAt(n, tau), c = this.anat.circle(g.R, g.E, l1, l2);
       if (!(isHand(n) && c.r < 0.02)) dirs.forEach((d, k) => { if (!self(g.R, c.center.clone().addScaledVector(d, c.r), g.E)) cost[k] += SELF_COST; });
+      // dij/scheen DOOR een greep is even erg als onmogelijk (een knie dicht bij de wand = aanraken blijft COLLIDE): anders koos het pad
+      // met IMPOSSIBLE een dij door een greep (Ninja seed 7 zet 16–17)
+      if (!isHand(n)) {
+        const own = ownOf(n);
+        dirs.forEach((d, k) => {
+          const K = c.center.clone().addScaledVector(d, c.r);
+          if (penetration(g.R, K, 0.075, near).depth >= 0.015 || penetration(K, g.E, 0.055, near, own).depth >= 0.015) cost[k] += IMPOSSIBLE;
+        });
+      }
       return cost;
     };
     const J = KEY_STAGES, taus = Array.from({ length: J + 1 }, (_, j) => (Tend * j) / J);
@@ -367,7 +390,7 @@ export const transitionMethods = {
         const g = geo(n, Tend), [l1, l2] = this.seg[n];
         const sol = this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T,
           prev: carry(dA, axA, g.ax), prevAnt: this.ant[n] ? carry(this.ant[n], axA, g.ax) : null,
-          clear: (p) => p.z >= 0.07 && segDist(p, g.b.X, g.b.neck) >= 0.15 });
+          clear: (p) => wall.dist(p) >= ELBOW_CLEAR && segDist(p, g.b.X, g.b.neck) >= 0.15 });
         if (sol) wantB = sol.dir || sol.ant;
       }
       const phiB = angOf(wantB, Tend);
@@ -454,19 +477,33 @@ export const transitionMethods = {
     // buiten en het been strekt (kleinere cirkel). Een vloeiende bult op de afstand heupbot–wand (PAR[2]), 0 bij A en bij B,
     // zo groot als nodig maar niet verder dan de vasthoudende handen reiken; daarna alles opnieuw plannen.
     {
-      let A = 0, D = 0, applied = null; // (applied: de bult waarmee laatst gepland werd)
-      for (let it = 0; it < LEAN_ITER; it++) {
-        let worst = 0, t0w = Infinity, t1w = -Infinity, onFree = false;
+      let A = 0, D = 0, S = 0, applied = null; // (applied: de bult waarmee laatst gepland werd)
+      let stretch = null; // herpositioneren: { v (richting), shape (bult 0..1) } – bovenop het leunen (PAR[0..2])
+      const scan = () => {
+        let worst = 0, t0w = Infinity, t1w = -Infinity, onFree = false, leg = null, tw = 0;
         for (const n of ['lf', 'rf']) {
           if (!kp.sw[n]) continue;
           for (let j = 0; j <= LEAN_N; j++) {
             const tau = (Tend * j) / LEAN_N, o = midAt(n, tau);
-            if (o.K.z < LEAN_SEE) {
-              worst = Math.max(worst, LEAN_AIM - o.K.z); t0w = Math.min(t0w, tau); t1w = Math.max(t1w, tau);
+            const kz = wall.dist(o.K);
+            if (kz < LEAN_SEE) {
+              if (LEAN_AIM - kz > worst) { leg = n; tw = tau; }
+              worst = Math.max(worst, LEAN_AIM - kz); t0w = Math.min(t0w, tau); t1w = Math.max(t1w, tau);
               if (n === free) onFree = true;
             }
           }
         }
+        return { worst, t0w, t1w, onFree, leg, tw };
+      };
+      // bulten op PAR[0..2] (heupbot x, y, afstand tot de wand): leunen (z) + herpositioneren (richting stretch.v)
+      const setBumps = (lean, str, amp) => {
+        P[0].bump = str && amp ? (x) => amp * str.v.x * str.shape(x) : null;
+        P[1].bump = str && amp ? (x) => amp * str.v.y * str.shape(x) : null;
+        P[2].bump = lean || (str && amp) ? (x) => (lean ? lean(x) : 0) + (str && amp ? amp * str.v.z * str.shape(x) : 0) : null;
+        bodies.clear();
+      };
+      for (let it = 0; it < LEAN_ITER; it++) {
+        const { worst, t0w, t1w, onFree, leg, tw } = scan();
         if (!worst) break;
         const mid = (t0w + t1w) / 2, half = Math.min(Math.max(LEAN_HALF, (t1w - t0w) / 2 + LEAN_HALF / 2), mid, Tend - mid);
         if (half < 0.08) break; // (botsing aan het begin of het einde: dat is A of B zelf, leunen helpt daar niet)
@@ -481,14 +518,50 @@ export const transitionMethods = {
           }
           return true;
         };
-        let a = Math.min(LEAN_MAX, A + LEAN_GAIN * worst);
+        let a = S ? A : Math.min(LEAN_MAX, A + LEAN_GAIN * worst); // (eenmaal herpositioneerd: niet meer bijleunen)
         while (a > A + 0.005 && !reachOk(a)) a = A + 0.7 * (a - A);
-        P[2].bump = applied; bodies.clear();
+        setBumps(applied, stretch, S);
         if (a > A + 0.005) {
           A = a; P[2].bump = applied = bump(A, mid, half); bodies.clear();
           planAll();
-          kp.lean = { A: +A.toFixed(3), D, mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
+          kp.lean = { A: +A.toFixed(3), D, S, mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
           continue;
+        }
+        // (1b) herpositioneren: het heupgewricht van het botsende been even van zijn enkel weg (been strekt), niet naar de wand
+        if (leg && this.fix.wall && (!onFree || leg !== free)) {
+          if (!stretch) {
+            const g = geo(leg, tw), v = g.R.clone().sub(g.E);
+            v.z = Math.max(v.z, 0);
+            if (v.lengthSq() > 1e-6) stretch = { v: v.normalize(), shape: bump(1, mid, half) };
+          }
+          if (stretch) {
+            const leanFn = applied;
+            const bodyOk = (s) => {
+              setBumps(leanFn, stretch, s);
+              for (let j = -2; j <= 2; j++) {
+                const tau = mid + (j * half) / 3, b = bodyT(tau);
+                for (const n of ['lh', 'rh']) {
+                  if (!holds[n] || n === free) continue;
+                  const w = wristTarget(holds[n], SIDE[n], shared[n]);
+                  if (b.sh[n].distanceTo(w) > this.seg[n][0] + this.seg[n][1] - LEAN_SLACK) return false;
+                }
+                for (const n of ['lf', 'rf']) {
+                  if (!holds[n] || n === free) continue;
+                  if (b.hip[n].distanceTo(geo(n, tau).E) > STRETCH_REACH * (this.seg[n][0] + this.seg[n][1])) return false;
+                }
+              }
+              return true;
+            };
+            let s = Math.min(STRETCH_MAX, S + STRETCH_GAIN * worst);
+            while (s > S + 0.005 && !bodyOk(s)) s = S + 0.7 * (s - S);
+            if (s > S + 0.005) {
+              S = s; setBumps(leanFn, stretch, S);
+              planAll();
+              kp.lean = { A: +A.toFixed(3), D, S: +S.toFixed(3), mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
+              continue;
+            }
+            setBumps(leanFn, stretch, S);
+          }
         }
         // (2) kan het lichaam niet verder leunen (armen al gestrekt) en is het de voet die verzet: zijn pad buigt even van de
         // wand weg en omlaag (been meer gestrekt, kleinere cirkel), zoals pathLift om grepen – zolang het been reikt
@@ -510,8 +583,44 @@ export const transitionMethods = {
         if (d <= D + 0.005) { legOk(D); break; }
         D = d; legOk(D);
         planAll();
-        kp.lean = { A: +A.toFixed(3), D: +D.toFixed(3), mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
+        kp.lean = { A: +A.toFixed(3), D: +D.toFixed(3), S: +S.toFixed(3), mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
       }
+    }
+    // Wat het plan (na leunen/herpositioneren) nog door de wand stuurt: hoe diep een worst (dij/scheen, bovenarm/onderarm) meer dan
+    // SAFE in de wand zou zitten, cm (0 = vrij) – zelfde maat als het vangnet per beeld (wallSafe), dat het opvangt.
+    // RigClimber.solveStanceNow probeert dan nog een stand zonder techniekwissel; tools/wallDiag.js telt het.
+    {
+      let miss = 0, leg = null;
+      for (const n of LIMBS) {
+        if (!kp.sw[n]) continue;
+        const [r1, r2] = isHand(n) ? [0.05, 0.04] : [0.075, 0.055];
+        for (let j = 0; j <= LEAN_N; j++) {
+          const o = midAt(n, (Tend * j) / LEAN_N);
+          const d = Math.max(wall.depth(o.R, o.K, r1) - SAFE, wall.depth(o.K, o.E, r2) - SAFE);
+          if (d > miss) { miss = d; leg = n; }
+        }
+      }
+      kp.wallMiss = +(100 * miss).toFixed(1);
+      kp.wallLeg = leg; // (welk ledemaat; RigClimber.solveStanceNow laat die voet dan eventueel pivoteren)
+    }
+    // Hoeveel graden het plan een gewricht voorbij het UITERSTE bereik stuurt (grootste over de geplande knie-/elleboogstanden op
+    // de J+1 tijdstippen; anatomy.js beyond, > TOL = onmogelijk). RigClimber.solveStanceNow: een extra poging mag het plan niet
+    // onmogelijk maken (Ninja seed 7 zet 13: "techniek houden" haalde de knie uit de wand maar ving hem in exorotatie +7° voorbij
+    // het uiterste, de hele rust lang).
+    {
+      let over = 0;
+      for (const n of LIMBS) {
+        if (!kp.sw[n]) continue;
+        const [l1, l2] = this.seg[n];
+        for (const tau of taus) {
+          const g = geo(n, tau), d = refOf(g.ax).applyAxisAngle(g.ax, trackAt(kp.sw[n].tr, tau));
+          if (straightArm(n, g)) d.negate();
+          const s = isHand(n) ? this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T, all: true, dirs: [d] })[0]
+            : this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs: [d] })[0];
+          over = Math.max(over, beyond(isHand(n) ? 'arm' : 'leg', s.angles));
+        }
+      }
+      kp.anatMiss = +over.toFixed(1);
     }
     kp.ms = +(performance.now() - t0).toFixed(1);
     kp.geo = geo; // (metingen: geplande ligging van gewricht en pols/enkel op tijd tau)

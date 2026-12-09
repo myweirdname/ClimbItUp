@@ -57,6 +57,12 @@ const _rf = new THREE.Vector3();
 const DEG30 = Math.PI / 6;
 const ASTEP = [0.08, 0.08, 0.06, 0.26];
 const STICK = BODIES.stick; // standaardlichaam (= het stokpoppetje, stickClimber.js)
+// Overgangscontrole (transition): tussenhoudingen van het bekken, en hoeveel standen (× 15°) een knie/elleboog per tussenhouding
+// mag verder draaien (het bekken draait mee, dus ook de standen t.o.v. het bekken)
+const TRANS_N = 6, TRANS_STEP = 2, ALL24 = (1 << 24) - 1;
+const _tp = new THREE.Vector3();
+const rot24 = (m, k) => ((m << k) | (m >>> (24 - k))) & ALL24;
+const spread = (m, k) => { let o = m; for (let i = 1; i <= k; i++) o |= rot24(m, i) | rot24(m, 24 - i); return o; };
 
 // Waar pols/enkel komt op deze greep (zie gripPoint in holds.js: zelfde punt als het zichtbare personage)
 export function contactPoint(hold, name) {
@@ -305,6 +311,36 @@ export class Rules {
     const p = V(b[0], b[1], b[2]);
     p.yaw = b[3]; p.viol = ev.viol; p.cost = base.cost; p.anat = base.anat;
     return { p, viol: ev.viol, base };
+  }
+
+  // ---------- Overgang (niets door de wand, 2026-12-09: ALLEEN GEMETEN, nog niet in check/beta.js) ----------
+  // Kan elk ledemaat dat blijft staan (zelfde greep vóór en na) zijn knie/elleboog van de houding vóór de zet naar de houding
+  // erna bewegen zonder door de wand, terwijl het bekken van plan(voor) naar plan(na) gaat? Per tussenhouding (TRANS_N, bekken
+  // lineair) de standen die haalbaar én vrij zijn (reach.js freeMask); van stand tot stand mag de knie TRANS_STEP standen (15°
+  // per stand) verder draaien. Geen aaneengesloten reeks = de knie moet ergens door de wand (of voorbij het bereik van de kaart).
+  // Geeft { ok, limb, at } (at = 0..1 waar het vastloopt). p0/p1 = plan van vóór/na (in check al uitgerekend).
+  transition(before, after, name, p0 = this.plan(before), p1 = this.plan(after)) {
+    if (p0.viol > 0 || p1.viol > 0) return { ok: true, skip: true };
+    const R = this.rb();
+    for (let i = 0; i < after.length; i++) {
+      const c = after[i];
+      if (c.name === name || !c.hold) continue;
+      const b = before.find((o) => o.name === c.name);
+      if (!b || b.hold !== c.hold) continue;
+      const map = isHand(c.name) ? R.arm : R.leg, s = SIDE[c.name];
+      const tx = c.pos.x + this.shareX(after, i), ty = c.pos.y, tz = c.pos.z;
+      let set = -1;
+      for (let k = 0; k <= TRANS_N; k++) {
+        const u = k / TRANS_N, yaw = p0.yaw + (p1.yaw - p0.yaw) * u;
+        _tp.set(p0.x + (p1.x - p0.x) * u, p0.y + (p1.y - p0.y) * u, p0.z + (p1.z - p0.z) * u);
+        const root = this.rootAt(c.name, _tp, yaw, _rf), cy = Math.cos(yaw), sy = Math.sin(yaw);
+        const dx = tx - root.x, dy = ty - root.y, dz = tz - root.z;
+        const m = map.freeMask(s * (dx * cy - dz * sy), dy, -dx * sy - dz * cy, s, cy, sy, root.z);
+        set = k ? spread(set, TRANS_STEP) & m : m;
+        if (!set) return { ok: false, limb: c.name, at: +u.toFixed(2) };
+      }
+    }
+    return { ok: true };
   }
 
   // ---------- Zetregel ----------

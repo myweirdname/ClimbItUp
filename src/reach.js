@@ -19,6 +19,7 @@
 // Hoe ver een ledemaat reikt, is exact (l1 + l2), niet uit de kaart.
 import { REACH_DATA } from './reachData.js';
 import { REFERENCE, ADULTS } from './bodies.js';
+import { KNEE_CLEAR, ELBOW_CLEAR } from './wallShape.js';
 
 export const SWIVELS = 24; // knie-/elleboogstanden per cel (om de 15°)
 const CS = new Float64Array(SWIVELS), SN = new Float64Array(SWIVELS);
@@ -26,7 +27,9 @@ for (let i = 0; i < SWIVELS; i++) { CS[i] = Math.cos((2 * Math.PI * i) / SWIVELS
 export const SWIVEL_ANGLE = (i) => (2 * Math.PI * i) / SWIVELS;
 
 // Knie minstens zo ver van de wand (zoals footStanceCost: p.z ≥ 0,1), elleboog zoals stance.js (E.z ≥ 0,07)
-export const CLEAR_Z = { leg: 0.1, arm: 0.07 };
+// knie/elleboog vrij van de wand: zelfde getallen als het lichaam (wallShape.js). De knie-afstand wordt hieronder rekenkundig
+// t.o.v. het VLAK z = 0 uitgerekend (snel); bij een wand met reliëf moet query() daar wall.dist van de knie vragen.
+export const CLEAR_Z = { leg: KNEE_CLEAR, arm: ELBOW_CLEAR };
 export const COST_K = 16;
 export const costByte = (c) => Math.min(255, Math.round(255 * (1 - Math.exp(-Math.max(0, c) / COST_K))));
 const COST_DEC = new Float64Array(256);
@@ -98,6 +101,37 @@ export class ReachMap {
     Q.why = 3;
     Q.excess = need - top; // zoveel komt de knie/elleboog (in de beste haalbare stand) te dicht bij de wand
     return -1;
+  }
+
+  // Welke knie-/elleboogstanden (bit b = stand b·15° rond de lijn gewricht → doel, zoals query) zijn haalbaar (in alle 8
+  // omliggende cellen) én vrij van de wand, voor doel (lat, up, fwd)? 0 = geen enkele (of buiten bereik). Zelfde rekenwerk als
+  // query; gebruikt door de overgangscontrole van de regels (rules.js transition: kan de knie van een staand been van stand A
+  // naar stand B zonder door de wand?).
+  freeMask(lat, up, fwd, s, cy, sy, rootZ) {
+    const d = Math.sqrt(lat * lat + up * up + fwd * fwd);
+    if (d > this.reach) return 0;
+    const k = 1 / this.scale, x = lat * k, y = up * k, z = fwd * k, st = this.step, n = this.n;
+    const gx = (x - this.o[0]) / st, gy = (y - this.o[1]) / st, gz = (z - this.o[2]) / st;
+    if (!(gx >= 0 && gy >= 0 && gz >= 0 && gx < n[0] - 1 && gy < n[1] - 1 && gz < n[2] - 1)) return 0;
+    const i = gx | 0, j = gy | 0, l = gz | 0;
+    const n2 = n[2], n12 = n[1] * n2, a = (i * n[1] + j) * n2 + l, M = this.mask;
+    const m = M[a] & M[a + 1] & M[a + n2] & M[a + n2 + 1] & M[a + n12] & M[a + n12 + 1] & M[a + n12 + n2] & M[a + n12 + n2 + 1];
+    if (!m) return 0;
+    const l1 = this.l1, l2 = this.l2, dd = Math.min(Math.max(d * k, Math.abs(l1 - l2) + 1e-3), l1 + l2 - 1e-3);
+    const ax = x / (d * k || 1), ay = y / (d * k || 1), az = z / (d * k || 1);
+    const along = (l1 * l1 - l2 * l2 + dd * dd) / (2 * dd), r = Math.sqrt(Math.max(l1 * l1 - along * along, 0));
+    let ux, uy, uz;
+    if (this.kind === 'leg') { ux = -az * ax; uy = -az * ay; uz = 1 - az * az; }
+    else { ux = ay * ax; uy = -1 + ay * ay; uz = ay * az; }
+    let un = Math.sqrt(ux * ux + uy * uy + uz * uz);
+    if (un < 1e-6) { ux = -az * ax; uy = -az * ay; uz = 1 - az * az; un = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1; }
+    ux /= un; uy /= un; uz /= un;
+    const vx = ay * uz - az * uy, vz = ax * uy - ay * ux;
+    const zl = -s * sy * this.scale, zf = -cy * this.scale;
+    const zc = rootZ + zl * ax * along + zf * az * along, z1 = r * (zl * ux + zf * uz), z2 = r * (zl * vx + zf * vz);
+    let out = 0;
+    for (let b = 0; b < SWIVELS; b++) if ((m >>> b) & 1 && zc + z1 * CS[b] + z2 * SN[b] >= this.clearZ) out |= 1 << b;
+    return out;
   }
 }
 

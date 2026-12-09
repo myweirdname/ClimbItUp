@@ -11,14 +11,19 @@
  * - De hand blijft binnen het bereik van onderarm en pols (anatomy.js handWithin/handFrom): een hand die vasthoudt draait
  *   niet op haar greep, een hand die verzet gaat in gewrichtsruimte van loslaten naar vastpakken (HAND_RATE).
  *
+ * - Vangnet (wallSafe, "niets door de wand"): zou dij/scheen (of bovenarm/onderarm) in de getoonde knie-/elleboogstand door
+ *   de wand gaan, dan neemt het ledemaat de dichtste vrije stand rond zijn as en volgt het daarna het plan weer, langs vrije
+ *   standen en hoogstens SAFE_RATE. Het telt mee in de meetlat (safetyNow): het mag niets verbergen.
+ *
  * Methoden van RigClimber (util.js addMethods): `this` is de klimmer. Houdt bij: swiv (knie-/elleboogrichting), ant
- * (voorkant van bovenarm/dij), krot (scheenbeendraaiing), lastAxis, handPrev, handWant, handWorld, gripOri.
+ * (voorkant van bovenarm/dij), krot (scheenbeendraaiing), lastAxis, handPrev, handWant, handWorld, gripOri, safeOn.
  */
 import * as THREE from 'three';
-import { WANT_W } from '../anatomy.js';
+import { WANT_W, TOL } from '../anatomy.js';
 import { GRIP_FINGERS, gripThumb } from '../rig.js';
 import { SIDE } from '../util.js';
 import { mj } from './transition.js';
+import { wall, SAFE } from '../wallShape.js';
 
 const DEG = THREE.MathUtils.degToRad;
 // Zonder geplande overgang (planKeys plant geen ledemaat als de stand geen knie-/elleboogdoel heeft, bv. hangen zonder
@@ -29,6 +34,10 @@ const PRO_SHARE = 0.5;           // deel van de pronatie/supinatie dat in het on
 // °/s: hoe snel pronatie en pols hoogstens draaien (in gewrichtsruimte: tussen twee standen binnen het bereik blijft de hand
 // binnen het bereik). Ruim onder wat een onderarm kan (een snelle pronatie haalt > 1000°/s), maar zonder sprong.
 const HAND_RATE = 300;
+// Vangnet: zo snel draait een knie/elleboog hoogstens langs vrije standen (°/s; zoals KEY_RATE van de geplande overgang),
+// standen om de SAFE_STEP° bekeken, grens tussen vrij en niet vrij daarna verfijnd (halveren)
+const SAFE_RATE = 360, SAFE_STEP = 5;
+const wrapPi = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 // Een richting loodrecht op v
 const perpOf = (v) => (Math.abs(v.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).cross(v).normalize();
 
@@ -52,6 +61,95 @@ export const limbMethods = {
     const ax = new THREE.Vector3().crossVectors(p, want);
     if (ax.lengthSq() < 1e-8) ax.copy(axis.lengthSq() > 1e-8 ? axis : perpOf(p)); // precies tegengesteld
     return p.applyAxisAngle(ax.normalize(), max).normalize();
+  },
+
+  // ---------- Vangnet: niets door de wand ----------
+  // Ledemaat n met gewricht R en pols/enkel E, getoonde knie-/elleboogrichting `want` (wereld; meestal het plan). Zitten de worsten
+  // R–knie (dikte r1) en knie–E (r2) dan niet meer dan SAFE in de wand, en greep het vangnet vorig beeld niet in: null (niets
+  // veranderd). Anders de richting die het lichaam dit beeld toont: vertrekt van hoe het ledemaat vorig beeld stond (swiv, geen
+  // sprong), naar het plan of – als dat door de wand gaat – de dichtste vrije stand ernaast, langs vrije standen en hoogstens
+  // SAFE_RATE (een knie die aan de ene kant de wand raakt, gaat niet door de wand naar de andere kant). Geen vrije weg: blijven
+  // aan de grens.
+  // Anatomie (2026-12-09): het vangnet kiest en passeert alleen standen BINNEN het menselijk bereik (beyondAt(dir) = graden
+  // voorbij het uiterste, ≤ TOL; anatomy.js beyond). Vroeger draaide het een knie "langs achter" naar de enige vrije stand (Ninja
+  // seed 7 zet 16: heup exorotatie +102° → endorotatie +109°). Geen stand die vrij én binnen bereik is: de stand binnen bereik
+  // die het minst diep in de wand zit (aanraken, desnoods iets erdoor – gemeld in safetyFallback); liever dat dan een onmogelijke
+  // heup of schouder.
+  wallSafe(n, R, E, want, r1, r2, dt, beyondAt = null) {
+    const [l1, l2] = this.seg[n], c = this.anat.circle(R, E, l1, l2);
+    if (c.r < 0.02 || !want) { this.safeOn[n] = false; return null; } // gestrekt: de knie/elleboog ligt vast
+    const ax = c.axis, u1 = perpOf(ax), u2 = new THREE.Vector3().crossVectors(ax, u1);
+    const dirAt = (a) => u1.clone().multiplyScalar(Math.cos(a)).addScaledVector(u2, Math.sin(a));
+    const depthAt = (a) => { const K = c.center.clone().addScaledVector(dirAt(a), c.r); return Math.max(wall.depth(R, K, r1), wall.depth(K, E, r2)); };
+    const free = (a) => depthAt(a) <= SAFE;
+    const cache = new Map();
+    const over = (a) => {
+      if (!beyondAt) return 0;
+      const key = Math.round(wrapPi(a) * 1e4);
+      if (!cache.has(key)) cache.set(key, beyondAt(dirAt(a)));
+      return cache.get(key);
+    };
+    const ok = (a) => free(a) && over(a) <= TOL;
+    const angOf = (d) => Math.atan2(d.dot(u2), d.dot(u1));
+    const phiP = angOf(want);
+    const okP = free(phiP); // (het plan zelf: alleen de wand – of het plan anatomisch goed is, beslist planKeys)
+    if (okP && !this.safeOn[n]) return null;
+    const prev = this.swiv[n], phiC = prev && Math.abs(prev.dot(ax)) < 0.999 ? angOf(prev) : phiP;
+    const st = (SAFE_STEP * Math.PI) / 180;
+    // verfijn de grens tussen a (vrij) en b (niet vrij)
+    const edge = (a, b) => { for (let i = 0; i < 10; i++) { const m = a + (b - a) / 2; if (ok(m)) a = m; else b = m; } return a; };
+    // doel: het plan, of de dichtste vrije stand naast het plan (beide kanten; wie vanuit de huidige stand vrij bereikbaar is wint)
+    const goals = [];
+    if (okP) goals.push(phiP);
+    else {
+      for (const s of [1, -1]) {
+        for (let k = 1; k * st <= Math.PI; k++) {
+          const a = phiP + s * k * st;
+          if (ok(a)) { goals.push(edge(a, a - s * st)); break; }
+        }
+      }
+    }
+    // nergens vrij én binnen bereik: binnen bereik de stand die het minst diep in de wand zit (geen stand binnen bereik: de minst
+    // onmogelijke, dan de minst diepe)
+    let fallback = null;
+    if (!goals.length) {
+      let bd = Infinity;
+      for (let k = 0; k * st < 2 * Math.PI; k++) {
+        const a = k * st, d = Math.max(0, over(a) - TOL) * 1e3 + depthAt(a);
+        if (d < bd) { bd = d; fallback = a; }
+      }
+      goals.push(fallback);
+    }
+    // vrije weg van phiC naar g (in richting s): alle tussenstanden vrij?
+    const freeArc = (from, len, s) => { for (let x = st; x < len; x += st) if (!ok(from + s * x)) return false; return true; };
+    let pick = null;
+    for (const g of goals) {
+      const d = wrapPi(g - phiC);
+      for (const [len, s] of [[Math.abs(d), Math.sign(d) || 1], [2 * Math.PI - Math.abs(d), -(Math.sign(d) || 1)]]) {
+        if (freeArc(phiC, len, s) && (!pick || len < pick.len)) pick = { g, len, s };
+      }
+    }
+    const max = (SAFE_RATE * Math.PI / 180) * dt;
+    let phi;
+    // het ledemaat staat nu zelf al in de wand (het lichaam bewoog): naar de vrije stand die het dichtst bij de huidige ligt (kleinste
+    // correctie); geen vrije weg naar het doel: blijven waar het vrij is (de grens) – pas als het plan weer bereikbaar is, verder
+    // (staat het ledemaat vrij maar voorbij het uiterste bereik – het lichaam bewoog –, dan draait het vloeiend, ≤ SAFE_RATE, naar
+    // die stand i.p.v. te springen: Megan seed 7 zet 3 sprong 65°; springen alleen uit de wand)
+    if (!ok(phiC)) {
+      phi = null;
+      let dir = 1;
+      for (let k = 1; k * st <= Math.PI && phi == null; k++) {
+        for (const s of [1, -1]) { const a = phiC + s * k * st; if (ok(a)) { phi = edge(a, a - s * st); dir = s; break; } }
+      }
+      if (phi == null) phi = goals[0];
+      else if (free(phiC) && Math.abs(wrapPi(phi - phiC)) > max && free(phiC + dir * max)) phi = phiC + dir * max;
+    } else if (!pick) phi = phiC;
+    else phi = pick.len <= max ? pick.g : phiC + pick.s * max;
+    // terug bij het plan: vangnet uit
+    if (okP && pick && pick.g === phiP && pick.len <= max) { this.safeOn[n] = false; return null; }
+    this.safeOn[n] = true;
+    if (fallback != null) this.safetyFallback++; // (meetlat: geen stand vrij én binnen bereik)
+    return dirAt(phi);
   },
 
   // Arm plaatsen uit de gekozen elleboogstand: bovenarm en onderarm rechtstreeks gericht (scharnier), een deel

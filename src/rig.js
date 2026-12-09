@@ -1,11 +1,12 @@
 // Herbruikbare stukken om een Mixamo-personage aan de wand te zetten:
 // two-bone IK, botsing met de wand, grip van de hand, voetplaatsing.
-// Wand = vlak z = 0, klimmer staat aan de +z kant en kijkt naar -z.
+// Wand = vlak z = 0 (wallShape.js), klimmer staat aan de +z kant en kijkt naar -z.
 // Gebruikt door de laatste stappen van de keten (stance.js, body/*.js, rigClimber.js): waar pols en enkel op een greep
 // komen (wristTarget, footTargets), botsingen (penetration), grip van de vingers, botnamen (findBones).
 import * as THREE from 'three';
 import { gripPoint, GRIP, HOLD_RADIUS } from './holds.js';
 import { segDist } from './util.js';
+import { wall } from './wallShape.js';
 
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _bq = new THREE.Quaternion();
 export const wp = (o) => o.getWorldPosition(new THREE.Vector3());
@@ -56,7 +57,7 @@ export function raiseClavicle(clav, bind, raise) {
 // Draai `bone` zodat `child` minstens op afstand minZ van de wand blijft.
 export function keepOut(bone, child, minZ) {
   const p = wp(bone), c = wp(child);
-  if (c.z >= minZ) return;
+  if (wall.dist(c) >= minZ) return; // (de draai hieronder rekent nog met het vlak z = 0)
   const len = p.distanceTo(c);
   const dz = minZ - p.z;
   const r = Math.sqrt(Math.max(len * len - dz * dz, 1e-6));
@@ -75,10 +76,10 @@ export function aim(bone, child, dir, amount = 1) {
 }
 
 // ---------- Botsingen lichaam ↔ wand en grepen ----------
-// Lichaamsdelen zijn "worsten" (lijnstuk + dikte), grepen bollen. Wand = vlak z = 0 (ruis tot ~0).
+// Lichaamsdelen zijn "worsten" (lijnstuk + dikte), grepen bollen. Wand: zie wallShape.js (nu het vlak z = 0).
 // Hoe diep steekt lijnstuk a-b (dikte r) in de wand en in een greep? skip = grepen die dit deel mag raken.
 export function penetration(a, b, r, holds, skip) {
-  const wall = Math.max(0, r - Math.min(a.z, b.z));
+  const wallD = wall.depth(a, b, r);
   let hold = 0;
   const loY = Math.min(a.y, b.y) - r - 0.1, hiY = Math.max(a.y, b.y) + r + 0.1;
   for (const h of holds) {
@@ -86,7 +87,7 @@ export function penetration(a, b, r, holds, skip) {
     const d = r + HOLD_RADIUS[h.type] - segDist(h.pos, a, b);
     if (d > hold) hold = d;
   }
-  return { wall, hold, depth: Math.max(wall, hold) };
+  return { wall: wallD, hold, depth: Math.max(wallD, hold) };
 }
 // De lichaamsdelen van een Mixamo-personage als worsten: [naam, begin, eind, dikte, ledemaat (of null)]
 export function bodySegments(B) {

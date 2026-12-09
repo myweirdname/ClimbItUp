@@ -155,6 +155,18 @@ export function bounds(part, a) {
     rot: { x: Math.abs(a.rot), hi: [nm + '.draaien', R.rot] },
   };
 }
+// Hoeveel graden ligt een ledemaatstand voorbij het UITERSTE bereik (grootste overschrijding over de gewrichten in `a`; hoeken
+// die ontbreken tellen niet). > TOL = "onmogelijk" volgens de meetlat (violations niveau 2). Los van de lenigheid: de uiterste
+// grens is wat een mens hoogstens kan. Gebruikt door het vangnet (body/limbs.js wallSafe): dat mag nooit een onmogelijke stand kiezen.
+export function beyond(part, a) {
+  let m = 0;
+  for (const b of Object.values(bounds(part, a))) {
+    if (!Number.isFinite(b.x)) continue;
+    if (b.hi) m = Math.max(m, b.x - b.hi[1][1]);
+    if (b.lo) m = Math.max(m, -b.x - b.lo[1][1]);
+  }
+  return m;
+}
 const SWIVEL_STEPS = 36;   // standen van elleboog/knie die we proberen (om de 10°)
 // Comfortabele heuprotatie: 20° exorotatie (heupen open). In ISB betekent dit wat de bedoeling altijd was: de
 // voorkant van de dij 20° naar buiten gedraaid (zittend: voet wat naar binnen). In staande stand vallen de oude

@@ -4,6 +4,7 @@
 // het lichaam iets doet wat een mens niet (graag) doet. Gescheiden voor "in rust" en "tijdens een zet".
 import * as THREE from 'three';
 import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/rig.js';
+import { TOUCH } from '../src/wallShape.js';
 import { LIMBS, isHand } from '../src/rules.js';
 import { TOL, jointCost, HIP_ROT_MID } from '../src/anatomy.js';
 import { solveStance } from '../src/stance.js';
@@ -67,17 +68,21 @@ export function measure(c, prevQ, prevHip) {
   }
   // Botsingen: welk lichaamsdeel steekt het diepst in een greep of de wand (cm)
   const holds = game.wall.holds;
-  let thruHold = 0, thruWall = 0, holdPart = '';
+  let thruHold = 0, thruWall = 0, holdPart = '', wallPart = '';
   for (const [name, a, b, r, limb] of bodySegments(B)) {
     const l = limb && c.limbs[limb];
     const skip = l ? [l.hold, l.move && l.move.hold, l.move && l.move.fromHold].filter(Boolean) : null;
     const p = penetration(a, b, r, holds, skip);
     if (p.hold > thruHold) { thruHold = p.hold; holdPart = name; }
-    thruWall = Math.max(thruWall, p.wall);
+    if (p.wall > thruWall) { thruWall = p.wall; wallPart = name; }
   }
   out.thruHold = thruHold;
   out.thruWall = thruWall;
   out.holdPart = holdPart;
+  out.wallPart = wallPart;
+  // vangnet per beeld (niets door de wand): hoeveel ledematen namen dit beeld een andere knie-/elleboogstand dan gepland
+  out.safety = c.safetyNow || 0;
+  out.safetyFb = c.safetyFallback || 0; // waarvan zonder stand die vrij én binnen het menselijk bereik is
   // Eigen lichaam (audit stap 5, C2): kleinste asafstand (lijnstuk tot lijnstuk) been–been (dij, scheen, voet), onderarm–dij,
   // onderarm–onderarm. Zelfde maat als tools/regress.js (d). Twee voeten op één greep: apart (benen raken dan normaal).
   {
@@ -176,6 +181,10 @@ const CHECKS = {
   lichaamSchokt: (m) => m.hipJerk > 0.012, // snelheid verandert > 0,36 m/s in één beeld (1/30 s)
   doorGreep: (m) => m.thruHold > 0.02,   // lichaamsdeel > 2 cm in een greep
   doorWand: (m) => m.thruWall > 0.02,    // lichaamsdeel > 2 cm in de wand
+  // niets door de wand (beslissing gebruiker 2026-12-08): aanraken mag, een lichaamsdeel (worst met zijn dikte) dat meer dan
+  // TOUCH (1 cm indrukking, wallShape.js) in de wand zit = fout. Doel 0.
+  erdoorWand: (m) => m.thruWall > TOUCH,
+  vangnet: (m) => m.safety > 0,          // het vangnet per beeld moest ingrijpen (telt mee: het mag niets verbergen)
   // eigen lichaam (audit stap 5): asafstand < 3 cm = echt door elkaar (zoals tools/regress.js (d))
   beenDoorBeen: (m) => !m.feetShared && m.legAx < SELF_AX,
   beenDoorBeenSamen: (m) => m.feetShared && m.legAx < SELF_AX, // twee voeten op één greep (apart: benen raken dan normaal)
@@ -234,6 +243,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   const worst = {}, popBones = {}, hitParts = {}, rom = {};
   const legs = { frames: 0, dij100: 0, enkelBoven: 0 }, hipZ = [];
   const byMove = new Map(); // per zet het slechtste beeld (voor het raster)
+  // door de wand (0 tolerantie): per fase beelden, diepte voorbij TOUCH × duur (cm·s), diepste, welk deel, welke zetten
+  const erdoor = {};
+  for (const ph of ['rust', 'zet']) erdoor[ph] = { beelden: 0, cms: 0, diepsteCm: 0, diepsteZet: null, delen: {}, zetten: [], vangnet: 0, vangnetGrens: 0 };
   const stances = { n: 0, onmogelijk: 0, extreem: 0, eigen: 0, kikker: 0, kikkerOnm: 0, kikkerEigen: 0, waar: [],
     // apart: standen met een enkel boven het heupgewricht (spelregel FOOT_ABOVE_HIP = stap 4) en zonder
     hoog: 0, hoogOnm: 0, laagOnm: 0, laagWaar: [],
@@ -300,6 +312,15 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     t.frames++;
     if (m.pop > 20) popBones[m.popBone] = (popBones[m.popBone] || 0) + 1;
     if (m.thruHold > 0.02) hitParts[m.holdPart] = (hitParts[m.holdPart] || 0) + 1;
+    if (m.safety) erdoor[phase].vangnet++;
+    if (m.safetyFb) erdoor[phase].vangnetGrens++;
+    if (m.thruWall > TOUCH) {
+      const e = erdoor[phase], cm = (m.thruWall - TOUCH) * 100;
+      e.beelden++; e.cms += cm * dt;
+      e.delen[m.wallPart] = (e.delen[m.wallPart] || 0) + 1;
+      if (cm > e.diepsteCm) { e.diepsteCm = cm; e.diepsteZet = i; }
+      if (e.zetten.length < 12 && !e.zetten.includes(i)) e.zetten.push(i);
+    }
     const seen = new Set(), seenU = new Set(); // links en rechts samen: % beelden waarin dat gewricht te ver gaat
     for (const [name, over, level] of m.rom) {
       const k = name.replace(/^(lh|rh|lf|rf)\./, '');
@@ -418,8 +439,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       .filter((z) => z.zetOnm + z.rustOnm + z.omklap > 0)
       .map((z) => `zet ${z.zet} ${z.ledemaat} ${z.techVoor}→${z.techNa}: onmogelijk ${z.zetOnm}/${z.zetBeelden} zet, ${z.rustOnm} rust; omklap ${z.omklap}, terug ${z.terug}`),
   };
+  for (const e of Object.values(erdoor)) { e.cms = +e.cms.toFixed(2); e.diepsteCm = +e.diepsteCm.toFixed(2); }
   return {
-    personage: key, gouden, beelden: frames, rust: pct(tally.rust), zet: pct(tally.zet), ernst,
+    personage: key, gouden, beelden: frames, rust: pct(tally.rust), zet: pct(tally.zet), ernst, erdoor,
     standen: { aantal: stances.n, onmogelijkPct: +(100 * stances.onmogelijk / Math.max(stances.n, 1)).toFixed(1),
       extreemPct: +(100 * stances.extreem / Math.max(stances.n, 1)).toFixed(1), lenig: L,
       voorbijEigenPct: +(100 * stances.eigen / Math.max(stances.n, 1)).toFixed(1),
@@ -454,6 +476,8 @@ export function kort(r) {
     knieAchterstevoren: rz('knieAchterstevoren'), armDoorRomp: rz('armDoorRomp'), doorWand: rz('doorWand'),
     doorGreep: rz('doorGreep'), knieInWand: rz('knieInWand'), beenDoorBeen: rz('beenDoorBeen'), beenDoorBeenSamen: rz('beenDoorBeenSamen'),
     onderarmDoorDij: rz('onderarmDoorDij'), onderarmen: rz('onderarmen'), verspringen: rz('verspringen'), schokt: rz('lichaamSchokt'),
+    erdoorWand: r.erdoor && `${r.erdoor.rust.beelden}/${r.erdoor.zet.beelden} beelden, ${r.erdoor.rust.cms}/${r.erdoor.zet.cms} cm·s, diepst ${Math.max(r.erdoor.rust.diepsteCm, r.erdoor.zet.diepsteCm)} cm`,
+    vangnet: r.erdoor && `${r.erdoor.rust.vangnet}/${r.erdoor.zet.vangnet} beelden (zonder vrije stand binnen bereik ${r.erdoor.rust.vangnetGrens}/${r.erdoor.zet.vangnetGrens})`,
     heupWand: r.heupWandCm, slechtste: r.slechtste.slice(0, 3).map((x) => `zet ${x.zet} ${x.fase} ${x.score}: ${x.waarom}`),
     bewegen: r.bewegen && { sprongen: `${r.bewegen.sprongen} (max ${r.bewegen.sprongMax}°)`, knie: r.bewegen.knieMax, elleboog: r.bewegen.elleboogMax,
       bekken: r.bewegen.bekkenMax, omklap: r.bewegen.zettenMetOmklap, terug: r.bewegen.zettenMetTerugdraaien, zetten: r.bewegen.zetten },

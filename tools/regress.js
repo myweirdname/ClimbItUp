@@ -29,6 +29,7 @@ import { StickClimber } from '../src/stickClimber.js';
 import { wp, bodySegments, penetration } from '../src/rig.js';
 import { VERSION } from '../src/version.js';
 import { segSeg } from '../src/util.js';
+import { TOUCH } from '../src/wallShape.js';
 import * as RG from './rulesGap.js';
 import * as AT from './anatomyTest.js';
 import * as PA from './poseAudit.js';
@@ -59,6 +60,7 @@ export const GRENS = {
   bekken: 100,          // bekken hoogstens 100°/s (absoluut)
   botsing: 0.3,         // door wand / knie in wand / door greep, rust en zet: +0,3 punt
   contactCm: 0.2,       // hand/voet ↔ greep (cm), absoluut
+  erdoor: 0,            // beelden met een lichaamsdeel > TOUCH (1 cm) in de wand, rust en zet: 0 (absoluut, "niets door de wand")
 };
 
 // ---------- Kleine rekenhulpjes ----------
@@ -80,7 +82,8 @@ const PEN = 0.02, AX = 0.03, AX6 = 0.06; // indringing > 2 cm; asafstand < 3 cm 
 function newSelf() {
   const cat = () => ({ n: 0, benenPen: 0, benenAx3: 0, benenAx6: 0, armDijPen: 0, armDijAx3: 0, armArmPen: 0, armArmAx3: 0 });
   return { rust: cat(), zet: cat(), samen: cat(), alle: cat(), benenMin: { d: 9, zet: null }, armDijMin: { d: 9, zet: null }, armArmMin: { d: 9, zet: null },
-    wandCms: 0, greepCms: 0, knieMin: { z: 9, zet: null }, knieAchterWand: 0, episodes: [], ep: null };
+    wandCms: 0, greepCms: 0, knieMin: { z: 9, zet: null }, knieAchterWand: 0, episodes: [], ep: null,
+    erdoor: { rust: 0, zet: 0 }, erdoorDiep: { cm: 0, zet: null, deel: '' }, vangnet: { rust: 0, zet: 0 }, vangnetGrens: { rust: 0, zet: 0 } };
 }
 function selfFrame(S, c, holds, phase, zet) {
   const B = c.B;
@@ -126,7 +129,17 @@ function selfFrame(S, c, holds, phase, zet) {
     if (p.wall > wall) { wall = p.wall; if (p.wall >= hold) part = name; }
     if (p.hold > hold) { hold = p.hold; if (p.hold >= wall) part = name; }
   }
-  S.wandCms += Math.max(0, wall - 0.01) * 100 * DT;
+  S.wandCms += Math.max(0, wall - TOUCH) * 100 * DT;
+  // niets door de wand (0 tolerantie): beelden met een deel > TOUCH in de wand, apart rust / zet (incl. voeten samen)
+  {
+    const ph = phase === 'zet' ? 'zet' : 'rust';
+    if (wall > TOUCH) {
+      S.erdoor[ph]++;
+      if (wall - TOUCH > S.erdoorDiep.cm / 100) S.erdoorDiep = { cm: r2(100 * (wall - TOUCH)), zet, deel: part };
+    }
+    if (c.safetyNow) S.vangnet[ph]++;
+    if (c.safetyFallback) S.vangnetGrens[ph]++;
+  }
   S.greepCms += Math.max(0, hold - 0.01) * 100 * DT;
   for (const K of [L[1], Rr[1]]) {
     if (K.z < S.knieMin.z) S.knieMin = { z: K.z, zet };
@@ -152,6 +165,7 @@ function selfSummary(S) {
     armArmMinCm: { cm: r2(100 * S.armArmMin.d), zet: S.armArmMin.zet },
     wandCms: r2(S.wandCms), greepCms: r2(S.greepCms), knieMinCm: { cm: r2(100 * S.knieMin.z), zet: S.knieMin.zet },
     knieAchterWandBeelden: S.knieAchterWand, botsingen: ep.length,
+    erdoor: S.erdoor, erdoorDiep: S.erdoorDiep, vangnet: S.vangnet, vangnetGrens: S.vangnetGrens,
     ergste: ep.slice(0, 5).map((e) => ({ zet: e.zet, deel: e.deel, maxCm: r2(e.maxCm), beelden: e.beelden, cms: r2(e.cms) })),
   };
 }
@@ -259,6 +273,10 @@ async function auditOne(file, wall) {
       // eigen lichaam (audit stap 5): as < 3 cm, in de meetlat zelf
       beenDoorBeenRust: r.rust.beenDoorBeen, beenDoorBeenZet: r.zet.beenDoorBeen,
       onderarmDoorDijRust: r.rust.onderarmDoorDij, onderarmDoorDijZet: r.zet.onderarmDoorDij,
+      // niets door de wand (0 tolerantie, aanraken ≤ TOUCH mag): beelden en cm·s, en hoe vaak het vangnet ingreep
+      erdoorRust: r.erdoor.rust.beelden, erdoorZet: r.erdoor.zet.beelden, erdoorCms: r2(r.erdoor.rust.cms + r.erdoor.zet.cms),
+      erdoorDiepCm: Math.max(r.erdoor.rust.diepsteCm, r.erdoor.zet.diepsteCm), vangnetRust: r.erdoor.rust.vangnet, vangnetZet: r.erdoor.zet.vangnet,
+      vangnetGrensRust: r.erdoor.rust.vangnetGrens, vangnetGrensZet: r.erdoor.zet.vangnetGrens,
       kort: PA.kort(r),
     };
   } finally { Object.assign(g, keep); }
@@ -425,6 +443,11 @@ export function compare(cur, base) {
       rel(`${regel} rust %`, k + 'Rust', GRENS.botsing);
       rel(`${regel} zet %`, k + 'Zet', GRENS.botsing);
     }
+    abs('erdoor wand rust (beelden > 1 cm)', 'erdoorRust', GRENS.erdoor);
+    abs('erdoor wand zet (beelden > 1 cm)', 'erdoorZet', GRENS.erdoor);
+    row('c meetlat', `${who}: erdoor cm·s / diepst cm`, b && `${b.erdoorCms} / ${b.erdoorDiepCm}`, `${m.erdoorCms} / ${m.erdoorDiepCm}`, 'meten', 'INFO');
+    row('c meetlat', `${who}: vangnet rust/zet beelden`, b && `${b.vangnetRust}/${b.vangnetZet}`, `${m.vangnetRust}/${m.vangnetZet}`, 'meten (telt mee)', 'INFO');
+    row('c meetlat', `${who}: vangnet zonder vrije stand binnen bereik`, b && b.vangnetGrensRust != null ? `${b.vangnetGrensRust}/${b.vangnetGrensZet}` : null, `${m.vangnetGrensRust}/${m.vangnetGrensZet}`, 'meten', 'INFO');
   }
   // (e)
   const sp = Object.values(cur.spel);
@@ -466,6 +489,10 @@ export function compare(cur, base) {
     row('d nieuw', `${who} s7: onderarm`, fa(b), fa(e), 'meten', 'INFO');
     const wb = (x) => x && `wand ${x.wandCms} cm·s, greep ${x.greepCms} cm·s, diepste knie ${x.knieMinCm.cm} cm (zet ${x.knieMinCm.zet}), knie achter wand ${x.knieAchterWandBeelden} b.`;
     row('d nieuw', `${who} s7: wand/greep`, wb(b), wb(e), 'meten', 'INFO');
+    if (e.erdoor) {
+      const eb = (x) => x?.erdoor && `${x.erdoor.rust}/${x.erdoor.zet} b. (diepst ${x.erdoorDiep.cm} cm ${x.erdoorDiep.deel} zet ${x.erdoorDiep.zet}); vangnet ${x.vangnet.rust}/${x.vangnet.zet} (grens ${x.vangnetGrens?.rust ?? '-'}/${x.vangnetGrens?.zet ?? '-'})`;
+      row('d nieuw', `${who} s7: erdoor wand rust/zet`, eb(b), eb(e), '0 / 0', e.erdoor.rust + e.erdoor.zet <= GRENS.erdoor ? 'GROEN' : 'ROOD');
+    }
   }
   // (f) alleen ter info
   for (const [f, t] of Object.entries(cur.eersteBeeld || {})) {

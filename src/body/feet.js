@@ -14,6 +14,7 @@
  */
 import * as THREE from 'three';
 import { footTargets, penetration, wp } from '../rig.js';
+import { wall, KNEE_CLEAR } from '../wallShape.js';
 import { SIDE } from '../util.js';
 import { trackAt, pathLift, FOOT_ARC } from './transition.js';
 import { TWIST_RATE } from './limbs.js';
@@ -75,7 +76,7 @@ export const feetMethods = {
     const [l1, l2] = this.seg[n], own = [hold];
     ft = ft || footTargets(hold, SIDE[n], shared, psi, this.footSize);
     const A = ft.ankle;
-    const clear = (p) => p.z >= 0.1 && penetration(H, p, 0.075, holds).depth < 0.015 &&
+    const clear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(H, p, 0.075, holds).depth < 0.015 &&
       penetration(p, A, 0.055, holds, own).depth < 0.015;
     const want = ft.toe.clone().sub(A).normalize();
     const h = hist || { prev: null, prevAnt: null };
@@ -92,7 +93,7 @@ export const feetMethods = {
   // steiler (steepen); dan kan de enkel (dorsaal/plantair, voet in/uit t.o.v. het scheenbeen van deze beenstand) buiten
   // zijn bereik gaan. Zelfde straf als jointCost buiten de grens.
   steepCost(n, A, sol) {
-    const st = steepen(A.z, sol.toe, this.footSize.len);
+    const st = steepen(wall.dist(A), sol.toe, this.footSize.len);
     if (!st || !sol.sd) return 0;
     const an = this.anat, z = an.zero[n], k = DEG(sol.krot), t = st.d;
     const as = sol.refS.clone().multiplyScalar(Math.cos(k)).addScaledVector(sol.medS, Math.sin(k));
@@ -114,7 +115,7 @@ export const feetMethods = {
     this.footPrev[n] = d.clone();
     const a = wp(foot), L = a.distanceTo(wp(toe));
     // steiler zetten (hiel hoger), in dezelfde richting in het wandvlak (zie steepen)
-    const st = steepen(a.z, d, L, this.flatPrev[n]);
+    const st = steepen(wall.dist(a), d, L, this.flatPrev[n]);
     if (st) { this.flatPrev[n] = st.f.clone(); d.copy(st.d); }
     this.anat.setFrame(foot, d, this.anat.axes(B[n][1]).r, 'r');
   },

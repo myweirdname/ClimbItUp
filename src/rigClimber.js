@@ -26,13 +26,14 @@ import { Climber } from './climber.js';
 import { LIMBS, isHand } from './rules.js';
 import { BODIES } from './bodies.js';
 import { enableDQS } from './dqs.js';
-import { Anatomy, LIM, LENIG } from './anatomy.js';
+import { Anatomy, LIM, LENIG, beyond, TOL } from './anatomy.js';
 import {
   wp, keepOut, wristTarget, footTargets, findBones, grip, raiseClavicle, rotateWorld, penetration,
-  GRIP_FINGERS, gripThumb, footSize,
+  GRIP_FINGERS, gripThumb, footSize, FOOT_VARIANTS,
 } from './rig.js';
 import { measureTorso, solveStance, bodyAt, frameTurn, NEUTRAL, HIP_Z } from './stance.js';
 import { SIDE, PAIR, segDist, smoothDamp1, addMethods } from './util.js';
+import { wall, KNEE_CLEAR, ELBOW_CLEAR } from './wallShape.js';
 import { transitionMethods, PREP, HAND_ARC, FOOT_ARC, PATH_HARD, pathLift, mj, slerpVec } from './body/transition.js';
 import { feetMethods } from './body/feet.js';
 import { limbMethods } from './body/limbs.js';
@@ -47,6 +48,8 @@ const YAW = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 
 const DEG = THREE.MathUtils.degToRad;
 // Houding (bekken, rug, voetstand, knie-/elleboogdoel) wordt per stand opgelost (stance.js), niet per beeld.
 const STANCE_REDECIDE = 0.1; // m: binnen dezelfde stand opnieuw oplossen als het heupdoel zoveel verschoof (pijltjes)
+// draaibereik (graden) van de technieken van stance.js (TECH.front = 15°, bekken draait hoogstens 60°)
+const TECH_YAW = { frontaal: [-15, 15], 'rechts in': [15, 60], 'links in': [-60, -15] };
 const fbxLoader = new FBXLoader();
 const gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
@@ -59,8 +62,13 @@ export class RigClimber extends Climber {
     // Losse lichaamsregels (aan/uit om voor/na te kunnen meten met tools/poseAudit.js). Het hoofdpad staat altijd aan:
     // houding per stand (stance.js: bekken, rug, voetstand, knie/elleboog) en geplande overgangen (planKeys).
     // clav: sleutelbeen mee omhoog/naar voren; dqs: huid met dual quaternions; torso: rug/nek actief i.p.v. de slappe
-    // animatie; look: hoofd kijkt naar de greep; space: lichaam leunt van de wand weg als er nog iets botst (makeSpace)
-    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true };
+    // animatie; look: hoofd kijkt naar de greep; space: lichaam leunt van de wand weg als er nog iets botst (makeSpace);
+    // wall: niets door de wand – herpositioneren in planKeys, techniek houden als een wissel de knie door de wand stuurt
+    // (solveStanceNow) en het vangnet per beeld (wallSafe in body/limbs.js); uit = exact stap 5 (voor A/B-metingen)
+    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, wall: true };
+    this.safeOn = {};      // vangnet per ledemaat actief (wallSafe)
+    this.safetyNow = 0;    // hoeveel ledematen het vangnet dit beeld bijstuurde (meetlat)
+    this.safetyFallback = 0; // waarvan zonder stand die vrij én binnen het menselijk bereik is (wallSafe)
     this.keyPlan = null;   // geplande overgang (planKeys)
     this.keyTau = 0;       // tijd binnen die overgang (s)
     this.lastAxis = {};    // lijn gewricht → pols/enkel van het vorige beeld (bij this.swiv)
@@ -166,6 +174,7 @@ export class RigClimber extends Climber {
     super.reset(start);
     this.swiv = {};
     this.krot = {};
+    this.safeOn = {};
     this.toePrev = {};
     this.flatPrev = {};
     this.footPrev = {};
@@ -300,8 +309,8 @@ export class RigClimber extends Climber {
     ch.position.z += pz + this.bodyOut - hp.z;
     ch.updateMatrixWorld(true);
     let push = 0;
-    for (const [bone, minZ] of B.body) push = Math.max(push, minZ - wp(bone).z);
-    if (push > 0) { ch.position.z += push; ch.updateMatrixWorld(true); }
+    for (const [bone, minZ] of B.body) push = Math.max(push, minZ - wall.dist(wp(bone)));
+    if (push > 0) { ch.position.addScaledVector(wall.normal(wp(B.hips)), push); ch.updateMatrixWorld(true); }
 
     // Doelen per ledemaat: op de greep, of onderweg in een boog van de wand af
     const goal = {};
@@ -360,10 +369,12 @@ export class RigClimber extends Climber {
     // Romp als lijn heup→nek (dikte ±0,12 m): armen mogen daar niet door, en ook niet door grepen
     const torsoA = wp(B.hips), torsoB = wp(B.neck || B.body[2][0]);
     const holds = this.obstacles;
+    this.safetyNow = 0;
+    this.safetyFallback = 0;
     const own = (n) => { const l = this.limbs[n]; return [l.hold, l.move && l.move.hold, l.move && l.move.fromHold].filter(Boolean); };
     const armClear = (n, p) => {
       const sh = wp(B[n][0]), wr = goal[n].wrist;
-      return p.z >= 0.07 && segDist(p, torsoA, torsoB) >= 0.15 &&
+      return wall.dist(p) >= ELBOW_CLEAR && segDist(p, torsoA, torsoB) >= 0.15 &&
         segDist(sh.clone().lerp(p, 0.5), torsoA, torsoB) >= 0.15 && segDist(p.clone().lerp(wr, 0.5), torsoA, torsoB) >= 0.14 &&
         penetration(sh, p, 0.05, holds).depth < 0.015 && penetration(p, wr, 0.04, holds, own(n)).depth < 0.015;
     };
@@ -396,10 +407,20 @@ export class RigClimber extends Climber {
       const S = wp(B[n][0]), [l1, l2] = this.seg[n];
       // De elleboog volgt de geplande stand (planKeys); zonder plan (bv. hangen zonder voeten) een keuze per beeld
       const kd = this.keyDir(n, S, goal[n].wrist);
-      const sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), kd
+      let sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), kd
         ? { l1, l2, clear: (p) => armClear(n, p), dirs: [kd] }
         : { l1, l2, clear: (p) => armClear(n, p), prev: this.swiv[n], prevAnt: this.ant[n], ...this.wantOf(n) });
-      if (sol) this.placeArm(n, S, goal[n].wrist, sol, dt, !!kd);
+      let planned = !!kd;
+      // vangnet: elleboog/arm niet door de wand (zie wallSafe)
+      // (anatomisch: het vangnet kiest geen elleboogstand voorbij het uiterste bereik van schouder/elleboog/hand)
+      const armBeyond = (d) => beyond('arm', this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, dirs: [d], all: true })[0].angles);
+      const safe = sol && this.fix.wall ? this.wallSafe(n, S, goal[n].wrist, (sol.via || sol).dir, 0.05, 0.04, dt, armBeyond) : null;
+      if (safe) {
+        sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, clear: (p) => armClear(n, p), dirs: [safe] });
+        planned = true;
+        this.safetyNow++;
+      }
+      if (sol) this.placeArm(n, S, goal[n].wrist, sol, dt, planned);
     }
 
     // Benen: voet op de greep. De klimmer kijkt naar de wand, dus een knie buigt anatomisch naar de wand toe;
@@ -410,15 +431,25 @@ export class RigClimber extends Climber {
         // Knie en voet volgens het gewrichtsmodel: heup, knie (scheenbeendraaiing) en enkel binnen het menselijk
         // bereik, knie vrij van de wand, dij en scheen niet door een greep (de eigen voetgreep mag).
         const hipJ = wp(up), ankle = goal[n].ankle, [l1, l2] = this.seg[n];
-        const legClear = (p) => p.z >= 0.1 && penetration(hipJ, p, 0.075, holds).depth < 0.015 &&
+        const legClear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(hipJ, p, 0.075, holds).depth < 0.015 &&
           penetration(p, ankle, 0.055, holds, own(n)).depth < 0.015;
         const toeDir = goal[n].toe.clone().sub(ankle).normalize();
         // De knie volgt de geplande stand (planKeys); zonder plan (bv. een voet die net op de wand komt na hangen) een
         // keuze per beeld (solveLeg geeft altijd een stand)
         const kd = this.keyDir(n, hipJ, ankle);
-        const sol = this.anat.solveLeg(n, hipJ, ankle, toeDir, kd ? { l1, l2, clear: legClear, dirs: [kd] }
+        let sol = this.anat.solveLeg(n, hipJ, ankle, toeDir, kd ? { l1, l2, clear: legClear, dirs: [kd] }
           : { l1, l2, clear: legClear, prev: this.swiv[n], prevAnt: this.ant[n], ...this.wantOf(n), pathHard: PATH_HARD });
-        this.placeLeg(n, hipJ, ankle, sol, dt, !!kd);
+        let planned = !!kd;
+        // vangnet: dij en scheen niet door de wand (zie wallSafe)
+        // (anatomisch: het vangnet kiest geen kniestand voorbij het uiterste bereik van heup/knie)
+        const legBeyond = (d) => beyond('leg', this.anat.solveLeg(n, hipJ, ankle, toeDir, { l1, l2, dirs: [d], all: true })[0].angles);
+        const safe = this.fix.wall ? this.wallSafe(n, hipJ, ankle, (sol.via || sol).dir, 0.075, 0.055, dt, legBeyond) : null;
+        if (safe) {
+          sol = this.anat.solveLeg(n, hipJ, ankle, toeDir, { l1, l2, clear: legClear, dirs: [safe] });
+          planned = true;
+          this.safetyNow++;
+        }
+        this.placeLeg(n, hipJ, ankle, sol, dt, planned);
         this.placeFoot(n, (sol.via || sol).toe, dt, !!kd);
       } else {
         keepOut(up, low, 0.12);
@@ -480,10 +511,57 @@ export class RigClimber extends Climber {
       return;
     }
     const prev = this.stance && this.stance.tech !== 'hangen' ? this.stance.par : null;
+    const techA = this.stance ? this.stance.tech : null;
     const S = { holds, shared, cur, hist, pathHard: PATH_HARD, prev, hip: this.hipTarget.clone() };
     this.stance = solveStance(this, S);
     if (this.stanceProbe) this.stanceProbe(S, this.stance); // metingen (tools/poseAudit.js): zelfde invoer opnieuw oplossen
+    const mv = this.stanceMove, fresh = mv && mv.keyFresh;
+    // (het plan dat nu loopt: elke extra poging hieronder moet daar vertrekken – planKeys leest de huidige voetstand uit
+    // this.keyPlan op this.keyTau; met het plan van de vorige poging las hij diens eindstand: voet sprong 55° in één beeld)
+    const kpNow = this.keyPlan;
     this.planKeys(holds, shared);
+    // Niets door de wand: stuurt het plan een knie/elleboog toch door de wand (ook na leunen en herpositioneren in planKeys), dan
+    // dezelfde stand opnieuw oplossen met andere keuzes en de beste nemen (minst door de wand; eerste die vrij is wint):
+    //  - de techniek van nu houden (geen wissel, bv. frontaal → links in) – dat lost het meeste op;
+    //  - de staande voet die botst anders op zijn greep laten staan (tenen / binnenkant / buitenkant: de voet pivoteert tijdens de
+    //    overgang, zoals een klimmer die eerst zijn voet draait en dan zijn knie laat vallen), met of zonder wissel.
+    // (Alleen in de zeldzame zetten waar het plan niet vrij is: ±2% van de zetten, elk ±75 ms per poging.)
+    const kp = this.keyPlan;
+    if (this.fix.wall && kp && kp.wallMiss > 0 && this.stance.tech !== 'hangen') {
+      const first = { stance: this.stance, kp, dip: mv && mv.dip, detour: mv && mv.detour };
+      let best = first;
+      const tries = [];
+      const sw = techA && TECH_YAW[techA] && this.stance.tech !== techA;
+      if (sw) tries.push({ yawLim: TECH_YAW[techA], why: `techniek ${techA}` });
+      const L = kp.wallLeg;
+      if (L && !isHand(L) && holds[L] && !shared[L] && this.footSize && (!mv || this.limbs[L].move !== mv)) {
+        for (const [name, psi] of Object.entries(FOOT_VARIANTS)) {
+          if (psi === this.stance.feet[L]) continue;
+          tries.push({ feet: { [L]: [psi] }, why: `${L} ${name}` });
+          if (sw) tries.push({ feet: { [L]: [psi] }, yawLim: TECH_YAW[techA], why: `${L} ${name} + techniek ${techA}` });
+        }
+      }
+      for (const t of tries) {
+        if (best.kp.wallMiss <= 0) break;
+        this.stance = solveStance(this, t.feet ? { ...S, feetVars: t.feet } : S, t.yawLim ? { yawLim: t.yawLim } : {});
+        if (mv) { mv.keyFresh = fresh; mv.dip = null; }
+        this.keyPlan = kpNow;
+        this.planKeys(holds, shared);
+        // (een poging wint alleen als ze duidelijk helpt: minstens de helft minder door de wand. Ninja seed 7 zet 14: 18,3 → 17,1 cm
+        // met de voet 150° gedraaid (binnenkant → buitenkant) – het vangnet moest toch ingrijpen en de draaiende voet sprong 70°)
+        // (en ze mag het plan niet onmogelijk maken: geen knie/elleboog verder voorbij het uiterste bereik dan het eerste plan, met de
+        // speling TOL van de meetlat – Ninja seed 7 zet 13)
+        if (this.keyPlan && this.keyPlan.wallMiss < Math.min(best.kp.wallMiss, kp.wallMiss / 2) &&
+          this.keyPlan.anatMiss <= Math.max(TOL, kp.anatMiss)) {
+          this.keyPlan.wallFix = `${t.why} (${kp.wallMiss}→${this.keyPlan.wallMiss} cm)`;
+          best = { stance: this.stance, kp: this.keyPlan, dip: mv && mv.dip, detour: mv && mv.detour };
+        }
+      }
+      this.stance = best.stance; this.keyPlan = best.kp;
+      if (mv) { mv.dip = best.dip; mv.detour = best.detour; }
+      this.keyPlan.wallTries = tries.length;
+      this.keyPlan.wallMiss0 = kp.wallMiss; // (vóór de extra pogingen, voor metingen)
+    }
   }
 
   makeSpace(goal, holds, own, sharedOf, dt) {

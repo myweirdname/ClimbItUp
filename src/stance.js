@@ -21,6 +21,7 @@ import * as THREE from 'three';
 import { SIDE, segDist } from './util.js';
 import { wp, penetration, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb } from './rig.js';
 import { LIM, jointCost } from './anatomy.js';
+import { wall, ELBOW_CLEAR } from './wallShape.js';
 
 const DEG = Math.PI / 180;
 
@@ -173,7 +174,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
     const arms = {};
     for (const n of hands) {
       const [l1, l2] = c.seg[n], Sh = b.sh[n];
-      const clear = (E) => E.z >= 0.07 && segDist(E, X, b.neck) >= 0.15;
+      const clear = (E) => wall.dist(E) >= ELBOW_CLEAR && segDist(E, X, b.neck) >= 0.15;
       const sol = an.solveArm(n, Sh, wrist[n], GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: b.T, clear, steps: fine ? undefined : steps,
         ...(S.histArm?.[n] || {}) });
       let cost = sol ? sol.cost + W.bend * (sol.angles.eflex / 90) ** 2 : 0;
@@ -193,13 +194,13 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
     parts.rug = jointCost(tr.flex - Z.flex, SP.flex[0], SP.flex[1], 0) + jointCost(tr.lat - Z.lat, -SP.lat, SP.lat, 0) +
       jointCost(tr.rot - Z.rot, -SP.rot, SP.rot, 0);
     // romp en hoofd: niet in de wand of een greep
-    let hit = Math.max(0, MIN_Z.hips - X.z) + Math.max(0, MIN_Z.chest - b.chest.z) + Math.max(0, MIN_Z.head - b.head.z);
+    let hit = Math.max(0, MIN_Z.hips - wall.dist(X)) + Math.max(0, MIN_Z.chest - wall.dist(b.chest)) + Math.max(0, MIN_Z.head - wall.dist(b.head));
     hit += penetration(X, b.chest, 0.12, near).hold + penetration(b.chest, b.neck, 0.11, near).hold +
       penetration(b.head, b.head, 0.1, near).hold;
     parts.botsing = W.hit * hit / 0.01;
     // inspanning: zwaartepunt (romp + hoofd, ruwe verdeling) dicht bij de wand als de voeten meedragen
     if (feet.length) {
-      const comZ = 0.5 * X.z + 0.35 * b.chest.z + 0.15 * b.head.z;
+      const comZ = 0.5 * wall.dist(X) + 0.35 * wall.dist(b.chest) + 0.15 * wall.dist(b.head);
       parts.inspanning = W.effort * (Math.max(0, comZ - EFFORT_Z) / 0.1) ** 2;
     }
     if (S.near) for (let i = 0; i < 9; i++) parts.voorkeur += (i < 3 ? W.near : W.nearTurn) * ((p[i] - S.near[i]) / (i < 3 ? 0.1 : 30 * DEG)) ** 2;
