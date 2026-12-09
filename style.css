@@ -56,3 +56,59 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
   font-size: 14px; opacity: 0; transition: opacity 0.25s;
 }
 #toast.show { opacity: 1; }
+
+/* ---------- Touch-bediening (gsm/tablet) ----------
+   Alles hieronder geldt alleen met de klasse "touch" op <html> (index.html: pointer: coarse of ?touch=1).
+   Op desktop zijn de touch-knoppen verborgen en verandert er niets. */
+.gear, .tpad, .tside, .help-touch { display: none; }
+#app canvas { touch-action: none; }
+
+.touch body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.touch .tbtn {
+  pointer-events: auto; touch-action: none; -webkit-tap-highlight-color: transparent;
+  font: 600 20px/1 system-ui, sans-serif; color: #1d2430;
+  background: rgba(255, 255, 255, 0.8); border: 0; border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  display: flex; align-items: center; justify-content: center;
+}
+.touch .tbtn:active, .touch .tbtn.down { background: #ffe08a; }
+
+/* Compacte panelen: niet meer van het beeld bedekken dan nodig */
+.touch .panel { padding: 6px 9px; font-size: 11px; border-radius: 8px; }
+.touch .stats { top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); width: 148px; }
+.touch .title { font-size: 14px; margin-bottom: 3px; display: flex; align-items: center; justify-content: space-between; }
+.touch .gear { display: flex; width: 30px; height: 26px; font-size: 16px; border-radius: 7px; box-shadow: none; background: #eee; }
+.touch #settings { display: none; }
+.touch #settings.open { display: block; margin: 4px 0 6px; }
+.touch .charpick select { font-size: 13px; max-width: 100%; margin: 2px 0 0; display: block; width: 100%; }
+.touch .bar { height: 9px; margin: 2px 0 4px; }
+.touch .row { margin: 0; }
+
+/* Ledematen = 4 grote tikknoppen rechtsboven */
+.touch .limbs { top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); gap: 5px; padding: 5px; pointer-events: auto; }
+.touch .limb { min-width: 62px; padding: 9px 6px; text-align: center; font-size: 12px; font-weight: 600; touch-action: none; }
+.touch .limb kbd { display: none; }
+
+/* Pijltjeskruis rechtsonder, reset/uitleg linksonder */
+.touch .tpad {
+  display: grid; position: absolute; pointer-events: none;
+  right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom));
+  grid-template: "x u y" 50px "l z r" 50px "w d v" 50px / 50px 50px 50px; gap: 3px;
+}
+.touch .tside {
+  display: flex; flex-direction: column; gap: 8px; position: absolute;
+  left: max(10px, env(safe-area-inset-left)); bottom: max(10px, env(safe-area-inset-bottom));
+}
+.touch .tside .tbtn { width: 50px; height: 50px; font-size: 24px; }
+
+/* Uitleg + legende: dicht tot je op ? tikt */
+.touch .help { display: none; left: 70px; right: 180px; bottom: max(10px, env(safe-area-inset-bottom)); max-width: 460px; line-height: 1.45; pointer-events: auto; }
+.touch .help.open { display: block; }
+.touch .help-touch { display: block; }
+.touch .help-desk { display: none; }
+@media (max-width: 560px) { .touch .help { right: 10px; bottom: 180px; } }
+
+.touch #msg { font-size: 26px; }
+.touch #msg small { font-size: 14px; }
+.touch #toast { bottom: max(176px, calc(env(safe-area-inset-bottom) + 166px)); font-size: 13px; max-width: 80vw; text-align: center; }
+@media (orientation: landscape) and (max-height: 500px) { .touch #toast { bottom: 12px; max-width: 50vw; } }

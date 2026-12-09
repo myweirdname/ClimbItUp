@@ -46,6 +46,8 @@ camera.position.set(1.2, 2.6, 4.4);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.mouseButtons = { LEFT: -1, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+// gsm/tablet: één vinger slepen = draaien, twee vingers = zoomen (verschuiven staat uit: de camera volgt de klimmer)
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 controls.enableDamping = true;
 controls.enablePan = false;
 controls.minDistance = 1.5;
@@ -199,9 +201,42 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
 });
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+// Muis: meteen bij het indrukken (zoals altijd). Vinger: pas bij het loslaten, en alleen als het een tik was (zie onder),
+// anders zou elke camerabeweging met één vinger een greep vastpakken.
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || climber.state !== 'climbing' || climber.ready === false) return;
-  mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  if (e.pointerType === 'touch' || e.button !== 0) return;
+  grabAt(e.clientX, e.clientY);
+});
+
+// ---------- Touch: tikken vs slepen ----------
+// Tik = één vinger, < TAP_MOVE px bewogen, < TAP_TIME ms. Slepen (één vinger) draait de camera, twee vingers zoomen:
+// dat doet OrbitControls zelf (controls.touches). Een tweede vinger maakt er nooit een tik van.
+const TAP_MOVE = 12, TAP_TIME = 500;
+const fingers = new Set();
+let tap = null;
+const cvs = renderer.domElement;
+cvs.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'touch') return;
+  fingers.add(e.pointerId);
+  tap = fingers.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() } : null;
+});
+cvs.addEventListener('pointermove', (e) => {
+  if (tap && e.pointerId === tap.id && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP_MOVE) tap = null;
+});
+const fingerUp = (e) => {
+  if (e.pointerType !== 'touch') return;
+  fingers.delete(e.pointerId);
+  const t = tap;
+  tap = null;
+  if (e.type === 'pointerup' && t && t.id === e.pointerId && performance.now() - t.t < TAP_TIME) grabAt(t.x, t.y);
+  if (!fingers.size) mouse.set(9, 9); // geen "zweven" met een vinger: markering weg na het loslaten
+};
+cvs.addEventListener('pointerup', fingerUp);
+cvs.addEventListener('pointercancel', fingerUp);
+
+function grabAt(x, y) {
+  if (climber.state !== 'climbing' || climber.ready === false) return;
+  mouse.set((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1);
   const hold = pickHold();
   if (!hold) return;
   if (!allowed(hold)) return toast(`Die greep hoort niet bij route ${route.name}`);
@@ -217,7 +252,33 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   const res = climber.startMove(limb, hold);
   if (res.ok) selected = null;
   else toast(res.reason);
-});
+}
+
+// ---------- Touch-knoppen (alleen zichtbaar met klasse "touch", zie index.html) ----------
+const isTouch = document.documentElement.classList.contains('touch');
+const againKey = isTouch ? 'tik op ↺' : 'druk R';
+if (isTouch) {
+  // ledemaat kiezen = tikken op het HUD-vakje (zoals Q E A D)
+  for (const [n, el] of Object.entries(limbEls)) {
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); selected = selected === n ? null : n; });
+  }
+  // pijltjeskruis: ingedrukt houden = pijltjestoets ingedrukt houden (zelfde `keys`)
+  for (const b of document.querySelectorAll('#tpad [data-key]')) {
+    const k = b.dataset.key;
+    const up = () => { keys.delete(k); b.classList.remove('down'); };
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      keys.add(k);
+      b.classList.add('down');
+      try { b.setPointerCapture(e.pointerId); } catch { /* vinger al weg */ }
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, up);
+  }
+  $('resetBtn').addEventListener('click', () => restart());
+  $('helpBtn').addEventListener('click', () => $('help').classList.toggle('open'));
+  $('gearBtn').addEventListener('click', () => $('settings').classList.toggle('open'));
+  for (const el of document.querySelectorAll('.tbtn, .limb')) el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
 
 function pickHold() {
   raycaster.setFromCamera(mouse, camera);
@@ -318,10 +379,10 @@ function frame() {
 
   if (wasState !== climber.state) {
     if (climber.state === 'top') {
-      showMsg(`🏔️ Top bereikt!<small>${time.toFixed(1)} s · druk R om opnieuw te klimmen</small>`);
+      showMsg(`🏔️ Top bereikt!<small>${time.toFixed(1)} s · ${againKey} om opnieuw te klimmen</small>`);
     } else if (climber.state === 'falling') {
       selected = null;
-      showMsg(`Gevallen!<small>${climber.fallReason} · druk R om opnieuw te proberen</small>`);
+      showMsg(`Gevallen!<small>${climber.fallReason} · ${againKey} om opnieuw te proberen</small>`);
     }
   }
 

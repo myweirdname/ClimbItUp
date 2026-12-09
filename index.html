@@ -2,7 +2,12 @@
 <html lang="nl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <script>
+    // Touch-bediening (gsm/tablet): aan als de hoofdaanwijzer een vinger is; ?touch=1 / ?touch=0 dwingt aan/uit
+    { const t = new URLSearchParams(location.search).get('touch');
+      if (t === '1' || (t !== '0' && matchMedia('(pointer: coarse)').matches)) document.documentElement.classList.add('touch'); }
+  </script>
   <title>ClimbItUp – prototype</title>
   <link rel="stylesheet" href="style.css" />
   <script type="importmap">
@@ -19,12 +24,14 @@
 
   <div id="hud">
     <div class="panel stats">
-      <div class="title" id="debugZone">ClimbItUp</div>
+      <div class="title"><span id="debugZone">ClimbItUp</span><button class="tbtn gear" id="gearBtn" title="Instellingen">⚙</button></div>
+      <div id="settings">
       <label class="charpick">Personage <select id="char"></select></label>
       <label class="charpick">Wand <select id="wall"></select></label>
       <label class="charpick" id="lenigPick" title="Hoe ver de gewrichten mogen gaan: 1 = gemiddelde volwassene (norm), 2 = uiterst lenig. Geldt voor het lichaam; de wandcontrole rekent er nog niet mee.">Lenigheid <select id="lenig"></select></label>
       <label class="charpick" id="routePick">Route <select id="route"></select></label>
       <label class="charpick" id="routeOnlyPick"><input type="checkbox" id="routeOnly" checked /> alleen grepen van mijn route</label>
+      </div>
       <div class="label">Kracht</div>
       <div class="bar"><div id="stamina"></div></div>
       <div class="row"><span>Hoogte</span><span id="height">0.0 m</span></div>
@@ -40,13 +47,33 @@
       <div class="limb" data-limb="rf"><kbd>D</kbd> R voet</div>
     </div>
 
-    <div class="panel help">
+    <div class="panel help" id="help">
+      <div class="help-touch">
+      <b>Tik</b> op een greep → het beste ledemaat gaat ernaartoe<br />
+      <b>L/R hand, L/R voet</b> (rechtsboven) kies zelf een ledemaat, tik dan op een greep<br />
+      <b>Pijltjes</b> (rechtsonder, ingedrukt houden) verschuif je lichaam<br />
+      <b>Eén vinger slepen</b> camera draaien · <b>twee vingers</b> zoom · <b>↺</b> opnieuw
+      </div>
+      <div class="help-desk">
       <b>Klik</b> op een greep → het beste ledemaat gaat ernaartoe<br />
       <b>Q E A D</b> kies zelf een ledemaat (oplichtende grepen = bereikbaar)<br />
       <b>Pijltjes</b> verschuif je lichaam (bv. opdrukken op je voeten)<br />
       <b>Rechtermuis</b> camera draaien · <b>scroll</b> zoom · <b>R</b> opnieuw
+      </div>
       <div class="legend" id="legend"></div>
       <div class="shapes" id="shapes"></div>
+    </div>
+
+    <!-- Touch-knoppen (alleen zichtbaar op gsm/tablet: klasse "touch" op <html>) -->
+    <div class="tpad" id="tpad">
+      <button class="tbtn" data-key="ArrowUp" style="grid-area: u">▲</button>
+      <button class="tbtn" data-key="ArrowLeft" style="grid-area: l">◀</button>
+      <button class="tbtn" data-key="ArrowRight" style="grid-area: r">▶</button>
+      <button class="tbtn" data-key="ArrowDown" style="grid-area: d">▼</button>
+    </div>
+    <div class="tside">
+      <button class="tbtn" id="resetBtn" title="Opnieuw">↺</button>
+      <button class="tbtn" id="helpBtn" title="Uitleg">?</button>
     </div>
 
     <div id="debug" class="panel debug"></div>
