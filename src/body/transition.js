@@ -28,8 +28,8 @@ import { LIMBS, isHand } from '../rules.js';
 import { LIM, carry, beyond, TOL } from '../anatomy.js';
 import { HOLD_RADIUS } from '../holds.js';
 import { wristTarget, footTargets, penetration, GRIP_FINGERS, gripThumb } from '../rig.js';
-import { solveStance, bodyAt, NEUTRAL, HIP_Z } from '../stance.js';
-import { SIDE, PAIR, segDist, segSeg, smoothDampArr } from '../util.js';
+import { solveStanceGen, bodyAt, NEUTRAL, HIP_Z } from '../stance.js';
+import { SIDE, PAIR, segDist, segSeg, smoothDampArr, runSync } from '../util.js';
 import { wall, KNEE_CLEAR, ELBOW_CLEAR, SAFE } from '../wallShape.js';
 
 const DEG = THREE.MathUtils.degToRad;
@@ -200,7 +200,11 @@ export const transitionMethods = {
   // A → A' → B. Per knie/elleboog wordt de draairichting gekozen langs de tussenstanden (minste ongemak volgens het
   // gewrichtsmodel, niet door wand, greep of romp) – één keer per zet, niet per beeld. Ook de staande ledematen.
   // Zonder zet (heupdoel > 10 cm verschoven, pijltjes) of opnieuw plannen midden in een zet: zelfde, zonder A'.
+  // (planKeysGen = hetzelfde in stukjes, generator: zie runSync in util.js; RigClimber.update spreidt het over beelden)
   planKeys(holds, shared) {
+    return runSync(this.planKeysGen(holds, shared));
+  },
+  *planKeysGen(holds, shared) {
     const st = this.stance;
     if (!this.pel || !this.torsoModel) { this.keyPlan = null; return; }
     const t0 = performance.now(), M = this.torsoModel, hip0 = this.hipTarget.clone();
@@ -235,7 +239,7 @@ export const transitionMethods = {
         // (A' mag maar zoveel draaien als in de tijd van het gewicht verplaatsen kan aan KEY_TURN_RATE, met minimum jerk:
         // piek = 1,875 × gemiddelde)
         const dy = (KEY_TURN_RATE * T1m) / 1.875, y0 = XA[3] / DEG(1);
-        A1 = solveStance(this, { holds: h1, shared: sh1, cur: cur1, hist: hist1, pathHard: PATH_HARD, prev: rel(XA), hip: hip0,
+        A1 = yield* solveStanceGen(this, { holds: h1, shared: sh1, cur: cur1, hist: hist1, pathHard: PATH_HARD, prev: rel(XA), hip: hip0,
           wide: KEY_WIDE, reach: { n: free, target }, feetVars: fv1, extra: [st.par], near: rel(XA),
           histArm: Object.fromEntries(['lh', 'rh'].map((n) => [n, { prev: this.swiv[n], prevAnt: this.ant[n] }])) },
         { yawLim: [y0 - dy, y0 + dy] });
@@ -370,7 +374,7 @@ export const transitionMethods = {
     };
     const J = KEY_STAGES, taus = Array.from({ length: J + 1 }, (_, j) => (Tend * j) / J);
     // Plan per ledemaat; daarna opnieuw voor wie nog door een ander ledemaat gaat (het eerste ledemaat kende de andere niet)
-    const planLimb = (n) => {
+    const planLimb = function* (n) {
       const dA = this.swiv[n], axA = this.lastAxis[n];
       if (!dA || !axA || !holds[n] || !st.want[n] || (n !== free && !this.limbs[n].hold)) return;
       const dirAt = (tau, phi) => { const ax = geo(n, tau).ax; return refOf(ax).applyAxisAngle(ax, phi); };
@@ -418,6 +422,7 @@ export const transitionMethods = {
           return best;
         });
         layers.push(layer);
+        yield;
       }
       const xs = new Array(J + 1);
       let kEnd = 0;
@@ -435,7 +440,7 @@ export const transitionMethods = {
           dirs: [straightArm(n, g) ? d.negate() : d], prevPro: hA.pro });
         if (sol) kp.handB = { pro: sol.angles.pro, wflex: sol.angles.wflex, wdev: sol.angles.wdev };
       }
-    };
+    }.bind(this);
     // gaat het geplande pad van n ergens door een ander ledemaat?
     const selfHit = (n) => {
       if (!kp.sw[n]) return false;
@@ -448,29 +453,30 @@ export const transitionMethods = {
     // Armen eerst (ze kennen de benen nog niet), dan elk been apart (zonder het andere been). Gaan de benen door elkaar, dan
     // wijkt één been uit voor het andere: beide keuzes gepland, de goedkoopste (ongemak + botsing van beide paden) wint.
     // Tot slot een arm opnieuw als hij nog door een dij gaat.
-    const planAll = () => {
+    const planAll = function* () {
       kp.sw = {};
-      for (const n of ['lh', 'rh']) planLimb(n);
+      for (const n of ['lh', 'rh']) yield* planLimb(n);
       const solo = {};
       for (const n of ['lf', 'rf']) {
         const o = kp.sw[PAIR[n]];
         delete kp.sw[PAIR[n]];
-        planLimb(n);
+        yield* planLimb(n);
         solo[n] = kp.sw[n];
         if (o) kp.sw[PAIR[n]] = o;
       }
       if (solo.lf && solo.rf && selfHit('lf')) {
-        const opts = ['lf', 'rf'].map((n) => {
+        const opts = [];
+        for (const n of ['lf', 'rf']) {
           kp.sw.lf = solo.lf; kp.sw.rf = solo.rf;
-          planLimb(n); // n wijkt uit voor het andere been
-          return { lf: kp.sw.lf, rf: kp.sw.rf, V: kp.sw.lf.V + kp.sw.rf.V };
-        });
+          yield* planLimb(n); // n wijkt uit voor het andere been
+          opts.push({ lf: kp.sw.lf, rf: kp.sw.rf, V: kp.sw.lf.V + kp.sw.rf.V });
+        }
         const pick = opts[0].V <= opts[1].V ? opts[0] : opts[1];
         kp.sw.lf = pick.lf; kp.sw.rf = pick.rf;
       }
-      for (const n of ['lh', 'rh']) if (selfHit(n)) planLimb(n);
-    };
-    planAll();
+      for (const n of ['lh', 'rh']) if (selfHit(n)) yield* planLimb(n);
+    }.bind(this);
+    yield* planAll();
     // Leunen (audit stap 5, C1): vindt een knie geen weg zonder de wand (rond de as ligt aan de ene kant de wand, aan de andere
     // kant een onmogelijke heupdraaiing – vaak een staand been terwijl het bekken draait, of een voet die onder het lichaam
     // door verzet), dan gaat het bekken in dat stuk van de overgang verder van de wand: de cirkel van de knie schuift mee naar
@@ -523,7 +529,7 @@ export const transitionMethods = {
         setBumps(applied, stretch, S);
         if (a > A + 0.005) {
           A = a; P[2].bump = applied = bump(A, mid, half); bodies.clear();
-          planAll();
+          yield* planAll();
           kp.lean = { A: +A.toFixed(3), D, S, mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
           continue;
         }
@@ -556,7 +562,7 @@ export const transitionMethods = {
             while (s > S + 0.005 && !bodyOk(s)) s = S + 0.7 * (s - S);
             if (s > S + 0.005) {
               S = s; setBumps(leanFn, stretch, S);
-              planAll();
+              yield* planAll();
               kp.lean = { A: +A.toFixed(3), D, S: +S.toFixed(3), mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
               continue;
             }
@@ -582,7 +588,7 @@ export const transitionMethods = {
         while (d > D + 0.005 && !legOk(d)) d = D + 0.7 * (d - D);
         if (d <= D + 0.005) { legOk(D); break; }
         D = d; legOk(D);
-        planAll();
+        yield* planAll();
         kp.lean = { A: +A.toFixed(3), D: +D.toFixed(3), S: +S.toFixed(3), mid: +mid.toFixed(2), half: +half.toFixed(2), it: it + 1 };
       }
     }
@@ -619,6 +625,7 @@ export const transitionMethods = {
             : this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs: [d] })[0];
           over = Math.max(over, beyond(isHand(n) ? 'arm' : 'leg', s.angles));
         }
+        yield;
       }
       kp.anatMiss = +over.toFixed(1);
     }

@@ -31,8 +31,8 @@ import {
   wp, keepOut, wristTarget, footTargets, findBones, grip, raiseClavicle, rotateWorld, penetration,
   GRIP_FINGERS, gripThumb, footSize, FOOT_VARIANTS,
 } from './rig.js';
-import { measureTorso, solveStance, bodyAt, frameTurn, NEUTRAL, HIP_Z } from './stance.js';
-import { SIDE, PAIR, segDist, smoothDamp1, addMethods } from './util.js';
+import { measureTorso, solveStanceGen, bodyAt, frameTurn, NEUTRAL, HIP_Z } from './stance.js';
+import { SIDE, PAIR, segDist, smoothDamp1, addMethods, runSync } from './util.js';
 import { wall, KNEE_CLEAR, ELBOW_CLEAR } from './wallShape.js';
 import { transitionMethods, PREP, HAND_ARC, FOOT_ARC, PATH_HARD, pathLift, mj, slerpVec } from './body/transition.js';
 import { feetMethods } from './body/feet.js';
@@ -171,6 +171,7 @@ export class RigClimber extends Climber {
 
   reset(start) {
     if (!this.ready) { this.pendingStart = start; return; }
+    this.frameJob = null; // (een beeld dat nog aan het rekenen was: weg)
     super.reset(start);
     this.swiv = {};
     this.krot = {};
@@ -222,6 +223,7 @@ export class RigClimber extends Climber {
   }
 
   startMove(name, hold) {
+    this.finishFrame(); // (rekent een beeld nog aan een nieuwe stand: eerst dat beeld afmaken, zoals vroeger)
     const fromHold = this.limbs[name].hold;
     const res = super.startMove(name, hold);
     if (res.ok) {
@@ -265,25 +267,58 @@ export class RigClimber extends Climber {
     this.drop.reset().fadeIn(0.2).play();
   }
 
-  update(dt, input) {
-    if (!(dt > 0) || !this.ready) return;
+  // Eén beeld. budget (ms, audit stap 6 – hapering): een nieuwe stand (houding B, A', paden, extra wand-pogingen: 50–300 ms
+  // op een laptop) wordt in stukjes uitgerekend, hoogstens `budget` ms per aanroep. Is het niet klaar, dan blijft het lichaam
+  // dit beeld staan (er is nog niets aan de botten veranderd) en rekent de volgende aanroep verder; de dt van die tussenliggende
+  // aanroepen telt niet (het lichaam "denkt" even, de zet begint een paar beelden later). Zelfde rekenwerk en dezelfde
+  // getallen als in één keer: het spoor van de regressietest blijft bit-identiek. Standaard Infinity = alles in één aanroep
+  // (testhulpjes); het spel (main.js) geeft een budget mee. frameJob = het beeld dat nog loopt.
+  update(dt, input, budget = Infinity) {
+    if (!this.frameJob) {
+      if (!(dt > 0) || !this.ready) return;
+      this.frameJob = this.frame(dt, input);
+    }
+    const end = budget === Infinity ? Infinity : performance.now() + budget;
+    for (;;) {
+      if (this.frameJob.next().done) { this.frameJob = null; return; }
+      if (end !== Infinity && performance.now() >= end) return;
+    }
+  }
+
+  // Rekent een beeld nog (update met budget), dan dat beeld nu afmaken (bv. vóór een nieuwe zet)
+  finishFrame() {
+    if (this.frameJob) { runSync(this.frameJob); this.frameJob = null; }
+  }
+
+  *frame(dt, input) {
     this.dqs.on = this.fix.dqs;
     if (this.state === 'climbing') this.updatePlan(dt, input);
+    const falling = this.state === 'falling' || this.state === 'fallen';
+    // nieuwe stand: het enige zware werk, VÓÓR de animatie de botten verandert (het rekent met getallen, niet met de botten:
+    // zo blijft het lichaam ongewijzigd in beeld zolang het rekent). Daarna vindt pose() geen nieuwe stand meer.
+    if (!falling) yield* this.stanceJob();
     this.mixer.update(dt);
-    if (this.state === 'falling' || this.state === 'fallen') this.fallPose(dt);
+    if (falling) this.fallPose(dt);
     else this.pose(dt);
     this.updateDerivedRig(dt);
     if (this.state === 'climbing') this.updateStamina(dt);
     this.updateMarker();
   }
 
+  // grepen per ledemaat zoals pose() ze gebruikt: vast, of de greep waar het naartoe gaat
+  holdOf(n) { return this.limbs[n].hold || (this.limbs[n].move && this.limbs[n].move.hold); }
+  sharedOf(n) { const h = this.holdOf(n); return !!h && this.holdOf(PAIR[n]) === h; } // zelfde greep (matchen)
+  *stanceJob() {
+    yield* this.updateStanceGen((n) => this.holdOf(n), (n) => this.sharedOf(n));
+  }
+
   // ---------- Houding aan de wand ----------
   pose(dt) {
     const B = this.B, ch = this.character;
-    const holdOf = (n) => this.limbs[n].hold || (this.limbs[n].move && this.limbs[n].move.hold);
-    const sharedOf = (n) => { const h = holdOf(n); return !!h && holdOf(PAIR[n]) === h; }; // zelfde greep (matchen)
+    const holdOf = (n) => this.holdOf(n), sharedOf = (n) => this.sharedOf(n);
     // Houding per stand (stance.js): bekken, rug en voetstand samen, vóór het lichaam geplaatst wordt; bij een nieuwe
-    // stand ook de overgang ernaartoe (planKeys)
+    // stand ook de overgang ernaartoe (planKeys). (Binnen update() al gedaan in frame(), eventueel over beelden gespreid:
+    // dan vindt dit niets nieuws meer.)
     this.updateStance(holdOf, sharedOf);
 
     // Actief bovenlijf: bekken, rug en nek grotendeels in de neutrale (rechte) stand i.p.v. de slappe
@@ -478,13 +513,16 @@ export class RigClimber extends Climber {
   // > STANCE_REDECIDE verschuift (pijltjes): bekken, rug, voetstanden en knie-/elleboogrichting samen oplossen en de
   // overgang plannen (solveStanceNow), daarna per voet de gekozen voetstand bijhouden (updateFootVariants, body/feet.js).
   updateStance(holdOf, sharedOf) {
+    runSync(this.updateStanceGen(holdOf, sharedOf));
+  }
+  *updateStanceGen(holdOf, sharedOf) {
     const refs = LIMBS.map(holdOf);
     const changed = !this.stanceRefs || refs.some((h, i) => h !== this.stanceRefs[i]);
     const moved = this.stanceHip && this.hipTarget.distanceTo(this.stanceHip) > STANCE_REDECIDE;
     if (changed || moved) {
       this.stanceRefs = refs;
       this.stanceHip = this.hipTarget.clone();
-      this.solveStanceNow(holdOf, sharedOf);
+      yield* this.solveStanceNowGen(holdOf, sharedOf);
       this.updateFootVariants(holdOf, sharedOf);
     }
   }
@@ -493,6 +531,9 @@ export class RigClimber extends Climber {
   // Bij een nieuwe stand: bekken, rug, voetstanden en knie-/elleboogrichting samen oplossen. Zonder voet op de wand
   // hangt het lichaam recht onder de handen (NEUTRAL(HIP_Z)).
   solveStanceNow(holdOf, sharedOf) {
+    runSync(this.solveStanceNowGen(holdOf, sharedOf));
+  }
+  *solveStanceNowGen(holdOf, sharedOf) {
     const holds = {}, shared = {}, cur = {}, hist = {};
     for (const n of LIMBS) { holds[n] = holdOf(n); shared[n] = sharedOf(n); }
     for (const n of ['lf', 'rf']) {
@@ -507,19 +548,19 @@ export class RigClimber extends Climber {
     this.stanceMove = LIMBS.map((n) => this.limbs[n].move).find(Boolean) || null;
     if (!holds.lf && !holds.rf) {
       this.stance = { par: NEUTRAL(HIP_Z), feet: {}, want: {}, tech: 'hangen' };
-      this.planKeys(holds, shared);
+      yield* this.planKeysGen(holds, shared);
       return;
     }
     const prev = this.stance && this.stance.tech !== 'hangen' ? this.stance.par : null;
     const techA = this.stance ? this.stance.tech : null;
     const S = { holds, shared, cur, hist, pathHard: PATH_HARD, prev, hip: this.hipTarget.clone() };
-    this.stance = solveStance(this, S);
+    this.stance = yield* solveStanceGen(this, S);
     if (this.stanceProbe) this.stanceProbe(S, this.stance); // metingen (tools/poseAudit.js): zelfde invoer opnieuw oplossen
     const mv = this.stanceMove, fresh = mv && mv.keyFresh;
     // (het plan dat nu loopt: elke extra poging hieronder moet daar vertrekken – planKeys leest de huidige voetstand uit
     // this.keyPlan op this.keyTau; met het plan van de vorige poging las hij diens eindstand: voet sprong 55° in één beeld)
     const kpNow = this.keyPlan;
-    this.planKeys(holds, shared);
+    yield* this.planKeysGen(holds, shared);
     // Niets door de wand: stuurt het plan een knie/elleboog toch door de wand (ook na leunen en herpositioneren in planKeys), dan
     // dezelfde stand opnieuw oplossen met andere keuzes en de beste nemen (minst door de wand; eerste die vrij is wint):
     //  - de techniek van nu houden (geen wissel, bv. frontaal → links in) – dat lost het meeste op;
@@ -543,10 +584,10 @@ export class RigClimber extends Climber {
       }
       for (const t of tries) {
         if (best.kp.wallMiss <= 0) break;
-        this.stance = solveStance(this, t.feet ? { ...S, feetVars: t.feet } : S, t.yawLim ? { yawLim: t.yawLim } : {});
+        this.stance = yield* solveStanceGen(this, t.feet ? { ...S, feetVars: t.feet } : S, t.yawLim ? { yawLim: t.yawLim } : {});
         if (mv) { mv.keyFresh = fresh; mv.dip = null; }
         this.keyPlan = kpNow;
-        this.planKeys(holds, shared);
+        yield* this.planKeysGen(holds, shared);
         // (een poging wint alleen als ze duidelijk helpt: minstens de helft minder door de wand. Ninja seed 7 zet 14: 18,3 → 17,1 cm
         // met de voet 150° gedraaid (binnenkant → buitenkant) – het vangnet moest toch ingrijpen en de draaiende voet sprong 70°)
         // (en ze mag het plan niet onmogelijk maken: geen knie/elleboog verder voorbij het uiterste bereik dan het eerste plan, met de

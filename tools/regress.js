@@ -40,6 +40,10 @@ export const AUDIT_CHARS = ['ErikaArcher.glb', 'Megan.glb', 'Ninja.glb'];
 export const MUST_TOP = ['ErikaArcher.glb', 'XBot.glb', 'stick'];
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 const DT = 1 / 30, SETTLE = 0.8, FIRST_REST = 1, N30 = 30;
+// Rekentijd per aanroep zoals in het spel (main.js FRAME_BUDGET, audit stap 6): een nieuwe stand wordt over enkele aanroepen
+// gespreid; de test maakt elk beeld af (zelfde beelden, zelfde spoor) en meet de langste aanroep. Infinity = alles in één keer.
+export let BUDGET = 10;
+export const setBudget = (b) => { BUDGET = b; };
 const KEY = 'regress-baseline';
 const scene = new THREE.Scene();
 const short = (f) => (f === 'stick' ? 'stick' : f.replace('.glb', '').replace('Archer', ''));
@@ -209,8 +213,11 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
     }
   };
   const still = { x: 0, y: 0 };
+  const calls = [], waits = [];
   const step = (phase, i) => {
-    c.update(DT, still);
+    let k = 0;
+    do { const t0 = performance.now(); c.update(DT, still, BUDGET); calls.push(performance.now() - t0); k++; } while (c.frameJob);
+    if (k > 1) waits.push(k - 1); // (aanroepen waarin het lichaam bleef staan omdat het nog rekende)
     frames++;
     for (const b of bones) { b.getWorldPosition(v); H.mix(v.x); H.mix(v.y); H.mix(v.z); }
     if (stick) for (const pt of Object.values(c.p)) { H.mix(pt.pos.x); H.mix(pt.pos.y); H.mix(pt.pos.z); } // stokpoppetje: zijn punten (PBD)
@@ -247,6 +254,8 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
     top, staat: c.state, geweigerd: refused, kracht: r2(c.stamina),
     contactCm: { hand: r3(err.hand), voet: r3(err.voet), bij: errBij }, landCm: { hand: r3(land.hand), voet: r3(land.voet), bij: landBij },
     eersteBeeldMs: firstMs.length ? { p50: r2(quant(firstMs, 0.5)), max: r2(Math.max(...firstMs)), n: firstMs.length } : null,
+    aanroepMs: { p50: r2(quant(calls, 0.5)), p99: r2(quant(calls, 0.99)), max: r2(Math.max(...calls)), n: calls.length, budget: BUDGET },
+    wachtBeelden: { n: waits.length, p50: quant(waits, 0.5), max: Math.max(0, ...waits) },
     _firstMs: firstMs,
     eigen: S ? selfSummary(S) : null,
   };
@@ -498,6 +507,19 @@ export function compare(cur, base) {
   for (const [f, t] of Object.entries(cur.eersteBeeld || {})) {
     const b = base?.eersteBeeld?.[f];
     row('f tijd', `${short(f)}: eerste beeld van een zet ms p50/p90/max`, b && `${b.p50}/${b.p90}/${b.max}`, `${t.p50}/${t.p90}/${t.max}`, 'info', 'INFO');
+  }
+  // langste aanroep van update() (= langste beeld voor het lichaam; doel audit stap 6: ≤ 33 ms) en hoeveel beelden het lichaam
+  // bleef staan terwijl het een nieuwe stand uitrekende (per zet: mediaan / max)
+  const per = {};
+  for (const [k, p] of Object.entries(cur.spel || {})) {
+    if (!p.aanroepMs) continue;
+    const f = k.split('|')[0], o = (per[f] ||= { max: 0, p99: 0, wp50: 0, wmax: 0 });
+    o.max = Math.max(o.max, p.aanroepMs.max); o.p99 = Math.max(o.p99, p.aanroepMs.p99);
+    o.wp50 = Math.max(o.wp50, p.wachtBeelden.p50); o.wmax = Math.max(o.wmax, p.wachtBeelden.max); o.budget = p.aanroepMs.budget;
+  }
+  for (const [f, o] of Object.entries(per)) {
+    row('f tijd', `${short(f)}: langste aanroep ms (p99 / max; budget ${o.budget}); wachtbeelden per zet p50/max`, '–',
+      `${r2(o.p99)} / ${r2(o.max)}; ${o.wp50}/${o.wmax}`, 'doel ≤ 33 ms', 'INFO');
   }
   row('f tijd', 'wand maken ms (seeds)', base?.wandMs && JSON.stringify(base.wandMs), JSON.stringify(cur.wandMs), 'info', 'INFO');
   const sumMs = (sp) => sp && Math.round(Object.values(sp).reduce((a, p) => a + (p.ms || 0), 0) / 1000);

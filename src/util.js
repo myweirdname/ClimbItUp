@@ -78,3 +78,10 @@ export function addMethods(cls, ...parts) {
     }
   }
 }
+
+// Werk in stukjes (audit stap 6, hapering): het zware rekenwerk van een nieuwe stand (stance.js, body/transition.js) is
+// een generator die na elk klein stukje `yield` doet. runSync rekent alles in één keer uit (zelfde resultaat, zelfde
+// rekenvolgorde); RigClimber.update spreidt het over beelden (hoogstens een tijdsbudget per beeld).
+export function runSync(gen) {
+  for (;;) { const r = gen.next(); if (r.done) return r.value; }
+}

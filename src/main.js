@@ -7,6 +7,10 @@ import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
 import { loadReach } from './reach.js';
 
+// Rekentijd per beeld voor het lichaam (ms): het werk van een nieuwe stand (begin van een zet) wordt over enkele beelden
+// gespreid i.p.v. het hele scherm 50–300 ms te bevriezen (audit stap 6, RigClimber.update)
+const FRAME_BUDGET = 10;
+
 // Personages: echte (Mixamo) personages met animatie + IK, of ons eerste fysische stokpoppetje
 const CHARACTERS = [
   ['Megan', 'Megan.glb'], ['Sophie', 'Sophie.glb'], ['Erika Archer', 'ErikaArcher.glb'],
@@ -309,7 +313,7 @@ function frame() {
   else if (wasLoading) showMsg('');
   wasLoading = loading;
   climber.setSelected(selected);
-  climber.update(dt, input);
+  climber.update(dt, input, FRAME_BUDGET);
   if (climber.state === 'climbing' && !loading) time += dt;
 
   if (wasState !== climber.state) {

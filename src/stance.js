@@ -18,7 +18,7 @@
 // Zoeken: een handvol beginstanden per techniek (frontaal op verschillende afstanden, ingedraaid links/rechts, de
 // vorige oplossing), daarna lokaal verfijnen met een patroonzoektocht (zoals plan() in rules.js).
 import * as THREE from 'three';
-import { SIDE, segDist } from './util.js';
+import { SIDE, segDist, runSync } from './util.js';
 import { wp, penetration, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb } from './rig.js';
 import { LIM, jointCost } from './anatomy.js';
 import { wall, ELBOW_CLEAR } from './wallShape.js';
@@ -123,7 +123,12 @@ export function bodyAt(M, X, p) {
 // oude greep in S.holds; zijn gewricht moet zijn nieuwe greep kunnen bereiken: kost W.reach), S.feetVars = { lf: [psi…] }
 // (toegelaten voetstanden), S.wide (m: hoe ver het bekken van S.hip mag), S.extra = [par…] (extra beginstanden),
 // S.histArm = { lh: { prev, prevAnt } } (elleboog zoals hij nu staat: zoals S.hist voor de knie), S.near = par van A.
-export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {}) {
+// solveStanceGen = hetzelfde in stukjes (generator: `yield` na elke evaluatie, zie runSync in util.js); het spel spreidt
+// zo het werk over enkele beelden (RigClimber.update), zelfde rekenwerk en uitkomst.
+export function solveStance(c, S, opts) {
+  return runSync(solveStanceGen(c, S, opts));
+}
+export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null } = {}) {
   const t0 = performance.now();
   const M = c.torsoModel, an = c.anat;
   const hands = ['lh', 'rh'].filter((n) => S.holds[n]), feet = ['lf', 'rf'].filter((n) => S.holds[n]);
@@ -216,8 +221,9 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
   // yr = [min, max] draaien voor deze techniek (binnen lo/hi)
   const clampP = (p, yr = [lo[3], hi[3]]) => p.map((v, i) => (i === 3 ? Math.min(yr[1], Math.max(yr[0], v)) : Math.min(hi[i], Math.max(lo[i], v))));
   // patroonzoektocht vanuit p0: elke parameter ±stap, eerste verbetering nemen; geen verbetering → stappen halveren
-  const search = (p0, left, yr) => {
+  const search = function* (p0, left, yr) {
     let p = clampP(p0, yr), best = evalP(p).cost;
+    yield;
     const st = STEP.slice();
     for (let shrink = 0; shrink < 3 && left > 0;) {
       let moved = false;
@@ -229,6 +235,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
           if (qq[i] === p[i]) continue;
           left--;
           const cst = evalP(qq).cost;
+          yield;
           if (cst < best - 1e-6) { best = cst; p = qq; moved = true; break; }
         }
       }
@@ -254,8 +261,11 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
     const cand = seeds.filter((sd) => sd[0] === tech).map(([, p]) => p);
     if (S.prev && S.prev[3] >= yr[0] && S.prev[3] <= yr[1]) cand.push(S.prev);
     for (const p of S.extra || []) if (p[3] >= yr[0] - 1e-9 && p[3] <= yr[1] + 1e-9) cand.push(p);
-    const start = cand.map((p) => ({ p, cost: evalP(clampP(p, yr)).cost })).sort((x, y) => x.cost - y.cost)[0];
-    res[tech] = { tech, ...search(start.p, budget, yr) };
+    const sc = [];
+    for (const p of cand) { sc.push({ p, cost: evalP(clampP(p, yr)).cost }); yield; }
+    const start = sc.sort((x, y) => x.cost - y.cost)[0];
+    const found = yield* search(start.p, budget, yr);
+    res[tech] = { tech, ...found };
   }
   const front = res.frontaal, right = res['rechts in'], left = res['links in'];
   let turned = right && left ? (right.cost <= left.cost ? right : left) : right || left;
@@ -267,6 +277,7 @@ export function solveStance(c, S, { steps = 12, budget = 45, yawLim = null } = {
 
   // eindstand fijn uitrekenen (36 standen voor knie/elleboog): voetstanden en knie-/elleboogrichting (wereld) als doel
   // (in de wereld, niet t.o.v. het bekken: tijdens de zet draait het bekken nog, de greep niet)
+  yield;
   const fin = evalP(win.p, true);
   const want = {}, feetPick = {};
   for (const n of feet) {

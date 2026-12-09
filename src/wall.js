@@ -156,8 +156,11 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     const t0 = performance.now();
     const L = naturalLayout(rand);
     // Aangevuld voor het referentielichaam (gemiddelde volwassene, bodies.js, beslissing B4); elk personage (ook Amy en
-    // het stokpoppetje) wordt daarna gemeten: haalt het de top, en zo niet, waar loopt het vast (info.report).
-    const fix = makeClimbable(L.holds, L.start, L.top, makeRng(seed * 7919 + 13), { bodies: uniqueBodies() });
+    // het stokpoppetje) wordt daarna gemeten: haalt het de top, en zo niet, waar loopt het vast (info.report). Dat meten gebeurt
+    // pas als iemand naar dat personage vraagt (startFor, betaFor, …: het spel alleen voor het gekozen personage; audit stap 6,
+    // laden); info.measureAll() meet iedereen.
+    const fix = makeClimbable(L.holds, L.start, L.top, makeRng(seed * 7919 + 13), { bodies: uniqueBodies(), lazy: true });
+    const ms = Math.round(performance.now() - t0);
     const made = L.holds.map((h) => {
       const m = addHold(h.x, h.y, h.type, HOLD_TYPES[h.type].color, -1, h.rot);
       m.role = h.role;
@@ -166,13 +169,14 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     const toHolds = (st) => st && Object.fromEntries(Object.entries(st).map(([n, i]) => [n, made[i]]));
     return {
       mode, seed, group, holds: made, routes: [], top: made[L.top], start: toHolds(L.start),
-      startFor: (key) => toHolds(fix.starts[key]) || toHolds(L.start),
-      betaFor: (key) => fix.betas[key] && fix.betas[key].map(([n, i, ...rest]) => [n, made[i], ...rest]),
+      startFor: (key) => { fix.measure(key); return toHolds(fix.starts[key]) || toHolds(L.start); },
+      betaFor: (key) => { fix.measure(key); return fix.betas[key] && fix.betas[key].map(([n, i, ...rest]) => [n, made[i], ...rest]); },
       // beste weg van de computerklimmer, ook als dit personage de top niet haalt (tot waar het vastliep)
-      pathFor: (key) => fix.partial[key] && fix.partial[key].map(([n, i, ...rest]) => [n, made[i], ...rest]),
+      pathFor: (key) => { fix.measure(key); return fix.partial[key] && fix.partial[key].map(([n, i, ...rest]) => [n, made[i], ...rest]); },
       // haalt dit personage de top op deze wand? (verslag van de wandcontrole)
-      resultFor: (key) => fix.report.find((r) => r.keys.includes(key)),
-      info: { fillers: fix.fillers, ms: Math.round(performance.now() - t0), report: fix.report },
+      resultFor: (key) => { fix.measure(key); return fix.report.find((r) => r.keys.includes(key)); },
+      // ms = wand maken + referentielichaam (zonder de andere personages te meten); report vult zich als er gemeten wordt
+      info: { fillers: fix.fillers, ms, report: fix.report, measureAll: () => { fix.measureAll(); return fix.report; } },
     };
   }
 

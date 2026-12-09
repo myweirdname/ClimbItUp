@@ -58,17 +58,32 @@ const progressOn = (H) => (s) => {
 // (kleinste eerst; bijgezette grepen blijven voor iedereen staan, dus eerder gevonden beta's blijven geldig).
 // Per lichaam in het verslag: ok (top), moves, added (bijgezet), stuckY (hoogste hand als het vastloopt, m), minSt
 // (laagste verwachte kracht, %); partial = de beste weg tot waar het vastliep (om te meten).
-export function makeClimbable(H, start, top, rand, { reference = REFERENCE, bodies = uniqueBodies(), maxFillers = 60, search = {} } = {}) {
+// lazy (audit stap 6, laden): de andere lichamen pas meten als iemand ernaar vraagt (measure(key)); zelfde uitkomst, want meten zet
+// geen grepen bij en de zoektocht hangt alleen af van de wand en het lichaam. Het spel vraagt alleen het gekozen personage.
+export function makeClimbable(H, start, top, rand, { reference = REFERENCE, bodies = uniqueBodies(), maxFillers = 60, search = {}, lazy = false } = {}) {
   const sorted = reference
     ? [{ keys: [reference.key], body: reference, help: true }, ...bodies.map((b) => ({ ...b, help: false }))]
     : bodies.slice().sort((a, b) => a.body.len.lh - b.body.len.lh).map((b) => ({ ...b, help: true }));
   const starts = {}, betas = {}, partial = {}, report = [];
   let fillers = 0;
-  for (const { keys, body, help } of sorted) {
+  const later = [];
+  for (const entry of sorted) {
+    if (lazy && !entry.help) later.push(entry);
+    else climbOne(entry);
+  }
+  // lichaam van `key` meten als dat nog niet gebeurde (lazy); measureAll = iedereen
+  const measure = (key) => {
+    const i = later.findIndex((e) => e.keys.includes(key));
+    if (i >= 0) climbOne(later.splice(i, 1)[0]);
+  };
+  const measureAll = () => { while (later.length) climbOne(later.shift()); };
+  return { starts, betas, partial, report, get fillers() { return fillers; }, measure, measureAll };
+
+  function climbOne({ keys, body, help }) {
     const t0 = performance.now();
     let st = pickStart(H, body, start);
     let added = 0;
-    if (!st) { report.push({ keys, ok: false, reason: 'geen startpositie', stuckY: 0 }); continue; }
+    if (!st) { report.push({ keys, ok: false, reason: 'geen startpositie', stuckY: 0 }); return; }
     const climb = new Climb(H, body, st, {
       goal: (s) => s[0] === top || s[1] === top,
       progress: progressOn(H),
@@ -95,5 +110,4 @@ export function makeClimbable(H, start, top, rand, { reference = REFERENCE, bodi
     report.push({ keys, ok, moves: path.length, added, stuckY, minSt: path.length ? Math.min(100, ...path.map((m) => m[3])) : 100,
       expanded: climb.expanded, ms: Math.round(performance.now() - t0) });
   }
-  return { starts, betas, partial, fillers, report };
 }
