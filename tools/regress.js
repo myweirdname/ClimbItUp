@@ -15,7 +15,8 @@
 //       bij zuivere opruiming. Rekenen met Math.sin e.d. kan per browser verschillen → nulmeting per machine/browser.
 //   (c) meetlat-kerncijfers (poseAudit.audit) voor Erika, Megan, Ninja op seed 7 met grenzen (GRENS hieronder).
 //   (d) nieuwe checks, alleen meten: botsing tussen eigen ledematen (lijnstuk-afstand, Ericson 5.1.9) en botsingen met wand/
-//       greep als diepte × duur (cm·s) + diepste knie achter het wandvlak.
+//       greep als diepte × duur (cm·s) + diepste knie achter het wandvlak. Sinds audit 2 stap 1 één grens: lichaam in een greep
+//       (greep cm·s) hoogstens nul + GRENS.greep (het mag niet erger worden; de oorzaak – dij tegen een handgreep in rust – nog op te lossen).
 //   (e) afspeeltest: Erika, X Bot, stokpoppetje halen de top op seeds 1/7/9; geen geweigerde zet; hand/voet op de greep
 //       aan het einde van elke rust en 0,4 s na het neerzetten (limbError).
 //   (f) tijden, ter info: eerste beeld van een zet (p50/max), wand maken (wall.info.ms).
@@ -35,7 +36,7 @@ import * as THREE from 'three';
 import { createWall } from '../src/wall.js';
 import { StickClimber } from '../src/stickClimber.js';
 import { RigClimber } from '../src/rigClimber.js';
-import { wp, bodySegments, penetration } from '../src/rig.js';
+import { wp, bodySegments, penetration, SEG_R } from '../src/rig.js';
 import { VERSION } from '../src/version.js';
 import { segSeg } from '../src/util.js';
 import { TOUCH } from '../src/wallShape.js';
@@ -76,6 +77,8 @@ export const GRENS = {
   erdoor: 0,            // beelden met een lichaamsdeel > TOUCH (1 cm) in de wand, rust en zet: 0 (absoluut, "niets door de wand")
   vangnet: 10,          // beelden waarin het vangnet (wallSafe) ingreep, rust en zet apart: hoogstens nul + 10 beelden
   pijlOnm: 2,           // (h) beelden met iets onmogelijks: hoogstens nul + 2
+  greep: 0.5,           // (d) lichaam > 1 cm in een greep × duur (cm·s), seed 7: hoogstens nul + 0,5 (audit 2 stap 1: sinds makeSpace weg
+                        //     schuurt de dij in rust tegen een handgreep, Erika/X Bot ±4,8 cm·s; niet erger laten worden tot het plan het oplost)
 };
 
 // Bekende uitzonderingen: verklaard en aanvaard (CLAUDE.md). `regel` = exact de tekst van de rij, `waarde` = de aanvaarde
@@ -105,8 +108,8 @@ const quant = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s.len
 export { segSeg };
 
 // ---------- (d) nieuwe checks per beeld ----------
-// Straal van de worsten zoals bodySegments (rig.js): dij 0,075, scheen 0,055, voet 0,04, onderarm 0,04 m.
-const R_LEG = [0.075, 0.055, 0.04], R_FARM = 0.04, R_THIGH = 0.075;
+// Straal van de worsten: dezelfde tabel als bodySegments (SEG_R in rig.js).
+const R_LEG = [SEG_R.dij, SEG_R.scheen, SEG_R.voet], R_FARM = SEG_R.onderarm, R_THIGH = SEG_R.dij;
 const PEN = 0.02, AX = 0.03, AX6 = 0.06; // indringing > 2 cm; asafstand < 3 cm (en < 6 cm ter vergelijking met de audit)
 function newSelf() {
   const cat = () => ({ n: 0, benenPen: 0, benenAx3: 0, benenAx6: 0, armDijPen: 0, armDijAx3: 0, armArmPen: 0, armArmAx3: 0 });
@@ -625,6 +628,8 @@ export function compare(cur, base) {
     row('d nieuw', `${who} s7: onderarm`, fa(b), fa(e), 'meten', 'INFO');
     const wb = (x) => x && `wand ${x.wandCms} cm·s, greep ${x.greepCms} cm·s, diepste knie ${x.knieMinCm.cm} cm (zet ${x.knieMinCm.zet}), knie achter wand ${x.knieAchterWandBeelden} b.`;
     row('d nieuw', `${who} s7: wand/greep`, wb(b), wb(e), 'meten', 'INFO');
+    row('d nieuw', `${who} s7: lichaam in greep cm·s`, b?.greepCms, e.greepCms, `≤ nul + ${GRENS.greep}`,
+      b?.greepCms == null ? 'NIEUW' : e.greepCms <= b.greepCms + GRENS.greep + 1e-9 ? 'GROEN' : 'ROOD');
     if (e.erdoor) {
       const eb = (x) => x?.erdoor && `${x.erdoor.rust}/${x.erdoor.zet} b. (diepst ${x.erdoorDiep.cm} cm ${x.erdoorDiep.deel} zet ${x.erdoorDiep.zet}); vangnet ${x.vangnet.rust}/${x.vangnet.zet} (grens ${x.vangnetGrens?.rust ?? '-'}/${x.vangnetGrens?.zet ?? '-'})`;
       row('d nieuw', `${who} s7: erdoor wand rust/zet`, eb(b), eb(e), '0 / 0', e.erdoor.rust + e.erdoor.zet <= GRENS.erdoor ? 'GROEN' : 'ROOD');

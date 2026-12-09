@@ -27,7 +27,7 @@ import * as THREE from 'three';
 import { LIMBS, isHand } from '../rules.js';
 import { LIM, carry, beyond, TOL } from '../anatomy.js';
 import { HOLD_RADIUS } from '../holds.js';
-import { wristTarget, footTargets, penetration, GRIP_FINGERS, gripThumb } from '../rig.js';
+import { wristTarget, footTargets, penetration, GRIP_FINGERS, gripThumb, SEG_R, LIMB_R } from '../rig.js';
 import { solveStanceGen, bodyAt, NEUTRAL, HIP_Z } from '../stance.js';
 import { SIDE, PAIR, segDist, segSeg, smoothDampArr, runSync } from '../util.js';
 import { wall, KNEE_CLEAR, ELBOW_CLEAR, SAFE } from '../wallShape.js';
@@ -344,7 +344,7 @@ export const transitionMethods = {
     const clearOf = (n, g) => {
       if (isHand(n)) return (p) => wall.dist(p) >= ELBOW_CLEAR && segDist(p, g.b.X, g.b.neck) >= 0.15;
       const own = ownOf(n);
-      return (p) => wall.dist(p) >= KNEE_CLEAR && penetration(g.R, p, 0.075, near).depth < 0.015 && penetration(p, g.E, 0.055, near, own).depth < 0.015;
+      return (p) => wall.dist(p) >= KNEE_CLEAR && penetration(g.R, p, SEG_R.dij, near).depth < 0.015 && penetration(p, g.E, SEG_R.scheen, near, own).depth < 0.015;
     };
     const ringDirs = (n, g) => {
       const r0 = refOf(g.ax), neg = straightArm(n, g);
@@ -367,7 +367,7 @@ export const transitionMethods = {
         const own = ownOf(n);
         dirs.forEach((d, k) => {
           const K = c.center.clone().addScaledVector(d, c.r);
-          if (penetration(g.R, K, 0.075, near).depth >= 0.015 || penetration(K, g.E, 0.055, near, own).depth >= 0.015) cost[k] += IMPOSSIBLE;
+          if (penetration(g.R, K, SEG_R.dij, near).depth >= 0.015 || penetration(K, g.E, SEG_R.scheen, near, own).depth >= 0.015) cost[k] += IMPOSSIBLE;
         });
       }
       return cost;
@@ -534,7 +534,7 @@ export const transitionMethods = {
           continue;
         }
         // (1b) herpositioneren: het heupgewricht van het botsende been even van zijn enkel weg (been strekt), niet naar de wand
-        if (leg && this.fix.wall && (!onFree || leg !== free)) {
+        if (leg && (!onFree || leg !== free)) {
           if (!stretch) {
             const g = geo(leg, tw), v = g.R.clone().sub(g.E);
             v.z = Math.max(v.z, 0);
@@ -599,7 +599,7 @@ export const transitionMethods = {
       let miss = 0, leg = null;
       for (const n of LIMBS) {
         if (!kp.sw[n]) continue;
-        const [r1, r2] = isHand(n) ? [0.05, 0.04] : [0.075, 0.055];
+        const [r1, r2] = isHand(n) ? LIMB_R.arm : LIMB_R.leg;
         for (let j = 0; j <= LEAN_N; j++) {
           const o = midAt(n, (Tend * j) / LEAN_N);
           const d = Math.max(wall.depth(o.R, o.K, r1) - SAFE, wall.depth(o.K, o.E, r2) - SAFE);

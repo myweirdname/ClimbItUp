@@ -13,7 +13,7 @@
  * bijgehouden door updateFootVariants hieronder), toePrev, footPrev, flatPrev.
  */
 import * as THREE from 'three';
-import { footTargets, penetration, wp } from '../rig.js';
+import { footTargets, penetration, wp, SEG_R } from '../rig.js';
 import { wall, KNEE_CLEAR } from '../wallShape.js';
 import { SIDE } from '../util.js';
 import { trackAt, pathLift, FOOT_ARC } from './transition.js';
@@ -76,8 +76,8 @@ export const feetMethods = {
     const [l1, l2] = this.seg[n], own = [hold];
     ft = ft || footTargets(hold, SIDE[n], shared, psi, this.footSize);
     const A = ft.ankle;
-    const clear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(H, p, 0.075, holds).depth < 0.015 &&
-      penetration(p, A, 0.055, holds, own).depth < 0.015;
+    const clear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(H, p, SEG_R.dij, holds).depth < 0.015 &&
+      penetration(p, A, SEG_R.scheen, holds, own).depth < 0.015;
     const want = ft.toe.clone().sub(A).normalize();
     const h = hist || { prev: null, prevAnt: null };
     const sol = this.anat.solveLeg(n, H, A, want, { l1, l2, clear, ...h, P, steps, pathHard });
@@ -85,7 +85,7 @@ export const feetMethods = {
     c += this.steepCost(n, A, sol);
     const short = H.distanceTo(A) - (l1 + l2) * 0.995; // reikt het been niet tot deze enkelstand
     if (short > 0) c += 2 + 40 * (short / 0.1) ** 2;
-    if (psi && penetration(A, ft.ball, 0.04, holds, own).depth > 0.015) c += FOOT_COLLIDE;
+    if (psi && penetration(A, ft.ball, SEG_R.voet, holds, own).depth > 0.015) c += FOOT_COLLIDE;
     return { c, sol };
   },
 

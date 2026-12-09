@@ -89,20 +89,25 @@ export function penetration(a, b, r, holds, skip) {
   }
   return { wall: wallD, hold, depth: Math.max(wallD, hold) };
 }
+// Dikte (straal, m) van elke worst: één tabel voor iedereen die het lichaam als worsten ziet (pose, vangnet wallSafe, planKeys,
+// voetstand, stance.js, meetlat). Nog voor alle personages dezelfde (diktes per personage = later).
+export const SEG_R = { romp: 0.12, borst: 0.11, hoofd: 0.1, bovenarm: 0.05, onderarm: 0.04, dij: 0.075, scheen: 0.055, voet: 0.04 };
+// [bovenste, onderste] worst van een arm of been
+export const LIMB_R = { arm: [SEG_R.bovenarm, SEG_R.onderarm], leg: [SEG_R.dij, SEG_R.scheen] };
 // De lichaamsdelen van een Mixamo-personage als worsten: [naam, begin, eind, dikte, ledemaat (of null)]
 export function bodySegments(B) {
   const segs = [
-    ['romp', wp(B.hips), wp(B.body[1][0]), 0.12, null],
-    ['borst', wp(B.body[1][0]), wp(B.neck || B.body[2][0]), 0.11, null],
-    ['hoofd', wp(B.body[2][0]), wp(B.body[2][0]), 0.1, null],
+    ['romp', wp(B.hips), wp(B.body[1][0]), SEG_R.romp, null],
+    ['borst', wp(B.body[1][0]), wp(B.neck || B.body[2][0]), SEG_R.borst, null],
+    ['hoofd', wp(B.body[2][0]), wp(B.body[2][0]), SEG_R.hoofd, null],
   ];
   for (const n of ['lh', 'rh']) {
     const [s, e, w] = B[n].map(wp);
-    segs.push(['bovenarm', s, e, 0.05, null], ['onderarm', e, w, 0.04, n]);
+    segs.push(['bovenarm', s, e, SEG_R.bovenarm, null], ['onderarm', e, w, SEG_R.onderarm, n]);
   }
   for (const n of ['lf', 'rf']) {
     const [h, k, f, t] = B[n].map(wp);
-    segs.push(['dij', h, k, 0.075, null], ['scheen', k, f, 0.055, n], ['voet', f, t, 0.04, n]);
+    segs.push(['dij', h, k, SEG_R.dij, null], ['scheen', k, f, SEG_R.scheen, n], ['voet', f, t, SEG_R.voet, n]);
   }
   return segs;
 }

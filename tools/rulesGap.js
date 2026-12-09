@@ -129,7 +129,7 @@ export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'
       await new Promise((res) => setTimeout(res, 0)); // even de pagina laten ademen (de test zelf loopt synchroon)
       const c = file === 'stick' ? new StickClimber(scene) : await rig(file);
       if (file === 'stick') c.root.visible = false;
-      if (fix && c.fix) Object.assign(c.fix, fix); // (bv. { space: false })
+      if (fix && c.fix) Object.assign(c.fix, fix); // (bv. { look: false })
       c.obstacles = wall.holds;
       const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));
       const res0 = wall.resultFor && wall.resultFor(file);

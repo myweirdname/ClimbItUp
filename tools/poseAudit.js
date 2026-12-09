@@ -7,7 +7,7 @@ import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/
 import { TOUCH } from '../src/wallShape.js';
 import { LIMBS, isHand } from '../src/rules.js';
 import { TOL, jointCost, HIP_ROT_MID } from '../src/anatomy.js';
-import { solveStance } from '../src/stance.js';
+import { solveStance, TECH_YAW } from '../src/stance.js';
 import { SIDE, segDist, segSeg } from '../src/util.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -575,8 +575,8 @@ export async function worstSheet(list, { title = '', cols = 5, view = 'side', dt
   return `${slot}/${list.length} beelden`;
 }
 // Filmstrook (stap 5): per zet `cols` momenten van het begin van de zet tot het landen (+ een beeld rust), met een vaste
-// camera (vanaf de heup bij het begin van de zet), één rij per instelling van climber.fix (bv. met/zonder makeSpace). Daarna
-// saveSheet('naam.png').   await PA.moveStrip([21, 34], { variants: [['zonder space', { space: false }], ['nu', {}]] })
+// camera (vanaf de heup bij het begin van de zet), één rij per instelling van climber.fix (bv. met/zonder look). Daarna
+// saveSheet('naam.png').   await PA.moveStrip([21, 34], { variants: [['zonder look', { look: false }], ['nu', {}]] })
 // (De vroegere schakelaars pelvis/front/keys/turnRate/feet bestaan niet meer: vergelijken met stap 2–5 kan alleen nog met
 // een oude commit.)
 export async function moveStrip(zetten, { variants = [['nu', {}]], cols = 8, title = '',
@@ -694,7 +694,7 @@ const r2 = (x) => +x.toFixed(2);
 function probeStance(c, S, st) {
   const S0 = { ...S, prev: null };
   const vrij = solveStance(c, S0), front = solveStance(c, S0, { yawLim: [-10, 10] });
-  const rin = solveStance(c, S0, { yawLim: [15, 60] }), lin = solveStance(c, S0, { yawLim: [-60, -15] });
+  const rin = solveStance(c, S0, { yawLim: TECH_YAW['rechts in'] }), lin = solveStance(c, S0, { yawLim: TECH_YAW['links in'] });
   const inn = rin.cost <= lin.cost ? rin : lin;
   const yaw = (x) => Math.round(x.par[3] / DEG_R);
   const legs = (x) => Object.fromEntries(Object.entries(x.legs || {}).map(([n, l]) =>
@@ -850,7 +850,7 @@ export function restReport({ dt = 1 / 30, settle = 0.8 } = {}) {
   }
   return out;
 }
-// A/B: dezelfde audit met twee instellingen van climber.fix (clav, dqs, torso, look, space), bewaard onder twee labels.
+// A/B: dezelfde audit met twee instellingen van climber.fix (clav, dqs, torso, look), bewaard onder twee labels.
 //   await PA.abAudit(['bekken-m3b', { front: false }], ['bekken-3b', { front: true }])
 export async function abAudit([tagA, fixA], [tagB, fixB], opts) {
   const c = game.climber, keep = { ...c.fix }, out = {};

@@ -19,7 +19,7 @@
 // vorige oplossing), daarna lokaal verfijnen met een patroonzoektocht (zoals plan() in rules.js).
 import * as THREE from 'three';
 import { SIDE, segDist, runSync } from './util.js';
-import { wp, penetration, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb } from './rig.js';
+import { wp, penetration, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb, SEG_R } from './rig.js';
 import { LIM, jointCost } from './anatomy.js';
 import { wall, ELBOW_CLEAR } from './wallShape.js';
 
@@ -29,8 +29,9 @@ const DEG = Math.PI / 180;
 // rond de verticale as (yaw: + = rechterheup naar de wand), zijwaarts kantelen (roll: + = rechterheup omlaag),
 // voor-achter (pitch: + = bovenlijf achterover), rug t.o.v. het bekken (flex: + = voorover, lat, rot) in radialen.
 export const PAR = ['dx', 'dy', 'z', 'yaw', 'roll', 'pitch', 'flex', 'lat', 'rot'];
-const LO = [-0.12, -0.12, 0.18, -60 * DEG, -25 * DEG, -20 * DEG, -25 * DEG, -30 * DEG, -40 * DEG];
-const HI = [0.12, 0.12, 0.55, 60 * DEG, 25 * DEG, 25 * DEG, 45 * DEG, 30 * DEG, 40 * DEG];
+const YAW_MAX = 60, FRONT = 15; // graden: bekken draait hoogstens YAW_MAX; tot FRONT heet nog frontaal (zie TECH)
+const LO = [-0.12, -0.12, 0.18, -YAW_MAX * DEG, -25 * DEG, -20 * DEG, -25 * DEG, -30 * DEG, -40 * DEG];
+const HI = [0.12, 0.12, 0.55, YAW_MAX * DEG, 25 * DEG, 25 * DEG, 45 * DEG, 30 * DEG, 40 * DEG];
 const STEP = [0.04, 0.04, 0.05, 15 * DEG, 8 * DEG, 8 * DEG, 10 * DEG, 8 * DEG, 12 * DEG];
 export const NEUTRAL = (z) => [0, 0, z, 0, 0, 0, 0, 0, 0];
 export const HIP_Z = 0.23; // heupbot–wand bij hangen zonder voeten: de stand is dan NEUTRAL(HIP_Z)
@@ -67,7 +68,9 @@ const EFFORT_Z = 0.25; // m: zwaartepunt tot zo ver van de wand kost geen extra 
 //  - flip: de rem tegen omdraaien geldt alleen voor wisselen van kant (+50° → −50°: de benen kruisen tijdens de zet),
 //    niet voor teruggaan naar frontaal. Zelfde drempel;
 //  - front: tot zoveel draaien heet nog frontaal (zoals de meetlat: > 15° = ingedraaid).
-const TECH = { turn: 2, flip: 2, front: 15 * DEG };
+const TECH = { turn: 2, flip: 2, front: FRONT * DEG };
+// draaibereik (graden) van elke techniek: één bron voor de oplosser hieronder en voor RigClimber (techniek houden, yawLim)
+export const TECH_YAW = { frontaal: [-FRONT, FRONT], 'rechts in': [FRONT, YAW_MAX], 'links in': [-YAW_MAX, -FRONT] };
 const MIN_Z = { hips: 0.2, chest: 0.2, head: 0.16 }; // zoals B.body in rig.js (pose duwt het lichaam anders weg)
 
 const qa = (axis, ang) => new THREE.Quaternion().setFromAxisAngle(axis, ang);
@@ -200,8 +203,8 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null }
       jointCost(tr.rot - Z.rot, -SP.rot, SP.rot, 0);
     // romp en hoofd: niet in de wand of een greep
     let hit = Math.max(0, MIN_Z.hips - wall.dist(X)) + Math.max(0, MIN_Z.chest - wall.dist(b.chest)) + Math.max(0, MIN_Z.head - wall.dist(b.head));
-    hit += penetration(X, b.chest, 0.12, near).hold + penetration(b.chest, b.neck, 0.11, near).hold +
-      penetration(b.head, b.head, 0.1, near).hold;
+    hit += penetration(X, b.chest, SEG_R.romp, near).hold + penetration(b.chest, b.neck, SEG_R.borst, near).hold +
+      penetration(b.head, b.head, SEG_R.hoofd, near).hold;
     parts.botsing = W.hit * hit / 0.01;
     // inspanning: zwaartepunt (romp + hoofd, ruwe verdeling) dicht bij de wand als de voeten meedragen
     if (feet.length) {
@@ -253,7 +256,7 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null }
   ];
   // elke techniek apart (draaien binnen haar eigen bereik), vanuit haar beste beginstand of de vorige
   // oplossing als die bij deze techniek hoort; daarna kiezen met de drempels van TECH
-  const range = { frontaal: [-TECH.front, TECH.front], 'rechts in': [TECH.front, HI[3]], 'links in': [LO[3], -TECH.front] };
+  const range = Object.fromEntries(Object.entries(TECH_YAW).map(([k, [a, b]]) => [k, [a * DEG, b * DEG]]));
   const res = {};
   for (const [tech, [a, b]] of Object.entries(range)) {
     const yr = [Math.max(a, lo[3]), Math.min(b, hi[3])];

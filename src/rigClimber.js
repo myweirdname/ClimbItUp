@@ -10,9 +10,10 @@
 //   2. bekken en rug op de geplande kromme (keyPelvis) en het skelet daar neerzetten;
 //   3. doel per ledemaat: op de greep, of onderweg langs het geplande pad (minimum jerk, om grepen en lichaam heen);
 //   4. sleutelbeen, armen (placeArm), benen (placeLeg, placeFoot), met de geplande knie-/elleboogstand (keyDir);
-//   5. vangnet: van de wand leunen als er nog iets botst (makeSpace; het geplande leunen zit in planKeys); hoofd kijkt
-//      naar de greep (lookAt); handen grijpen (grip in rig.js). (shortOff – lichaam bijschuiven als de armen tekortschoten –
-//      is weg sinds audit stap 5: het verborg twee fouten in makeSpace, die nu opgelost zijn.)
+//   5. hoofd kijkt naar de greep (lookAt); handen grijpen (grip in rig.js). Van de wand leunen zit in het plan (planKeys);
+//      wat dat nog mist vangt het vangnet per ledemaat op (wallSafe, stap 4). (shortOff – lichaam bijschuiven als de armen
+//      tekortschoten – is weg sinds audit stap 5; makeSpace – per beeld van de wand leunen als er nog iets botste – sinds
+//      audit 2 stap 1: gemeten zonder effect meer.)
 // De Braced Hang-animatie geeft alleen nog wat leven in rug en nek (TORSO_NEUTRAL); vallen = de drop-animatie.
 //
 // Laden: GLB/FBX, botnamen gelijktrekken (findBones), gewrichtsassen meten in T-pose (Anatomy), lichaamsmaten voor de
@@ -29,10 +30,10 @@ import { enableDQS } from './dqs.js';
 import { Anatomy, LIM, LENIG, beyond, TOL } from './anatomy.js';
 import {
   wp, keepOut, wristTarget, footTargets, findBones, grip, raiseClavicle, rotateWorld, penetration,
-  GRIP_FINGERS, gripThumb, footSize, FOOT_VARIANTS,
+  GRIP_FINGERS, gripThumb, footSize, FOOT_VARIANTS, SEG_R, LIMB_R,
 } from './rig.js';
-import { measureTorso, solveStanceGen, bodyAt, frameTurn, NEUTRAL, HIP_Z } from './stance.js';
-import { SIDE, PAIR, segDist, smoothDamp1, addMethods, runSync } from './util.js';
+import { measureTorso, solveStanceGen, bodyAt, frameTurn, NEUTRAL, HIP_Z, TECH_YAW } from './stance.js';
+import { SIDE, PAIR, segDist, addMethods, runSync } from './util.js';
 import { wall, KNEE_CLEAR, ELBOW_CLEAR } from './wallShape.js';
 import { transitionMethods, PREP, HAND_ARC, FOOT_ARC, PATH_HARD, pathLift, mj, slerpVec } from './body/transition.js';
 import { feetMethods } from './body/feet.js';
@@ -40,16 +41,11 @@ import { limbMethods } from './body/limbs.js';
 const ASSETS = new URL('../assets/', import.meta.url).href;
 const TORSO_NEUTRAL = 0.85;  // hoeveel van rug/nek uit de neutrale stand komt (rest: de animatie, voor leven)
 const LOOK_RATE = 6;         // hoe snel het hoofd naar een nieuw kijkpunt draait (1/s)
-const MAX_OUT = 0.25;        // hoogstens zoveel extra van de wand leunen om ruimte te maken (m)
-const OUT_SMOOTH = 0.25;     // s: hoe vloeiend het lichaam van de wand weg (of terug) leunt
-const OUT_FOLLOW = 0.3;      // m/s: zo snel volgt het lichaam hoogstens een zakkende grens van de handen (makeSpace)
 const IDLE_CALM = 0.6;       // animatie dempen voor rustig hangen
 const YAW = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 const DEG = THREE.MathUtils.degToRad;
 // Houding (bekken, rug, voetstand, knie-/elleboogdoel) wordt per stand opgelost (stance.js), niet per beeld.
 const STANCE_REDECIDE = 0.1; // m: binnen dezelfde stand opnieuw oplossen als het heupdoel zoveel verschoof (pijltjes)
-// draaibereik (graden) van de technieken van stance.js (TECH.front = 15°, bekken draait hoogstens 60°)
-const TECH_YAW = { frontaal: [-15, 15], 'rechts in': [15, 60], 'links in': [-60, -15] };
 const fbxLoader = new FBXLoader();
 const gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
@@ -62,10 +58,10 @@ export class RigClimber extends Climber {
     // Losse lichaamsregels (aan/uit om voor/na te kunnen meten met tools/poseAudit.js). Het hoofdpad staat altijd aan:
     // houding per stand (stance.js: bekken, rug, voetstand, knie/elleboog) en geplande overgangen (planKeys).
     // clav: sleutelbeen mee omhoog/naar voren; dqs: huid met dual quaternions; torso: rug/nek actief i.p.v. de slappe
-    // animatie; look: hoofd kijkt naar de greep; space: lichaam leunt van de wand weg als er nog iets botst (makeSpace);
-    // wall: niets door de wand – herpositioneren in planKeys, techniek houden als een wissel de knie door de wand stuurt
-    // (solveStanceNow) en het vangnet per beeld (wallSafe in body/limbs.js); uit = exact stap 5 (voor A/B-metingen)
-    this.fix = { clav: true, dqs: true, torso: true, look: true, space: true, wall: true };
+    // animatie; look: hoofd kijkt naar de greep.
+    // (Niets door de wand – herpositioneren in planKeys, techniek houden als een wissel de knie door de wand stuurt
+    // (solveStanceNow) en het vangnet per beeld (wallSafe in body/limbs.js) – staat altijd aan, zonder schakelaar.)
+    this.fix = { clav: true, dqs: true, torso: true, look: true };
     this.safeOn = {};      // vangnet per ledemaat actief (wallSafe)
     this.safetyNow = 0;    // hoeveel ledematen het vangnet dit beeld bijstuurde (meetlat)
     this.safetyFallback = 0; // waarvan zonder stand die vrij én binnen het menselijk bereik is (wallSafe)
@@ -85,9 +81,6 @@ export class RigClimber extends Climber {
     this.footPrev = {}; // vorige teenrichting binnen het enkelbereik
     this.ant = {};  // vorige voorkant van bovenarm/dij (draaiing om de eigen as)
     this.handPrev = {}; // vorige handstand (vingers, duimkant)
-    this.outGoal = 0;
-    this.outVel = 0;
-    this.bodyOut = 0;     // lichaam weg van de wand geleund om ruimte te maken (knie, arm, romp vs grepen)
     this.obstacles = [];  // grepen van de wand (main.js zet ze), om er niet door te gaan
     this.loading = this.loadCharacter(file).catch((e) => { this.loadError = e.message; console.error(e); });
   }
@@ -193,7 +186,6 @@ export class RigClimber extends Climber {
     this.handWorld = {};
     this.stanceHip = null;
     this.look = null;
-    this.bodyOut = this.outGoal = this.outVel = 0;
     this.fallVel = 0;
     this.mixer.stopAllAction();
     this.hang.reset().play();
@@ -341,8 +333,12 @@ export class RigClimber extends Climber {
     const hp = wp(B.hips);
     ch.position.x += px - hp.x;
     ch.position.y += py - hp.y;
-    ch.position.z += pz + this.bodyOut - hp.z;
+    ch.position.z += pz - hp.z;
     ch.updateMatrixWorld(true);
+    // Romp/borst/hoofd niet dichter bij de wand dan B.body toelaat: stance.js houdt die afstand (MIN_Z) in de standen zelf,
+    // maar midden in een overgang (keyPelvis tussen de sleutelhoudingen) kan de borst of het hoofd er net onder komen. Gemeten
+    // (audit 2 stap 1, volledige regressietest, ±122 000 beelden, zonder makeSpace): 23 beelden, hoogstens 1,1 cm – X Bot 15
+    // (hoofd bij 'links in', borst bij frontaal), Erika 7 (borst), Sophie 1. Klein maar niet nul: blijft.
     let push = 0;
     for (const [bone, minZ] of B.body) push = Math.max(push, minZ - wall.dist(wp(bone)));
     if (push > 0) { ch.position.addScaledVector(wall.normal(wp(B.hips)), push); ch.updateMatrixWorld(true); }
@@ -411,7 +407,7 @@ export class RigClimber extends Climber {
       const sh = wp(B[n][0]), wr = goal[n].wrist;
       return wall.dist(p) >= ELBOW_CLEAR && segDist(p, torsoA, torsoB) >= 0.15 &&
         segDist(sh.clone().lerp(p, 0.5), torsoA, torsoB) >= 0.15 && segDist(p.clone().lerp(wr, 0.5), torsoA, torsoB) >= 0.14 &&
-        penetration(sh, p, 0.05, holds).depth < 0.015 && penetration(p, wr, 0.04, holds, own(n)).depth < 0.015;
+        penetration(sh, p, SEG_R.bovenarm, holds).depth < 0.015 && penetration(p, wr, SEG_R.onderarm, holds, own(n)).depth < 0.015;
     };
     // Reikt een gestrekte arm net niet tot de greep, dan schuift het schouderblad mee (protractie/elevatie): het
     // sleutelbeen draait de schouder hoogstens 5 cm (en 20°) naar de greep, zoals bij een echte klimmer.
@@ -449,7 +445,7 @@ export class RigClimber extends Climber {
       // vangnet: elleboog/arm niet door de wand (zie wallSafe)
       // (anatomisch: het vangnet kiest geen elleboogstand voorbij het uiterste bereik van schouder/elleboog/hand)
       const armBeyond = (d) => beyond('arm', this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, dirs: [d], all: true })[0].angles);
-      const safe = sol && this.fix.wall ? this.wallSafe(n, S, goal[n].wrist, (sol.via || sol).dir, 0.05, 0.04, dt, armBeyond) : null;
+      const safe = sol ? this.wallSafe(n, S, goal[n].wrist, (sol.via || sol).dir, ...LIMB_R.arm, dt, armBeyond) : null;
       if (safe) {
         sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, clear: (p) => armClear(n, p), dirs: [safe] });
         planned = true;
@@ -466,8 +462,8 @@ export class RigClimber extends Climber {
         // Knie en voet volgens het gewrichtsmodel: heup, knie (scheenbeendraaiing) en enkel binnen het menselijk
         // bereik, knie vrij van de wand, dij en scheen niet door een greep (de eigen voetgreep mag).
         const hipJ = wp(up), ankle = goal[n].ankle, [l1, l2] = this.seg[n];
-        const legClear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(hipJ, p, 0.075, holds).depth < 0.015 &&
-          penetration(p, ankle, 0.055, holds, own(n)).depth < 0.015;
+        const legClear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(hipJ, p, SEG_R.dij, holds).depth < 0.015 &&
+          penetration(p, ankle, SEG_R.scheen, holds, own(n)).depth < 0.015;
         const toeDir = goal[n].toe.clone().sub(ankle).normalize();
         // De knie volgt de geplande stand (planKeys); zonder plan (bv. een voet die net op de wand komt na hangen) een
         // keuze per beeld (solveLeg geeft altijd een stand)
@@ -478,7 +474,7 @@ export class RigClimber extends Climber {
         // vangnet: dij en scheen niet door de wand (zie wallSafe)
         // (anatomisch: het vangnet kiest geen kniestand voorbij het uiterste bereik van heup/knie)
         const legBeyond = (d) => beyond('leg', this.anat.solveLeg(n, hipJ, ankle, toeDir, { l1, l2, dirs: [d], all: true })[0].angles);
-        const safe = this.fix.wall ? this.wallSafe(n, hipJ, ankle, (sol.via || sol).dir, 0.075, 0.055, dt, legBeyond) : null;
+        const safe = this.wallSafe(n, hipJ, ankle, (sol.via || sol).dir, ...LIMB_R.leg, dt, legBeyond);
         if (safe) {
           sol = this.anat.solveLeg(n, hipJ, ankle, toeDir, { l1, l2, clear: legClear, dirs: [safe] });
           planned = true;
@@ -492,10 +488,6 @@ export class RigClimber extends Climber {
         keepOut(foot, toe, 0.05);
       }
     }
-
-    // Ruimte maken: zit er nog een lichaamsdeel in de wand, een greep of (arm) in de romp, dan leunt het
-    // lichaam geleidelijk wat verder van de wand (zoals een klimmer die ruimte maakt); anders langzaam terug.
-    if (this.fix.space) this.makeSpace(goal, holds, own, sharedOf, dt);
 
     // Hoofd: kijkt naar de greep waar een hand of voet naartoe gaat, anders naar de handen
     if (this.fix.look) this.lookAt(goal, reach, dt);
@@ -568,7 +560,7 @@ export class RigClimber extends Climber {
     //    overgang, zoals een klimmer die eerst zijn voet draait en dan zijn knie laat vallen), met of zonder wissel.
     // (Alleen in de zeldzame zetten waar het plan niet vrij is: ±2% van de zetten, elk ±75 ms per poging.)
     const kp = this.keyPlan;
-    if (this.fix.wall && kp && kp.wallMiss > 0 && this.stance.tech !== 'hangen') {
+    if (kp && kp.wallMiss > 0 && this.stance.tech !== 'hangen') {
       const first = { stance: this.stance, kp, dip: mv && mv.dip, detour: mv && mv.detour };
       let best = first;
       const tries = [];
@@ -603,58 +595,6 @@ export class RigClimber extends Climber {
       this.keyPlan.wallTries = tries.length;
       this.keyPlan.wallMiss0 = kp.wallMiss; // (vóór de extra pogingen, voor metingen)
     }
-  }
-
-  makeSpace(goal, holds, own, sharedOf, dt) {
-    const B = this.B;
-    const hips = wp(B.hips), chest = wp(B.body[1][0]), neck = wp(B.neck || B.body[2][0]);
-    let need = Math.max(penetration(hips, chest, 0.12, holds).depth, penetration(chest, neck, 0.11, holds).depth);
-    for (const n of ['lf', 'rf']) {
-      if (!goal[n]) continue;
-      const [h, k, f] = B[n].slice(0, 3).map(wp);
-      need = Math.max(need, penetration(h, k, 0.075, holds).depth, penetration(k, f, 0.055, holds, own(n)).depth);
-    }
-    for (const n of ['lh', 'rh']) {
-      if (!goal[n]) continue;
-      const [s, e, w] = B[n].map(wp);
-      need = Math.max(need, 0.15 - segDist(e, hips, neck), 0.14 - segDist(e.clone().lerp(w, 0.5), hips, neck));
-    }
-    // niet verder weg leunen dan de handen die vasthouden toelaten (anders zweeft de hand naast de greep); een hand die
-    // onderweg is telt mee met haar nieuwe greep (anders leunt het lichaam tijdens het reiken weg en komt de hand te kort
-    // aan – audit stap 3/5: Ninja seed 9 zet 2), en zolang ze nog vasthoudt (gewicht verplaatsen) ook met de oude
-    let room = MAX_OUT;
-    for (const n of ['lh', 'rh']) {
-      const l = this.limbs[n];
-      if (!goal[n] || !(l.hold || l.move)) continue;
-      const sh = wp(B[n][0]), L = this.len(n) * 0.99;
-      const ws = l.hold ? [goal[n].wrist] : [wristTarget(l.move.hold, SIDE[n], sharedOf(n)), ...(l.move.prep > 0 ? [goal[n].wrist] : [])];
-      for (const w of ws) {
-        const flat2 = (sh.x - w.x) ** 2 + (sh.y - w.y) ** 2;
-        room = Math.min(room, this.bodyOut + Math.sqrt(Math.max(L * L - flat2, 0)) - (sh.z - w.z));
-      }
-    }
-    // ...en ook niet verder dan de benen op hun grepen reiken (anders staat de voet naast de greep)
-    for (const n of ['lf', 'rf']) {
-      if (!this.limbs[n].hold || !goal[n]) continue;
-      const hj = wp(B[n][0]), a = goal[n].ankle, L = (this.seg[n][0] + this.seg[n][1]) * 0.99;
-      const flat2 = (hj.x - a.x) ** 2 + (hj.y - a.y) ** 2;
-      room = Math.min(room, this.bodyOut + Math.sqrt(Math.max(L * L - flat2, 0)) - (hj.z - a.z));
-    }
-    // doel bijstellen, en het lichaam er vloeiend (gedempte veer) naartoe laten bewegen
-    if (need > 0.008) this.outGoal = Math.max(0, Math.min(MAX_OUT, room, this.bodyOut + need));
-    else if (this.outGoal > room) this.outGoal = Math.max(0, room);
-    else this.outGoal = Math.max(0, this.outGoal - 0.06 * dt);
-    const [out, vel] = smoothDamp1(this.bodyOut, this.outVel, this.outGoal, OUT_SMOOTH, dt);
-    // Zakt de grens (wat de vasthoudende handen nog reiken) sneller dan de veer volgt, dan volgt het lichaam de grens zelf,
-    // met hoogstens OUT_FOLLOW m/s (geen harde sprong): anders kwam een vasthoudende hand tijdens de rust tot 3 cm te kort
-    // terwijl het bekken nog draaide (audit stap 3/5: X Bot seed 7 zet 51)
-    let o = Math.max(0, out), v = vel;
-    if (o > Math.max(0, room)) {
-      o = Math.min(o, Math.max(0, room, this.bodyOut - OUT_FOLLOW * dt));
-      v = (o - this.bodyOut) / dt;
-    }
-    this.outVel = v;
-    this.bodyOut = o;
   }
 
   // Nek (40%) en hoofd (60%) draaien naar het kijkpunt, begrensd en vloeiend

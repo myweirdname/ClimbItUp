@@ -10,8 +10,8 @@
 // kniestand rekenkundig uit t.o.v. dit vlak (snel, 0,07 µs per opzoeking) – bij een wand met reliëf moet de kaart daar
 // wall.dist van de knie vragen (zie de kop van reach.js).
 // Nog met het vlak gerekend (bij reliëf naar wall.normal omzetten): de afstand heupbot–wand als houdingsgetal (stance.js
-// PAR[2], rigClimber bodyOut), "van de wand weg" in de paden van hand/voet (boog HAND_ARC/FOOT_ARC, pathLift, mv.dip),
-// de grens van makeSpace (wat de armen/benen reiken, langs z), steepen (tenen uit de wand) en keepOut (rig.js).
+// PAR[2]), "van de wand weg" in de paden van hand/voet (boog HAND_ARC/FOOT_ARC, pathLift, mv.dip), steepen (tenen uit de
+// wand) en keepOut (rig.js).
 //
 // Regel (beslissing gebruiker 2026-12-08): de wand AANRAKEN mag (knie, voet, onderarm tegen de rots is gewoon klimmen),
 // er DOOR gaan niet. Een lichaamsdeel is een "worst" (lijnstuk + dikte r, zie bodySegments in rig.js); het gaat door de
