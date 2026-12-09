@@ -6,6 +6,8 @@ import { StickClimber } from './stickClimber.js';
 import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
 import { loadReach } from './reach.js';
+import { createHall } from './hall/hall.js';
+import { enableTestMode } from './hall/testMode.js';
 
 // Rekentijd per beeld voor het lichaam (ms): het werk van een nieuwe stand (begin van een zet) wordt over enkele beelden
 // gespreid i.p.v. het hele scherm 50–300 ms te bevriezen (audit stap 6, RigClimber.update)
@@ -21,8 +23,12 @@ const params = new URLSearchParams(location.search);
 // lichaam; Megan en Sophie zijn kleiner dan gemiddeld en lopen er vaak op vast)
 const charFile = params.get('char') || 'ErikaArcher.glb';
 // Wand: natuurlijk (vrij klimmen, alle grepen) of met routes (kleur = route)
-const WALLS = [['natural', 'Natuurlijk'], ['routes', 'Routes (experimenteel)'], ['mixed', 'Gemengd (experimenteel)']];
+const WALLS = [['natural', 'Natuurlijk'], ['routes', 'Routes (experimenteel)'], ['mixed', 'Gemengd (experimenteel)'],
+  ['zaal', 'Testzaal (lichaam testen)']];
 const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wall') : 'natural';
+// Testzaal (src/hall/): compacte boulderzaal met vaste problemen om het lichaam te testen (geen spel). Kracht en vallen uit,
+// de regels melden alleen (hall/testMode.js). Het lichaam denkt nog overal "verticaal vlak z = 0" (stap Z1 = voor-toestand).
+const isHall = wallMode === 'zaal';
 const seed = +(params.get('seed') || 7);
 // Lenigheid van het lichaam (anatomy.js): 1 = gemiddelde volwassene (norm), 2 = uiterst lenig. Basis voor het
 // latere RPG-element (lenigheid als eigenschap van een personage).
@@ -70,7 +76,14 @@ scene.add(sun, sun.target);
 
 // bereikbaarheidskaarten van de personages (de spelregels rekenen met het anatomische lichaam)
 await loadReach();
-const wall = createWall(scene, { mode: wallMode, seed });
+const wall = isHall ? createHall(scene) : createWall(scene, { mode: wallMode, seed });
+if (isHall) {
+  wall.setProblem(params.get('probleem'));
+  scene.background = new THREE.Color(0xc9d3dc);
+  scene.fog = new THREE.Fog(0xc9d3dc, 30, 90);
+  controls.minAzimuthAngle = -1.5;
+  controls.maxAzimuthAngle = 1.5;
+}
 const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
 let routeOnly = hasRoutes; // zoals boulderen: alleen grepen van je eigen route
@@ -92,6 +105,7 @@ if (tryLimitSel && climber.wallTryLimit != null) {
   };
 } else if (tryLimitSel) tryLimitSel.parentElement.style.display = 'none';
 climber.lenig = lenig;
+if (isHall) enableTestMode(climber);
 climber.obstacles = wall.holds; // het lichaam mag niet door grepen gaan
 climber.reset(startHolds());
 
@@ -133,8 +147,31 @@ routeSel.onchange = () => {
   applyRouteLook();
   restart();
 };
+// Testzaal: keuze probleem (per sectie) + beta afspelen
+const probSel = document.getElementById('problem');
+if (probSel) {
+  document.getElementById('problemPick').style.display = isHall ? '' : 'none';
+  document.getElementById('hallRow').style.display = isHall ? '' : 'none';
+  if (isHall) {
+    for (const s of wall.sections) {
+      const grp = document.createElement('optgroup');
+      grp.label = `${s.id} · ${s.naam}`;
+      for (const p of wall.problems.filter((q) => q.sectie === s.id)) grp.appendChild(new Option(p.naam, p.id, false, p === wall.problem));
+      probSel.appendChild(grp);
+    }
+    probSel.onchange = () => {
+      wall.setProblem(probSel.value);
+      params.set('probleem', probSel.value);
+      history.replaceState(null, '', '?' + params);
+      restart();
+      aimCamera();
+      hallLegend();
+    };
+    document.getElementById('betaBtn').addEventListener('click', () => playBeta());
+  }
+}
 // Q/E/A/D en pijltjes niet naar het spel sturen terwijl een keuzelijst open is
-for (const el of [charSel, wallSel, lenigSel, routeSel]) el?.addEventListener('keydown', (e) => e.stopPropagation());
+for (const el of [charSel, wallSel, lenigSel, routeSel, probSel]) el?.addEventListener('keydown', (e) => e.stopPropagation());
 const onlyBox = document.getElementById('routeOnly');
 onlyBox.onchange = () => { routeOnly = onlyBox.checked; applyRouteLook(); };
 const dot = (color) => `<i style="background:#${color.toString(16).padStart(6, '0')}"></i>`;
@@ -144,6 +181,15 @@ document.getElementById('legend').innerHTML = hasRoutes
 document.getElementById('shapes').textContent = hasRoutes
   ? 'Kleur = route · vorm = soort greep: bol = jug, balkje = richel, klein balkje = crimp, platte bol = sloper, brede balk = top'
   : 'Vrij klimmen: alle grepen mogen. Kleur = soort greep (jug = makkelijk, crimp en sloper = zwaar).' + tooHard();
+// Testzaal: legende = de problemen van deze sectie (kleur = probleem)
+function hallLegend() {
+  const p = wall.problem;
+  document.getElementById('legend').innerHTML = wall.problems.filter((q) => q.sectie === p.sectie)
+    .map((q) => `<span>${dot(q.kleur)}${q === p ? '<b>' + q.naam + '</b>' : q.naam}</span>`).join('');
+  document.getElementById('shapes').textContent = `Testzaal – ${p.naam}: ${p.doel}. Kleur = probleem, vorm = soort greep; ` +
+    'alle grepen mogen. Kracht en vallen staan uit, de regels melden alleen. ▶ speelt de vaste zetten af.';
+}
+if (isHall) hallLegend();
 // De natuurlijke wand is afgesteld op een gemiddelde volwassene (bodies.js); kan het gekozen personage hem volgens de
 // computerklimmer niet uitklimmen, dan zeggen we het (later: RPG-niveau per personage)
 function tooHard() {
@@ -190,8 +236,24 @@ const raycaster = new THREE.Raycaster();
 const KEYMAP = { q: 'lh', e: 'rh', a: 'lf', d: 'rf', 1: 'lh', 2: 'rh', 3: 'lf', 4: 'rf' };
 
 let time = 0, best = 0;
+// Testzaal: vaste zetten live afspelen (auto), topgreep gehaald (topShown)
+let auto = null, topShown = false;
+function playBeta() {
+  restart();
+  auto = { beta: wall.betaFor(charFile), i: 0, t: 1.0 };
+  toast(`Beta: ${auto.beta.length} zetten`);
+}
+// camera op het gekozen probleem (vaste stand per sectie)
+function aimCamera() {
+  const c = wall.cameraFor();
+  controls.target.copy(c.target);
+  camera.position.copy(c.pos);
+  controls.update();
+}
 
 function restart() {
+  auto = null;
+  topShown = false;
   climber.reset(startHolds());
   best = 0;
   selected = null;
@@ -267,6 +329,7 @@ function grabAt(x, y) {
   const res = climber.startMove(limb, hold);
   if (res.ok) selected = null;
   else toast(res.reason);
+  if (res.ok && res.note) toast(`Regels: ${res.note} (zaal: toch toegelaten)`);
 }
 
 // ---------- Touch-knoppen (alleen zichtbaar met klasse "touch", zie index.html) ----------
@@ -347,6 +410,8 @@ function updateDebug(dt) {
 }
 
 // ---------- Greep-markering ----------
+// (testzaal: wit = de regels vinden het goed, rood = de regels zouden het weigeren – je mag het toch)
+const ruleOk = (r) => r.ok && !r.note;
 const WHITE = new THREE.Color(0xffffff), RED = new THREE.Color(0xd03030), BLACK = new THREE.Color(0);
 function updateHighlights() {
   hovered = climber.state === 'climbing' ? pickHold() : null;
@@ -355,12 +420,12 @@ function updateHighlights() {
     let color = BLACK, intensity = 0;
     // Grepen hebben nu routekleuren: bereikbaar = wit oplichten, niet bereikbaar = rood
     if (climber.state === 'climbing' && allowed(h)) {
-      if (selected && climber.check(selected, h).ok) {
+      if (selected && ruleOk(climber.check(selected, h))) {
         color = WHITE;
         intensity = 0.35;
       }
       if (h === hovered) {
-        const ok = selected ? climber.check(selected, h).ok : !!climber.autoPick(h);
+        const ok = selected ? ruleOk(climber.check(selected, h)) : !!climber.autoPick(h);
         color = ok ? WHITE : RED;
         intensity = ok ? 0.6 : 0.9;
       }
@@ -404,10 +469,12 @@ function frame() {
   }
 
   updateHighlights();
+  if (isHall) hallFrame(dt);
 
   // Camera volgt de klimmer (niet in het overzicht van de hele wand, zie game.overview)
   if (!overview) {
-    const desired = new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);
+    const desired = isHall ? climber.hip.clone().add(new THREE.Vector3(0, 0.35, 0))
+      : new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);
     const newTarget = controls.target.clone().lerp(desired, 1 - Math.exp(-3 * dt));
     camera.position.add(newTarget.clone().sub(controls.target));
     controls.target.copy(newTarget);
@@ -422,7 +489,7 @@ function frame() {
   const s = climber.stamina;
   $('stamina').style.width = s + '%';
   $('stamina').style.background = s > 50 ? '#3fbf5f' : s > 25 ? '#f5b700' : '#e03131';
-  $('height').textContent = `${h.toFixed(1)} m / ${(WALL.topY - 1.5).toFixed(0)} m`;
+  $('height').textContent = isHall ? `${h.toFixed(1)} m` : `${h.toFixed(1)} m / ${(WALL.topY - 1.5).toFixed(0)} m`;
   $('best').textContent = `${best.toFixed(1)} m`;
   $('time').textContent = `${time.toFixed(1)} s`;
   const bal = climber.state !== 'climbing' ? '–'
@@ -438,6 +505,28 @@ function frame() {
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
+// Testzaal per beeld: de vaste zetten afspelen (volgende zet als niets meer onderweg is en het lichaam niet meer "denkt"),
+// en melden als een hand de topgreep van het probleem heeft.
+function hallFrame(dt) {
+  if (auto && climber.ready !== false && !climber.frameJob && !LIMBS.some((n) => climber.limbs[n].move)) {
+    if ((auto.t -= dt) <= 0) {
+      if (auto.i >= auto.beta.length) auto = null;
+      else {
+        const [n, hold] = auto.beta[auto.i++];
+        const res = climber.startMove(n, hold);
+        toast(`Zet ${auto.i}/${auto.beta.length}: ${n} ${hold ? '→ ' + hold.naam.split('/')[1] : 'los'}` +
+          (res.ok ? (res.note && hold ? ` · regels: ${res.note}` : '') : ` · GEWEIGERD: ${res.reason}`));
+        auto.t = 0.8;
+      }
+    }
+  }
+  if (!topShown && climber.holdsTop(wall.top)) {
+    topShown = true;
+    showMsg(`Top!<small>${wall.problem.naam} · ${againKey} om opnieuw te beginnen</small>`);
+    setTimeout(() => { if (topShown) showMsg(''); }, 2500);
+  }
+}
+if (isHall) aimCamera();
 frame();
 
 // Test: speel de beta van de computerklimmer af in het échte spel, met het echte personage en zijn
@@ -470,12 +559,15 @@ async function replayBeta(beta = wall.betaFor(charFile) || (wall.pathFor && wall
     if (climber.state !== 'climbing') return result({ ok: climber.state === 'top', at: i, state: climber.state, reason: climber.fallReason });
     measure();
   }
+  if (isHall && climber.holdsTop(wall.top)) return result({ ok: true, notes: climber.testMode.notes.slice() });
   return result({ ok: false, reason: 'beta af, maar top niet bereikt' });
 }
 
 // handig om te debuggen in de console
 window.game = {
-  climber, wall, scene, camera, controls, isHand, replayBeta, charFile,
+  climber, wall, scene, camera, controls, isHand, replayBeta, charFile, isHall, playBeta, aimCamera,
+  // testzaal: ander probleem kiezen zonder herladen (voor de meethulpjes; zie ook de keuzelijst)
+  problem: (id) => { wall.setProblem(id); if (probSel) probSel.value = wall.problem.id; restart(); aimCamera(); hallLegend(); return wall.problem; },
   render: () => renderer.render(scene, camera),
   // bijgezette grepen (wandcontrole) met een witte ring tonen, om ze te kunnen beoordelen
   markFillers: (on = true) => {
@@ -495,7 +587,10 @@ window.game = {
   overview: (on = true) => {
     overview = on;
     controls.maxDistance = on ? 30 : 12;
-    if (on) {
+    if (on && isHall) {
+      camera.position.set(16, 6.5, 19);
+      controls.target.set(8, 1.8, 0);
+    } else if (on) {
       camera.position.set(0, 6.4, 15.5);
       controls.target.set(0, 6.3, 0);
     }

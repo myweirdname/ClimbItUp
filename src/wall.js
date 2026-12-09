@@ -19,7 +19,7 @@ export function makeRng(seed) {
 export const WALL = { width: 4.4, height: 12.6, topY: TOP_Y };
 const NEUTRAL = 0x9a948c; // grijs: greep die bij geen route hoort
 
-function holdGeometry(type) {
+export function holdGeometry(type) { // (ook gebruikt door de testzaal, src/hall/hall.js)
   switch (type) {
     case 'jug': {
       const g = new THREE.SphereGeometry(0.075, 14, 10);

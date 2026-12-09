@@ -31,6 +31,9 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 .legend { margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
 .shapes { font-size: 11px; opacity: 0.75; margin-top: 4px; }
 .stats { width: 230px; }
+.hallrow { margin: 0 0 6px; }
+.hallrow button { pointer-events: auto; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 1px solid #9aa; background: #fff; cursor: pointer; }
+.touch .hallrow button { font-size: 14px; padding: 6px 10px; width: 100%; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 
 /* Debugscherm: 3x klikken op de titel linksboven */
