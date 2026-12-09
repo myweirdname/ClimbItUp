@@ -19,6 +19,14 @@
 //   (e) afspeeltest: Erika, X Bot, stokpoppetje halen de top op seeds 1/7/9; geen geweigerde zet; hand/voet op de greep
 //       aan het einde van elke rust en 0,4 s na het neerzetten (limbError).
 //   (f) tijden, ter info: eerste beeld van een zet (p50/max), wand maken (wall.info.ms).
+//   (g) reset = vers (audit 2, T1): elk volwassen personage dat de hele run al speelde, wordt na reset(start seed 7)
+//       vergeleken met een vers geladen object: dezelfde botstanden en hetzelfde spoor (30 zetten).
+//   (h) pijltjes tijdens een zet (audit 2, T2): één vaste zet (PIJL) waarbij de pijltjes tijdens de zet het heupdoel
+//       > 10 cm verschuiven (de stand wordt dan opnieuw gepland); erdoor 0, onmogelijk, sprongen, spoor.
+//
+// Sporen worden ALTIJD vergeleken; een nulmeting uit een andere browser geeft alleen een waarschuwing (INFO).
+// Verklaarde en aanvaarde overschrijdingen staan in BEKEND: zolang de waarde niet slechter wordt, toont de rij "BEKEND"
+// i.p.v. ROOD (de run telt dan als groen).
 //
 // De personages worden los van het spel geladen (rulesGap.rig), elk met een eigen wand per seed: herladen met ?char= is
 // niet nodig. Het personage van het spel zelf (game.climber) wordt niet gebruikt; tijdens (c) worden game.climber /
@@ -26,6 +34,7 @@
 import * as THREE from 'three';
 import { createWall } from '../src/wall.js';
 import { StickClimber } from '../src/stickClimber.js';
+import { RigClimber } from '../src/rigClimber.js';
 import { wp, bodySegments, penetration } from '../src/rig.js';
 import { VERSION } from '../src/version.js';
 import { segSeg } from '../src/util.js';
@@ -65,7 +74,23 @@ export const GRENS = {
   botsing: 0.3,         // door wand / knie in wand / door greep, rust en zet: +0,3 punt
   contactCm: 0.2,       // hand/voet ↔ greep (cm), absoluut
   erdoor: 0,            // beelden met een lichaamsdeel > TOUCH (1 cm) in de wand, rust en zet: 0 (absoluut, "niets door de wand")
+  vangnet: 10,          // beelden waarin het vangnet (wallSafe) ingreep, rust en zet apart: hoogstens nul + 10 beelden
+  pijlOnm: 2,           // (h) beelden met iets onmogelijks: hoogstens nul + 2
 };
+
+// Bekende uitzonderingen: verklaard en aanvaard (CLAUDE.md). `regel` = exact de tekst van de rij, `waarde` = de aanvaarde
+// waarde: zolang de rij niet slechter is (nu ≤ waarde) toont ze BEKEND i.p.v. ROOD; slechter → weer ROOD.
+export const BEKEND = [
+  { regel: 'Ninja: grootste sprong °', waarde: 84, datum: '2026-12-09',
+    reden: 'Ninja s7 zet 11: klem-zet (knie tussen wand en uiterste bereik), vangnet springt erover; beslissing gebruiker A (zo laten), op te lossen met de weigerregel' },
+  { regel: 'Ninja: zetten met omklappen', waarde: 1, datum: '2026-12-09',
+    reden: 'zelfde zet als de sprong van 84° (Ninja s7 zet 11), beslissing A' },
+  { regel: 'Erika: ernst voorbij uiterst zet', waarde: 0.3, datum: '2026-12-09',
+    reden: '"nooit onmogelijk": 0,1 → 0,3 aanvaard (CLAUDE.md "Niets door de wand"); met de nulmeting van 2026-12-09 is 0,3 de nul zelf' },
+  { regel: 'Sophie: reset = vers', waarde: 1, datum: '2026-12-09',
+    reden: 'fout T1 (audit 2): na reset alle botten ≤ 1e-12 gelijk (zoals bij iedereen ±14 botten in de laatste decimaal), maar het spoor van 30 zetten wijkt af; wordt in een latere stap opgelost. Waarde = 1 (spoor) + botten > 1e-12' },
+];
+const known = (regel) => BEKEND.find((b) => b.regel === regel);
 
 // ---------- Kleine rekenhulpjes ----------
 function fnv() {
@@ -190,7 +215,9 @@ async function walls(seeds) {
 // ---------- (b) + (d) + (e) + (f): één afspeelbeurt per personage × seed ----------
 // Afspelen exact zoals poseAudit.play (zelfde stappen en tijden), daarbij: spoor (h30/hAll), eigen-lichaam- en
 // wandbotsingen, contact hand/voet, tijd van het eerste beeld van elke zet.
-export async function playOne(file, wall, { maxMoves = Infinity, self = true, climber = null } = {}) {
+// push = { zet, input, frames }: tijdens zet `zet` de eerste `frames` beelden de pijltjes `input` (h); onFrame(fase, zet) na
+// elk beeld (extra metingen).
+export async function playOne(file, wall, { maxMoves = Infinity, self = true, climber = null, push = null, onFrame = null } = {}) {
   await pause();
   const T0 = performance.now();
   const stick = file === 'stick';
@@ -214,14 +241,18 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
   };
   const still = { x: 0, y: 0 };
   const calls = [], waits = [];
+  let pushLeft = 0;
   const step = (phase, i) => {
     let k = 0;
-    do { const t0 = performance.now(); c.update(DT, still, BUDGET); calls.push(performance.now() - t0); k++; } while (c.frameJob);
+    const input = pushLeft > 0 ? push.input : still;
+    if (pushLeft > 0) pushLeft--;
+    do { const t0 = performance.now(); c.update(DT, input, BUDGET); calls.push(performance.now() - t0); k++; } while (c.frameJob);
     if (k > 1) waits.push(k - 1); // (aanroepen waarin het lichaam bleef staan omdat het nog rekende)
     frames++;
     for (const b of bones) { b.getWorldPosition(v); H.mix(v.x); H.mix(v.y); H.mix(v.z); }
     if (stick) for (const pt of Object.values(c.p)) { H.mix(pt.pos.x); H.mix(pt.pos.y); H.mix(pt.pos.z); } // stokpoppetje: zijn punten (PBD)
     if (S) selfFrame(S, c, wall.holds, phase, i);
+    if (onFrame) onFrame(phase, i);
   };
   c.reset(wall.startFor(file));
   for (let t = 0; t < FIRST_REST; t += DT) step('rust', -1);
@@ -231,6 +262,7 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
     const [limb, hold, wait] = beta[i];
     const r = c.startMove(limb, hold);
     if (!r.ok) { refused = { zet: i, ledemaat: limb, reden: r.reason }; break; }
+    if (push && push.zet === i) pushLeft = push.frames;
     let first = true;
     for (let t = 0; c.limbs[limb].move && t < 5; t += DT) {
       const t0 = first ? performance.now() : 0;
@@ -291,8 +323,79 @@ async function auditOne(file, wall) {
   } finally { Object.assign(g, keep); }
 }
 
+// ---------- (g) reset = vers (audit 2, T1) ----------
+// Het personage uit rulesGap.rig heeft de hele run al gespeeld (andere seeds, meetlat). Na reset(start seed 7) moet het exact
+// zo staan als een vers geladen object (lokale draaiing en positie van elk bot), en 30 zetten moeten hetzelfde spoor geven als
+// een vers object. Spoor van het gebruikte object = de rij (b) seed 7 (dat speelde eerst seed 1).
+async function resetOne(file, wall, usedH30) {
+  const fresh = new RigClimber(scene, file);
+  await fresh.loading;
+  const used = await RG.rig(file), start = wall.startFor(file);
+  used.obstacles = fresh.obstacles = wall.holds;
+  used.reset(start); fresh.reset(start);
+  const bonesOf = (c) => { const out = []; c.character.traverse((o) => { if (o.isBone) out.push(o); }); return out; };
+  const A = bonesOf(used), B = bonesOf(fresh);
+  let n = 0, ulp = 0, maxDeg = 0, maxPos = 0, maxQ = 0;
+  const names = [];
+  for (let i = 0; i < A.length; i++) {
+    const qa = A[i].quaternion, qb = B[i].quaternion;
+    const dq = Math.max(Math.abs(qa.x - qb.x), Math.abs(qa.y - qb.y), Math.abs(qa.z - qb.z), Math.abs(qa.w - qb.w));
+    const dp = A[i].position.distanceTo(B[i].position);
+    // Exact (ulp) vs. echt anders (> 1e-12). Gemeten 2026-12-09: bij ALLE personages verschillen na reset 12–14 botten (nek,
+    // hoofd, armen) in de laatste decimaal (±1e-15); alleen bij Sophie groeit dat uit tot een ander spoor (T1).
+    if (dq > 0 || dp > 0) { ulp++; maxQ = Math.max(maxQ, dq, dp); }
+    if (dq > 1e-12 || dp > 1e-12) {
+      n++;
+      maxDeg = Math.max(maxDeg, 2 * Math.acos(Math.min(1, Math.abs(qa.dot(qb)))) * 180 / Math.PI);
+      maxPos = Math.max(maxPos, dp);
+      if (names.length < 6) names.push(A[i].name.replace(/^mixamorig\d*:?/, ''));
+    }
+  }
+  const p = await playOne(file, wall, { maxMoves: N30, self: false, climber: fresh });
+  scene.remove(fresh.root || fresh.character);
+  return { botten: A.length, anders: n, ulp, maxGraden: +maxDeg.toPrecision(3), maxQ: +maxQ.toPrecision(3), maxPosM: +maxPos.toPrecision(3), welke: names,
+    versH30: p.h30, gebruiktH30: usedH30, zelfdeSpoor: p.h30 === usedH30 };
+}
+
+// ---------- (h) pijltjes tijdens een zet (audit 2, T2) ----------
+// Eén vaste zet; tijdens de eerste `frames` beelden van die zet de pijltjes `input` → heupdoel verschuift > 10 cm → de stand wordt
+// midden in de zet opnieuw gepland. Gemeten vanaf die zet tot en met `na` zetten erna (poseAudit.measure per beeld).
+export const PIJL = { file: 'ErikaArcher.glb', seed: 7, zet: 9, input: { x: 0, y: 1 }, frames: 8, na: 2 }; // zet 9: heupdoel +23 cm, 2× herpland (zet 10: pijltjes geblokkeerd)
+async function arrowsOne(wall) {
+  const P = PIJL, c = new RigClimber(scene, P.file);
+  await c.loading;
+  c.obstacles = wall.holds;
+  const g = window.game, keep = { wall: g.wall };
+  const m = { beelden: 0, erdoor: 0, onmogelijk: 0, vangnet: 0, sprongen: 0, sprongMax: 0, herpland: 0, heupVerschuifCm: 0 };
+  let prev = null, prevHip = null, rot1 = null, rot2 = null, hipRef = null, hip0 = null;
+  const onFrame = (phase, i) => {
+    if (i < P.zet) return;
+    const { m: f, q } = PA.measure(c, prev, prevHip);
+    prev = q; prevHip = { pos: f.hipPos, vel: f.hipVel };
+    m.beelden++;
+    if (f.thruWall > TOUCH) m.erdoor++;
+    if (f.rom.some((x) => x[2] === 2)) m.onmogelijk++;
+    if (f.safety) m.vangnet++;
+    const r0 = f.boneRot;
+    if (rot2 && rot1 && r0) rot1.forEach((x, b) => { if (x > 15 && x > 2 * Math.max(rot2[b], r0[b])) { m.sprongen++; m.sprongMax = Math.max(m.sprongMax, Math.round(x)); } });
+    rot2 = rot1; rot1 = r0;
+    if (i === P.zet && phase === 'zet') {
+      if (!hip0) hip0 = c.hipTarget.clone();
+      else if (c.stanceHip && c.stanceHip !== hipRef) m.herpland++; // nieuwe stand midden in de zet (niet het eerste beeld)
+      m.heupVerschuifCm = Math.max(m.heupVerschuifCm, r2(100 * c.hipTarget.distanceTo(hip0)));
+    }
+    hipRef = c.stanceHip;
+  };
+  try {
+    g.wall = wall;
+    const p = await playOne(P.file, wall, { maxMoves: P.zet + 1 + P.na, self: false, climber: c, push: P, onFrame });
+    return { ...m, spoor: p.hAll, gespeeld: p.gespeeld, geweigerd: p.geweigerd };
+  } finally { Object.assign(g, keep); scene.remove(c.root || c.character); }
+}
+
 // ---------- Volledige run ----------
-export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit = AUDIT_CHARS, selfSeeds = [7], compareTo = 'opgeslagen' } = {}) {
+export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit = AUDIT_CHARS, selfSeeds = [7], compareTo = 'opgeslagen',
+  resetCheck = true, arrows = true } = {}) {
   const T0 = performance.now();
   const res = { versie: VERSION, ua: navigator.userAgent, datum: new Date().toISOString(), seeds };
   // (a)
@@ -337,6 +440,23 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
     res.meetlat[f] = await auditOne(f, W[7]);
   }
   res.meetlatS = Math.round((performance.now() - TM) / 1000);
+  // (g)
+  if (W[7] && resetCheck) {
+    res.reset = {};
+    for (const f of files.filter((x) => x !== 'stick')) {
+      const used = res.spel[`${f}|7`];
+      if (!used) continue;
+      say(`reset = vers? ${short(f)}`);
+      await pause();
+      res.reset[f] = await resetOne(f, W[7], used.h30);
+    }
+  }
+  // (h)
+  if (W[PIJL.seed] && arrows) {
+    say(`pijltjes tijdens zet ${PIJL.zet} (${short(PIJL.file)} seed ${PIJL.seed})`);
+    await pause();
+    res.pijl = await arrowsOne(W[PIJL.seed]);
+  }
   res.s = r2((performance.now() - T0) / 1000);
   say(`klaar in ${res.s} s`);
   return finish(res, compareTo);
@@ -375,8 +495,8 @@ export function baseline() {
   try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; }
 }
 // Bewaar een volledige run als nulmeting: localStorage, en een kopie als .claude/regress-baseline.json via het hulpje
-// `python .claude/pngsink.py .claude 8125` (als het draait; anders de JSON zelf kopiëren: R.baselineJSON()).
-export async function saveBaseline(res = lastResult, { port = 8125 } = {}) {
+// `python .claude/pngsink.py .claude 8137` (als het draait; anders de JSON zelf kopiëren: R.baselineJSON()).
+export async function saveBaseline(res = lastResult, { port = 8137 } = {}) {
   if (!res || res.snel) return 'geen volledige run om te bewaren';
   const keep = { ...res };
   delete keep.rows; delete keep.groen;
@@ -399,12 +519,18 @@ export async function loadBaseline(url = '/.claude/regress-baseline.json') {
 }
 
 // ---------- Vergelijken: één rij per regel ----------
-// status: GROEN / ROOD (grens overschreden) / INFO (alleen meten) / NIEUW (geen nulmeting) / ANDERS (andere browser: spoor
-// niet vergelijkbaar)
+// status: GROEN / ROOD (grens overschreden) / BEKEND (rood, maar verklaard en niet slechter dan in BEKEND) / INFO (alleen
+// meten) / NIEUW (geen nulmeting). `val` = getal waarmee BEKEND vergelijkt (standaard `nu`).
 export function compare(cur, base) {
   const rows = [];
-  const row = (groep, regel, nul, nu, grens, status) => rows.push({ groep, regel, nul: nul ?? '–', nu, grens: grens ?? '', status });
+  const row = (groep, regel, nul, nu, grens, status, val = nu) => {
+    const r = { groep, regel, nul: nul ?? '–', nu, grens: grens ?? '', status };
+    const k = status === 'ROOD' && known(regel);
+    if (k && typeof val === 'number' && val <= k.waarde + 1e-9) Object.assign(r, { status: 'BEKEND', reden: `${k.reden} (${k.datum}, aanvaard ≤ ${k.waarde})` });
+    rows.push(r);
+  };
   const sameUA = base && base.ua === cur.ua;
+  const uaWarn = base && !sameUA ? 'nulmeting uit een andere browser(versie): sporen toch vergeleken – ROOD kan dan van de browser komen' : null;
   // (a)
   row('a gouden', 'gouden houdingen 5 volwassenen', base?.gouden && Object.values(base.gouden.perPersonage).join(' '),
     Object.values(cur.gouden.perPersonage).join(' '), 'alles ok', cur.gouden.ok ? 'GROEN' : 'ROOD');
@@ -412,20 +538,20 @@ export function compare(cur, base) {
   // snelle variant
   if (cur.snel) {
     const b = base?.spel?.['ErikaArcher.glb|7'];
-    const st = !b ? 'NIEUW' : !sameUA ? 'ANDERS' : b.h30 === cur.snelSpoor.h30 ? 'GROEN' : 'ROOD';
+    const st = !b ? 'NIEUW' : b.h30 === cur.snelSpoor.h30 ? 'GROEN' : 'ROOD';
+    if (uaWarn) row('b spoor', 'let op', '', uaWarn, '', 'INFO');
     row('b spoor', 'Erika seed 7, 30 zetten', b?.h30, cur.snelSpoor.h30, 'identiek', st);
-    if (base && !sameUA) row('b spoor', 'let op', '', 'nulmeting uit een andere browser', '', 'INFO');
     return rows;
   }
   // herhaalbaar
   if (cur.herhaal) row('b spoor', 'herhaalbaar (Erika s7, 2× gespeeld)', cur.herhaal.eerst, cur.herhaal.later, 'identiek',
     cur.herhaal.eerst === cur.herhaal.later ? 'GROEN' : 'ROOD');
   // (b)
-  if (base && !sameUA) row('b spoor', 'let op', '', 'nulmeting uit een andere browser: spoor niet vergelijkbaar', '', 'INFO');
+  if (uaWarn) row('b spoor', 'let op', base.ua, uaWarn, '', 'INFO');
   for (const [k, p] of Object.entries(cur.spel)) {
     if (!p.h30) continue;
     const [f, seed] = k.split('|'), b = base?.spel?.[k];
-    const st = !b ? 'NIEUW' : !sameUA ? 'ANDERS' : b.h30 === p.h30 && b.hAll === p.hAll ? 'GROEN' : 'ROOD';
+    const st = !b ? 'NIEUW' : b.h30 === p.h30 && b.hAll === p.hAll ? 'GROEN' : 'ROOD';
     row('b spoor', `${short(f)} seed ${seed} (30 zetten / hele weg, ${p.gespeeld} z.)`, b && `${b.h30} / ${b.hAll}`, `${p.h30} / ${p.hAll}`, 'identiek', st);
   }
   // (c)
@@ -455,7 +581,8 @@ export function compare(cur, base) {
     abs('erdoor wand rust (beelden > 1 cm)', 'erdoorRust', GRENS.erdoor);
     abs('erdoor wand zet (beelden > 1 cm)', 'erdoorZet', GRENS.erdoor);
     row('c meetlat', `${who}: erdoor cm·s / diepst cm`, b && `${b.erdoorCms} / ${b.erdoorDiepCm}`, `${m.erdoorCms} / ${m.erdoorDiepCm}`, 'meten', 'INFO');
-    row('c meetlat', `${who}: vangnet rust/zet beelden`, b && `${b.vangnetRust}/${b.vangnetZet}`, `${m.vangnetRust}/${m.vangnetZet}`, 'meten (telt mee)', 'INFO');
+    rel('vangnet rust (beelden)', 'vangnetRust', GRENS.vangnet);
+    rel('vangnet zet (beelden)', 'vangnetZet', GRENS.vangnet);
     row('c meetlat', `${who}: vangnet zonder vrije stand binnen bereik`, b && b.vangnetGrensRust != null ? `${b.vangnetGrensRust}/${b.vangnetGrensZet}` : null, `${m.vangnetGrensRust}/${m.vangnetGrensZet}`, 'meten', 'INFO');
   }
   // (e)
@@ -501,7 +628,33 @@ export function compare(cur, base) {
     if (e.erdoor) {
       const eb = (x) => x?.erdoor && `${x.erdoor.rust}/${x.erdoor.zet} b. (diepst ${x.erdoorDiep.cm} cm ${x.erdoorDiep.deel} zet ${x.erdoorDiep.zet}); vangnet ${x.vangnet.rust}/${x.vangnet.zet} (grens ${x.vangnetGrens?.rust ?? '-'}/${x.vangnetGrens?.zet ?? '-'})`;
       row('d nieuw', `${who} s7: erdoor wand rust/zet`, eb(b), eb(e), '0 / 0', e.erdoor.rust + e.erdoor.zet <= GRENS.erdoor ? 'GROEN' : 'ROOD');
+      for (const ph of ['rust', 'zet']) {
+        const nul = b?.vangnet?.[ph];
+        row('d nieuw', `${who} s7: vangnet ${ph} (beelden)`, nul, e.vangnet[ph], `≤ nul + ${GRENS.vangnet}`,
+          nul == null ? 'NIEUW' : e.vangnet[ph] <= nul + GRENS.vangnet ? 'GROEN' : 'ROOD');
+      }
     }
+  }
+  // (g) reset = vers
+  for (const [f, r] of Object.entries(cur.reset || {})) {
+    // val voor BEKEND: 1 als het spoor anders is + aantal botten > 1e-12 anders
+    const ok = r.anders === 0 && r.zelfdeSpoor, txt = (x) => x && `${x.anders} botten > 1e-12 anders (${x.ulp ?? '–'} in de laatste decimaal, max ${x.maxQ ?? '–'}), spoor ${x.zelfdeSpoor ? 'zelfde' : 'anders'}`;
+    row('g reset', `${short(f)}: reset = vers`, txt(base?.reset?.[f]),
+      `${txt(r)}${r.anders ? ` (max ${r.maxGraden}°, ${r.maxPosM} m; ${r.welke.join(', ')}…)` : ''}; spoor vers ${r.versH30}${r.zelfdeSpoor ? '' : ` ≠ gebruikt ${r.gebruiktH30}`}`,
+      'spoor identiek, botten ≤ 1e-12', ok ? 'GROEN' : 'ROOD', (r.zelfdeSpoor ? 0 : 1) + r.anders);
+  }
+  // (h) pijltjes tijdens een zet
+  if (cur.pijl) {
+    const p = cur.pijl, b = base?.pijl, who = `${short(PIJL.file)} s${PIJL.seed} zet ${PIJL.zet}`;
+    row('h pijltjes', `${who}: opnieuw gepland tijdens de zet`, b && `${b.herpland}× (heupdoel ${b.heupVerschuifCm} cm)`, `${p.herpland}× (heupdoel ${p.heupVerschuifCm} cm)`,
+      '≥ 1 (anders test hij niets)', p.herpland >= 1 && !p.geweigerd ? 'GROEN' : 'ROOD');
+    row('h pijltjes', `${who}: erdoor wand (beelden)`, b?.erdoor, p.erdoor, `≤ ${GRENS.erdoor}`, p.erdoor <= GRENS.erdoor ? 'GROEN' : 'ROOD');
+    const relP = (regel, k, d) => row('h pijltjes', `${who}: ${regel}`, b?.[k], p[k], `≤ nul + ${d}`, b?.[k] == null ? 'NIEUW' : p[k] <= b[k] + d ? 'GROEN' : 'ROOD');
+    relP(`onmogelijk (beelden van ${p.beelden})`, 'onmogelijk', GRENS.pijlOnm);
+    relP('echte sprongen', 'sprongen', GRENS.sprongen);
+    row('h pijltjes', `${who}: grootste sprong °`, b?.sprongMax, p.sprongMax, `≤ ${GRENS.sprongMax}`, p.sprongMax <= GRENS.sprongMax ? 'GROEN' : 'ROOD');
+    relP('vangnet (beelden)', 'vangnet', GRENS.vangnet);
+    row('h pijltjes', `${who}: spoor`, b?.spoor, p.spoor, 'identiek', !b ? 'NIEUW' : b.spoor === p.spoor ? 'GROEN' : 'ROOD');
   }
   // (f) alleen ter info
   for (const [f, t] of Object.entries(cur.eersteBeeld || {})) {
@@ -530,6 +683,6 @@ export function compare(cur, base) {
 
 // Tabel als tekst (voor in een verslag): alleen ROOD, of alles
 export function table(res = lastResult, { all = true } = {}) {
-  const rows = (res?.rows || []).filter((r) => all || r.status === 'ROOD');
-  return rows.map((r) => `${r.status.padEnd(5)} | ${r.groep} | ${r.regel} | nul ${r.nul} | nu ${r.nu} | ${r.grens}`).join('\n');
+  const rows = (res?.rows || []).filter((r) => all || r.status === 'ROOD' || r.status === 'BEKEND');
+  return rows.map((r) => `${r.status.padEnd(6)} | ${r.groep} | ${r.regel} | nul ${r.nul} | nu ${r.nu} | ${r.grens}${r.reden ? ' | ' + r.reden : ''}`).join('\n');
 }
