@@ -66,6 +66,11 @@ export class RigClimber extends Climber {
     this.safetyNow = 0;    // hoeveel ledematen het vangnet dit beeld bijstuurde (meetlat)
     this.safetyFallback = 0; // waarvan zonder stand die vrij én binnen het menselijk bereik is (wallSafe)
     this.keyPlan = null;   // geplande overgang (planKeys)
+    // Hoogstens zoveel tijd (ms, klok) voor de extra wand-pogingen van één nieuwe stand (solveStanceNowGen); daarna wint de beste
+    // tot dan en vangt het vangnet per beeld de rest op. Standaard ruim (10 s = praktisch geen limiet), in te stellen met ?pogingen=
+    // (seconden) om op een gsm te proberen. Bereikt de limiet nooit in de testen → spoor ongewijzigd.
+    this.wallTryLimit = 10000;
+    this.wait = { last: 0, max: 0, n: 0 }; // hoe lang het lichaam "dacht" vóór het verder kon (ms, klok; debugscherm)
     this.keyTau = 0;       // tijd binnen die overgang (s)
     this.lastAxis = {};    // lijn gewricht → pols/enkel van het vorige beeld (bij this.swiv)
     this.gripOri = {};     // stand (wereld) van een hand op haar greep: { hold, fingers, thumb } (placeArm)
@@ -275,10 +280,18 @@ export class RigClimber extends Climber {
     if (!this.frameJob) {
       if (!(dt > 0) || !this.ready) return;
       this.frameJob = this.frame(dt, input);
+      this.jobT0 = performance.now(); this.jobCalls = 0;
     }
+    this.jobCalls++;
     const end = budget === Infinity ? Infinity : performance.now() + budget;
     for (;;) {
-      if (this.frameJob.next().done) { this.frameJob = null; return; }
+      if (this.frameJob.next().done) {
+        this.frameJob = null;
+        if (this.jobCalls > 1) { // over meerdere beelden gespreid: het lichaam stond zolang stil
+          const w = this.wait; w.last = performance.now() - this.jobT0; w.max = Math.max(w.max, w.last); w.n++;
+        }
+        return;
+      }
       if (end !== Infinity && performance.now() >= end) return;
     }
   }
@@ -580,8 +593,12 @@ export class RigClimber extends Climber {
           if (sw) tries.push({ feet: { [L]: [psi] }, yawLim: TECH_YAW[techA], why: `${L} ${name} + techniek ${techA}` });
         }
       }
+      const tStart = performance.now();
+      let done = 0, stopped = false;
       for (const t of tries) {
         if (best.kp.wallMiss <= 0) break;
+        if (performance.now() - tStart >= this.wallTryLimit) { stopped = true; break; }
+        done++;
         this.stance = yield* solveStanceGen(this, t.feet ? { ...S, feetVars: t.feet } : S, t.yawLim ? { yawLim: t.yawLim } : {});
         if (mv) { mv.keyFresh = fresh; mv.dip = null; }
         this.keyPlan = kpNow;
@@ -599,6 +616,9 @@ export class RigClimber extends Climber {
       this.stance = best.stance; this.keyPlan = best.kp;
       if (mv) { mv.dip = best.dip; mv.detour = best.detour; }
       this.keyPlan.wallTries = tries.length;
+      this.keyPlan.wallTriesDone = done;           // waarvan echt geprobeerd (limiet of eerder vrij)
+      this.keyPlan.wallTryStop = stopped;          // gestopt door wallTryLimit
+      this.keyPlan.wallTryMs = +(performance.now() - tStart).toFixed(1); // klok, incl. beelden ertussen als het spel spreidt
       this.keyPlan.wallMiss0 = kp.wallMiss; // (vóór de extra pogingen, voor metingen)
     }
   }

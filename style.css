@@ -43,6 +43,8 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 .debug.show { display: block; }
 .debug b { color: #fff; }
 .debug .k { display: inline-block; width: 82px; opacity: 0.7; }
+.debug .dbgpick { display: block; margin-top: 4px; pointer-events: auto; }
+.debug select { font: inherit; }
 
 #msg {
   position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%);

@@ -76,6 +76,21 @@ let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.r
 let routeOnly = hasRoutes; // zoals boulderen: alleen grepen van je eigen route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
 const climber = charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
+// Limiet op de extra wand-pogingen per stand (RigClimber.wallTryLimit, standaard 10 s): keuze in het debugscherm, onthouden via
+// ?pogingen= (seconden)
+if (params.get('pogingen') && climber.wallTryLimit != null) climber.wallTryLimit = 1000 * +params.get('pogingen');
+const tryLimitSel = document.getElementById('tryLimit');
+if (tryLimitSel && climber.wallTryLimit != null) {
+  const cur = climber.wallTryLimit / 1000;
+  const opts = [0, 0.1, 0.25, 0.5, 1, 2, 5, 10];
+  if (!opts.includes(cur)) opts.push(cur), opts.sort((a, b) => a - b);
+  for (const s of opts) tryLimitSel.add(new Option(s === 0 ? '0 (geen)' : `${s} s`, s, false, s === cur));
+  tryLimitSel.onchange = () => {
+    climber.wallTryLimit = 1000 * +tryLimitSel.value;
+    params.set('pogingen', tryLimitSel.value);
+    history.replaceState(null, '', '?' + params);
+  };
+} else if (tryLimitSel) tryLimitSel.parentElement.style.display = 'none';
 climber.lenig = lenig;
 climber.obstacles = wall.holds; // het lichaam mag niet door grepen gaan
 climber.reset(startHolds());
@@ -313,7 +328,7 @@ function updateDebug(dt) {
     const l = climber.limbs[n];
     return `${n}:${l.hold ? l.hold.type : l.move ? '→' : '–'}`;
   }).join(' ');
-  $('debug').innerHTML =
+  $('debugInfo').innerHTML =
     row('versie', `<b>${VERSION}</b>`) +
     row('wand', `${wallMode} · seed ${seed}` + (wall.info.fillers != null ? ` · +${wall.info.fillers} grepen · ${wall.info.ms} ms` : '')) +
     row('fps', fps.toFixed(0)) +
@@ -326,7 +341,9 @@ function updateDebug(dt) {
     row('zwaartept', v(climber.com)) +
     row('snelheid', climber.comVel.length().toFixed(2) + ' m/s') +
     row('ledematen', limbs) +
-    row('geselect.', selected || '–');
+    row('geselect.', selected || '–') +
+    (climber.wait ? row('denken', `laatste ${(climber.wait.last / 1000).toFixed(2)} s · max ${(climber.wait.max / 1000).toFixed(2)} s` +
+      ` · ${climber.wait.n}×`) : '');
 }
 
 // ---------- Greep-markering ----------
