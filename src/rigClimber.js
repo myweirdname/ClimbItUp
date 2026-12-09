@@ -302,6 +302,7 @@ export class RigClimber extends Climber {
   }
 
   *frame(dt, input) {
+    this.frameDt = dt; // (planKeys: een overgang die midden in een zet herpland wordt, telt dit beeld al mee - KeyPlanning.moveU)
     this.dqs.on = this.fix.dqs;
     if (this.state === 'climbing') this.updatePlan(dt, input);
     const falling = this.state === 'falling' || this.state === 'fallen';
