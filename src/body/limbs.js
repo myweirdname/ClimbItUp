@@ -20,10 +20,11 @@
  */
 import * as THREE from 'three';
 import { WANT_W, TOL } from '../anatomy.js';
-import { GRIP_FINGERS, gripThumb } from '../rig.js';
+import { gripDirs } from '../rig.js';
 import { SIDE } from '../util.js';
 import { mj } from './transition.js';
 import { wall, SAFE } from '../wallShape.js';
+import { IDENT } from '../frame.js';
 
 const DEG = THREE.MathUtils.degToRad;
 // Zonder geplande overgang (planKeys plant geen ledemaat als de stand geen knie-/elleboogdoel heeft, bv. hangen zonder
@@ -38,8 +39,10 @@ const HAND_RATE = 300;
 // standen om de SAFE_STEP° bekeken, grens tussen vrij en niet vrij daarna verfijnd (halveren)
 const SAFE_RATE = 360, SAFE_STEP = 5;
 const wrapPi = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
-// Een richting loodrecht op v
-const perpOf = (v) => (Math.abs(v.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).cross(v).normalize();
+// Een richting loodrecht op v (hulpas = x of y van het standframe F: zo beginnen de monsters van het vangnet bij dezelfde stand
+// t.o.v. de wand, ook op een gekantelde wand)
+const perpOf = (v, F = IDENT) => (F.ident ? (Math.abs(v.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0))
+  : (Math.abs(v.dot(F.u)) < 0.9 ? F.u.clone() : F.v.clone())).cross(v).normalize();
 
 export const limbMethods = {
   // Knie-/elleboogrichting die de oplosser per stand koos (wereld): doel voor de oplosser per beeld. Voor een ledemaat
@@ -59,7 +62,7 @@ export const limbMethods = {
     const ang = p.angleTo(want);
     if (!(ang > max)) return want.clone();
     const ax = new THREE.Vector3().crossVectors(p, want);
-    if (ax.lengthSq() < 1e-8) ax.copy(axis.lengthSq() > 1e-8 ? axis : perpOf(p)); // precies tegengesteld
+    if (ax.lengthSq() < 1e-8) ax.copy(axis.lengthSq() > 1e-8 ? axis : perpOf(p, this.standF)); // precies tegengesteld
     return p.applyAxisAngle(ax.normalize(), max).normalize();
   },
 
@@ -78,7 +81,7 @@ export const limbMethods = {
   wallSafe(n, R, E, want, r1, r2, dt, beyondAt = null) {
     const [l1, l2] = this.seg[n], c = this.anat.circle(R, E, l1, l2);
     if (c.r < 0.02 || !want) { this.safeOn[n] = false; return null; } // gestrekt: de knie/elleboog ligt vast
-    const ax = c.axis, u1 = perpOf(ax), u2 = new THREE.Vector3().crossVectors(ax, u1);
+    const ax = c.axis, u1 = perpOf(ax, this.standF), u2 = new THREE.Vector3().crossVectors(ax, u1);
     const dirAt = (a) => u1.clone().multiplyScalar(Math.cos(a)).addScaledVector(u2, Math.sin(a));
     const depthAt = (a) => { const K = c.center.clone().addScaledVector(dirAt(a), c.r); return Math.max(wall.depth(R, K, r1), wall.depth(K, E, r2)); };
     const free = (a) => depthAt(a) <= SAFE;
@@ -190,12 +193,13 @@ export const limbMethods = {
     const l = this.limbs[n], m = l.move, kp = this.keyPlan, hp = this.handPrev[n];
     // een hand die vasthoudt draait niet op haar greep: doel = de stand (wereld) waarmee ze op deze greep landde
     const on = l.hold || (m && m.prep > 0 ? m.fromHold : null);
+    const gd = gripDirs(on || l.hold || (m && m.hold), SIDE[n], this.standF); // (vingers/duim in het greepframe)
     if (planned && on && this.gripOri[n]?.hold !== on) {
       const w = this.handWorld[n];
-      this.gripOri[n] = { hold: on, fingers: w ? w.fingers.clone() : GRIP_FINGERS.clone(), thumb: w ? w.thumb.clone() : gripThumb(SIDE[n]) };
+      this.gripOri[n] = { hold: on, fingers: w ? w.fingers.clone() : gd.fingers.clone(), thumb: w ? w.thumb.clone() : gd.thumb.clone() };
     }
     const held = planned && on ? this.gripOri[n] : null;
-    let hand = an.handWithin(a, thumbRef, palmRef, held ? held.fingers : GRIP_FINGERS, held ? held.thumb : gripThumb(SIDE[n]), an.zero[n], planned ? hp : null);
+    let hand = an.handWithin(a, thumbRef, palmRef, held ? held.fingers : gd.fingers, held ? held.thumb : gd.thumb, an.zero[n], planned ? hp : null);
     if (planned && hp && hp.pro != null) {
       let ang = [hand.pro, hand.wflex, hand.wdev];
       if (!l.hold && m && m.prep <= 0 && kp && kp.m === m && kp.free === n && kp.handB) {

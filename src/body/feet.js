@@ -14,7 +14,9 @@
  */
 import * as THREE from 'three';
 import { footTargets, penetration, wp, SEG_R } from '../rig.js';
-import { wall, KNEE_CLEAR } from '../wallShape.js';
+import { wall } from '../wallShape.js';
+import { clearKnee } from './clear.js';
+import { IDENT } from '../frame.js';
 import { SIDE } from '../util.js';
 import { trackAt, pathLift, FOOT_ARC } from './transition.js';
 import { TWIST_RATE } from './limbs.js';
@@ -32,11 +34,14 @@ const EDGE_BIAS = 0.5;
 // hij steiler (hiel hoger), in dezelfde richting in het wandvlak; pf = vorige richting in het wandvlak (telt 30% mee:
 // wijst de voet bijna recht naar de wand, dan is die richting onbepaald en klapt de voet anders om). Geeft
 // { d, f } (nieuwe richting, richting in het wandvlak) of null als de voet niet hoeft.
-function steepen(az, d, L, pf = new THREE.Vector2(0, -1)) {
+// (F: "uit de wand" langs n en het wandvlak (u, v) van het standframe F; d en de uitkomst d in de wereld, f in het wandvlak)
+function steepen(az, d, L, pf = new THREE.Vector2(0, -1), F = IDENT) {
+  if (!F.ident) d = F.dirToLocal(d);
   if (!(az + d.z * L < TOE_CLEAR && L > 1e-3)) return null;
   const dz = Math.max(-1, (TOE_CLEAR - az) / L), rest = Math.sqrt(Math.max(1 - dz * dz, 0));
   const f = new THREE.Vector2(d.x, d.y).addScaledVector(pf, 0.3).normalize();
-  return { d: new THREE.Vector3(f.x * rest, f.y * rest, dz), f };
+  const out = new THREE.Vector3(f.x * rest, f.y * rest, dz);
+  return { d: F.ident ? out : F.dirToWorld(out, out), f };
 }
 const TOE_CLEAR = 0.045; // tenen (bot) minstens zo ver van de wand
 
@@ -57,7 +62,7 @@ export const feetMethods = {
       if (m && m.hold === h && pick) {
         const ft = footTargets(h, SIDE[n], shared, pick, this.footSize);
         m.lift = pathLift(m.fromIK, ft.ankle, this.obstacles, [m.fromHold, h],
-          [[new THREE.Vector3(), 0.05], [ft.toe.clone().sub(ft.ankle), 0.03]], FOOT_ARC);
+          [[new THREE.Vector3(), 0.05], [ft.toe.clone().sub(ft.ankle), 0.03]], FOOT_ARC, this.standF);
       }
     }
   },
@@ -76,8 +81,7 @@ export const feetMethods = {
     const [l1, l2] = this.seg[n], own = [hold];
     ft = ft || footTargets(hold, SIDE[n], shared, psi, this.footSize);
     const A = ft.ankle;
-    const clear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(H, p, SEG_R.dij, holds).depth < 0.015 &&
-      penetration(p, A, SEG_R.scheen, holds, own).depth < 0.015;
+    const clear = clearKnee(H, A, holds, own);
     const want = ft.toe.clone().sub(A).normalize();
     const h = hist || { prev: null, prevAnt: null };
     const sol = this.anat.solveLeg(n, H, A, want, { l1, l2, clear, ...h, P, steps, pathHard });
@@ -93,7 +97,7 @@ export const feetMethods = {
   // steiler (steepen); dan kan de enkel (dorsaal/plantair, voet in/uit t.o.v. het scheenbeen van deze beenstand) buiten
   // zijn bereik gaan. Zelfde straf als jointCost buiten de grens.
   steepCost(n, A, sol) {
-    const st = steepen(wall.dist(A), sol.toe, this.footSize.len);
+    const st = steepen(wall.dist(A), sol.toe, this.footSize.len, undefined, this.standF);
     if (!st || !sol.sd) return 0;
     const an = this.anat, z = an.zero[n], k = DEG(sol.krot), t = st.d;
     const as = sol.refS.clone().multiplyScalar(Math.cos(k)).addScaledVector(sol.medS, Math.sin(k));
@@ -111,12 +115,12 @@ export const feetMethods = {
     const B = this.B, foot = B[n][2], toe = B[n][3];
     const d = planned ? toeDir.clone() : this.limitDir(this.toePrev[n], toeDir, DEG(TWIST_RATE) * dt, new THREE.Vector3());
     this.toePrev[n] = d.clone();
-    d.copy(this.anat.footWithin(n, d, this.footPrev[n])); // binnen het enkelbereik t.o.v. het scheenbeen zoals het nu staat
+    d.copy(this.anat.footWithin(n, d, this.footPrev[n]));
     this.footPrev[n] = d.clone();
     const a = wp(foot), L = a.distanceTo(wp(toe));
     // steiler zetten (hiel hoger), in dezelfde richting in het wandvlak (zie steepen)
-    const st = steepen(wall.dist(a), d, L, this.flatPrev[n]);
-    if (st) { this.flatPrev[n] = st.f.clone(); d.copy(st.d); }
+    const st = steepen(wall.dist(a), d, L, this.flatPrev[n], this.standF);
+    if (st) { this.flatPrev[n] = st.f.clone(); d.copy(st.d); this.steepNow++; } // (steepNow: vangnet geteld, meetlat)
     this.anat.setFrame(foot, d, this.anat.axes(B[n][1]).r, 'r');
   },
 };

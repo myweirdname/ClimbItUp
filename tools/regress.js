@@ -23,6 +23,8 @@
 //   (g) reset = vers (audit 2, T1): elk volwassen personage dat de hele run al speelde, wordt na reset(start seed 7)
 //       vergeleken met een vers geladen object: EXACT dezelfde botstanden en plaats van het personage (ulp = 0) en hetzelfde
 //       spoor (30 zetten).
+//   (i) kanteltest (stap a1 testzaal, tools/tiltTest.js): Erika, Megan, Ninja seed 7 (eerste TILT_MOVES zetten) gewoon en met de
+//       hele wereld gekanteld (2 kantelingen) – botten terug gedraaid ≤ 1e-6 m, zelfde keuzes. De volle beta: tiltTest.run().
 //   (h) pijltjes tijdens een zet (audit 2, T2): één vaste zet (PIJL) waarbij de pijltjes tijdens de zet het heupdoel
 //       > 10 cm verschuiven (de stand wordt dan opnieuw gepland); erdoor 0, onmogelijk, sprongen, spoor.
 //
@@ -40,10 +42,12 @@ import { RigClimber } from '../src/rigClimber.js';
 import { wp, bodySegments, penetration, SEG_R } from '../src/rig.js';
 import { VERSION } from '../src/version.js';
 import { segSeg } from '../src/util.js';
-import { TOUCH } from '../src/wallShape.js';
+import { TOUCH, wall as shape } from '../src/wallShape.js';
 import * as RG from './rulesGap.js';
 import * as AT from './anatomyTest.js';
 import * as PA from './poseAudit.js';
+import * as TT from './tiltTest.js';
+export const TILT_MOVES = 30;
 
 export const SEEDS = [1, 7, 9];
 export const ADULTS = ['ErikaArcher.glb', 'Megan.glb', 'Ninja.glb', 'Sophie.glb', 'XBot.glb'];
@@ -114,7 +118,8 @@ function newSelf() {
   const cat = () => ({ n: 0, benenPen: 0, benenAx3: 0, benenAx6: 0, armDijPen: 0, armDijAx3: 0, armArmPen: 0, armArmAx3: 0 });
   return { rust: cat(), zet: cat(), samen: cat(), alle: cat(), benenMin: { d: 9, zet: null }, armDijMin: { d: 9, zet: null }, armArmMin: { d: 9, zet: null },
     wandCms: 0, greepCms: 0, knieMin: { z: 9, zet: null }, knieAchterWand: 0, episodes: [], ep: null,
-    erdoor: { rust: 0, zet: 0 }, erdoorDiep: { cm: 0, zet: null, deel: '' }, vangnet: { rust: 0, zet: 0 }, vangnetGrens: { rust: 0, zet: 0 } };
+    erdoor: { rust: 0, zet: 0 }, erdoorDiep: { cm: 0, zet: null, deel: '' }, vangnet: { rust: 0, zet: 0 }, vangnetGrens: { rust: 0, zet: 0 },
+    andere: { push: { rust: 0, zet: 0 }, sleutelbeen: { rust: 0, zet: 0 }, steiler: { rust: 0, zet: 0 } } };
 }
 function selfFrame(S, c, holds, phase, zet) {
   const B = c.B;
@@ -170,11 +175,16 @@ function selfFrame(S, c, holds, phase, zet) {
     }
     if (c.safetyNow) S.vangnet[ph]++;
     if (c.safetyFallback) S.vangnetGrens[ph]++;
+    // andere vangnetten (stap a1, alleen meten): lichaam van de wand geduwd, sleutelbeen > 1 cm bijgeschoven, voet steiler gezet
+    if (c.pushNow > 0) S.andere.push[ph]++;
+    if (c.clavNow > 0.01) S.andere.sleutelbeen[ph]++;
+    if (c.steepNow > 0) S.andere.steiler[ph]++;
   }
   S.greepCms += Math.max(0, hold - 0.01) * 100 * DT;
   for (const K of [L[1], Rr[1]]) {
-    if (K.z < S.knieMin.z) S.knieMin = { z: K.z, zet };
-    if (K.z < 0) S.knieAchterWand++;
+    const kz = shape.dist(K); // (afstand knie–wand, via de wandvorm)
+    if (kz < S.knieMin.z) S.knieMin = { z: kz, zet };
+    if (kz < 0) S.knieAchterWand++;
   }
   // botsingsepisode = aaneengesloten beelden met wand- of greepdiepte > 2 cm
   const depth = Math.max(wall, hold);
@@ -196,7 +206,7 @@ function selfSummary(S) {
     armArmMinCm: { cm: r2(100 * S.armArmMin.d), zet: S.armArmMin.zet },
     wandCms: r2(S.wandCms), greepCms: r2(S.greepCms), knieMinCm: { cm: r2(100 * S.knieMin.z), zet: S.knieMin.zet },
     knieAchterWandBeelden: S.knieAchterWand, botsingen: ep.length,
-    erdoor: S.erdoor, erdoorDiep: S.erdoorDiep, vangnet: S.vangnet, vangnetGrens: S.vangnetGrens,
+    erdoor: S.erdoor, erdoorDiep: S.erdoorDiep, vangnet: S.vangnet, vangnetGrens: S.vangnetGrens, andereVangnetten: S.andere,
     ergste: ep.slice(0, 5).map((e) => ({ zet: e.zet, deel: e.deel, maxCm: r2(e.maxCm), beelden: e.beelden, cms: r2(e.cms) })),
   };
 }
@@ -402,7 +412,7 @@ async function arrowsOne(wall) {
 
 // ---------- Volledige run ----------
 export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit = AUDIT_CHARS, selfSeeds = [7], compareTo = 'opgeslagen',
-  resetCheck = true, arrows = true } = {}) {
+  resetCheck = true, arrows = true, tilt = true } = {}) {
   const T0 = performance.now();
   const res = { versie: VERSION, ua: navigator.userAgent, datum: new Date().toISOString(), seeds };
   // (a)
@@ -463,6 +473,13 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
     say(`pijltjes tijdens zet ${PIJL.zet} (${short(PIJL.file)} seed ${PIJL.seed})`);
     await pause();
     res.pijl = await arrowsOne(W[PIJL.seed]);
+  }
+  // (i)
+  if (tilt) {
+    say('kanteltest');
+    await pause();
+    const t = await TT.run({ maxMoves: TILT_MOVES });
+    res.kantel = t.rows.map((r) => ({ ...r, maxM: +r.maxM.toExponential(2) }));
   }
   res.s = r2((performance.now() - T0) / 1000);
   say(`klaar in ${res.s} s`);
@@ -643,6 +660,19 @@ export function compare(cur, base) {
           nul == null ? 'NIEUW' : e.vangnet[ph] <= nul + GRENS.vangnet ? 'GROEN' : 'ROOD');
       }
     }
+  }
+  // (d) andere vangnetten (stap a1): alleen meten
+  for (const [k, p] of Object.entries(cur.spel || {})) {
+    const a = p.eigen?.andereVangnetten;
+    if (!a) continue;
+    const f = k.split('|')[0], b = base?.spel?.[k]?.eigen?.andereVangnetten;
+    const txt = (x) => x && `duwen ${x.push.rust}/${x.push.zet}, sleutelbeen ${x.sleutelbeen.rust}/${x.sleutelbeen.zet}, voet steiler ${x.steiler.rust}/${x.steiler.zet}`;
+    row('d nieuw', `${short(f)} s7: andere vangnetten rust/zet (beelden)`, txt(b), txt(a), 'meten', 'INFO');
+  }
+  // (i) kanteltest
+  for (const r of cur.kantel || []) {
+    row('i kantel', `${r.personage} ${r.kanteling}: ${r.zetten} zetten, botten terug gedraaid`, '–',
+      `max ${r.maxM} m, keuzes anders ${r.keuzesAnders}, beelden ${r.beelden.join('/')}`, `≤ ${TT.TOL} m, 0 keuzes`, r.ok ? 'GROEN' : 'ROOD');
   }
   // (g) reset = vers
   for (const [f, r] of Object.entries(cur.reset || {})) {

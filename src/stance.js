@@ -18,10 +18,12 @@
 // Zoeken: een handvol beginstanden per techniek (frontaal op verschillende afstanden, ingedraaid links/rechts, de
 // vorige oplossing), daarna lokaal verfijnen met een patroonzoektocht (zoals plan() in rules.js).
 import * as THREE from 'three';
-import { SIDE, segDist, runSync } from './util.js';
-import { wp, penetration, wristTarget, footTargets, FOOT_VARIANTS, GRIP_FINGERS, gripThumb, SEG_R } from './rig.js';
+import { SIDE, runSync } from './util.js';
+import { wp, penetration, holdsNear, wristTarget, footTargets, FOOT_VARIANTS, gripPair, SEG_R } from './rig.js';
 import { LIM, jointCost } from './anatomy.js';
-import { wall, ELBOW_CLEAR } from './wallShape.js';
+import { wall } from './wallShape.js';
+import { clearElbow } from './body/clear.js';
+import { IDENT } from './frame.js';
 
 const DEG = Math.PI / 180;
 
@@ -99,7 +101,17 @@ export function measureTorso(B, an) {
 
 // Lichaam voor parameters p met het heupbot in X: assen van bekken (P) en borst (T), heup- en schoudergewrichten,
 // borst, nek, hoofd. De rugdraaiing is gelijk verdeeld over de rugwervelbotten (zoals pose() ze zet).
-export function bodyAt(M, X, p) {
+// X en p in het standframe F (frame.js; de T-pose-assen van M = het standframe), uitkomst in de wereld: de draaiing van F komt
+// vóór de bekkendraaiing (natuurlijke wand: F = IDENT, niets omgerekend).
+export function bodyAt(M, X, p, F = IDENT) {
+  const b = bodyLocal(M, X, p);
+  if (F.ident) return b;
+  b.Q.premultiply(F.q); b.QT.premultiply(F.q);
+  for (const A of [b.P, b.T]) for (const k of ['r', 'u', 'f']) F.dirToWorld(A[k], A[k]);
+  for (const v of [b.X, b.chest, b.hip.lf, b.hip.rf, b.sh.lh, b.sh.rh, b.neck, b.head]) F.toWorld(v, v);
+  return b;
+}
+function bodyLocal(M, X, p) {
   const Q = qa(M.u0, p[3]).multiply(qa(M.f0, p[4])).multiply(qa(M.r0, p[5]));
   const w = M.r0.clone().multiplyScalar(-p[6]).addScaledVector(M.f0, p[7]).addScaledVector(M.u0, p[8]);
   const ang = w.length();
@@ -111,7 +123,7 @@ export function bodyAt(M, X, p) {
   const F = (q) => ({ r: M.r0.clone().applyQuaternion(q), u: M.u0.clone().applyQuaternion(q), f: M.f0.clone().applyQuaternion(q) });
   const at = (o, q, from) => from.clone().add(o.clone().applyQuaternion(q));
   return {
-    Q, QT, P: F(Q), T: F(QT), X, chest,
+    Q, QT, P: F(Q), T: F(QT), X: X.clone(), chest,
     hip: { lf: at(M.hip.lf, Q, X), rf: at(M.hip.rf, Q, X) },
     sh: { lh: at(M.sh.lh, QT, chest), rh: at(M.sh.rh, QT, chest) },
     neck: at(M.neck, QT, chest), head: at(M.head, QT, chest),
@@ -135,7 +147,8 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null }
   const t0 = performance.now();
   const M = c.torsoModel, an = c.anat;
   const hands = ['lh', 'rh'].filter((n) => S.holds[n]), feet = ['lf', 'rf'].filter((n) => S.holds[n]);
-  const near = c.obstacles.filter((h) => Math.abs(h.pos.x - S.hip.x) < 1.4 && Math.abs(h.pos.y - S.hip.y) < 1.7);
+  const Fs = c.standF || IDENT; // standframe van de klimmer (S.hip en de bekkenparameters staan erin)
+  const near = holdsNear(c.obstacles, Fs.toWorld(S.hip));
   const wrist = {}, ft = {};
   for (const n of hands) wrist[n] = wristTarget(S.holds[n], SIDE[n], S.shared[n]);
   for (const n of feet) {
@@ -150,8 +163,7 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null }
   let evals = 0;
   const evalP = (p, fine = false) => {
     evals++;
-    const X = new THREE.Vector3(S.hip.x + p[0], S.hip.y + p[1], p[2]);
-    const b = bodyAt(M, X, p);
+    const b = bodyAt(M, new THREE.Vector3(S.hip.x + p[0], S.hip.y + p[1], p[2]), p, Fs), X = b.X; // (X: heupbot, wereld)
     const parts = { benen: 0, armen: 0, rug: 0, botsing: 0, inspanning: 0, voorkeur: 0, reik: 0 };
     // benen (hangen alleen van het bekken af: in de cache)
     const key = fine ? null : p.slice(0, 6).map((v) => v.toFixed(4)).join();
@@ -182,8 +194,8 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null }
     const arms = {};
     for (const n of hands) {
       const [l1, l2] = c.seg[n], Sh = b.sh[n];
-      const clear = (E) => wall.dist(E) >= ELBOW_CLEAR && segDist(E, X, b.neck) >= 0.15;
-      const sol = an.solveArm(n, Sh, wrist[n], GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: b.T, clear, steps: fine ? undefined : steps,
+      const clear = clearElbow(X, b.neck);
+      const sol = an.solveArm(n, Sh, wrist[n], ...gripPair(S.holds[n], SIDE[n], Fs), { l1, l2, T: b.T, clear, steps: fine ? undefined : steps,
         ...(S.histArm?.[n] || {}) });
       let cost = sol ? sol.cost + W.bend * (sol.angles.eflex / 90) ** 2 : 0;
       const short = Sh.distanceTo(wrist[n]) - (l1 + l2);

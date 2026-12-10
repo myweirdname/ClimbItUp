@@ -1,12 +1,14 @@
 // Herbruikbare stukken om een Mixamo-personage aan de wand te zetten:
 // two-bone IK, botsing met de wand, grip van de hand, voetplaatsing.
-// Wand = vlak z = 0 (wallShape.js), klimmer staat aan de +z kant en kijkt naar -z.
+// Wand: wallShape.js (vorm); greep: greepframe (frame.js, hold.frame – op de natuurlijke wand de wereld: wand = vlak z = 0,
+// klimmer aan de +z kant, kijkt naar -z); stand: standframe van de klimmer (frame.js).
 // Gebruikt door de laatste stappen van de keten (stance.js, body/*.js, rigClimber.js): waar pols en enkel op een greep
 // komen (wristTarget, footTargets), botsingen (penetration), grip van de vingers, botnamen (findBones).
 import * as THREE from 'three';
 import { gripPoint, GRIP, HOLD_RADIUS } from './holds.js';
 import { segDist } from './util.js';
 import { wall } from './wallShape.js';
+import { holdFrame, IDENT } from './frame.js';
 
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _bq = new THREE.Quaternion();
 export const wp = (o) => o.getWorldPosition(new THREE.Vector3());
@@ -43,21 +45,22 @@ export function twoBoneIK(upper, lower, end, target) {
 
 // Sleutelbeen: vanaf de rustpositie `bind` omhoog draaien met hoek `raise` (rad), zodat de schouder meegaat
 // als de arm boven het hoofd gaat (scapulohumeraal ritme: ~1/3 van de armheffing boven ~30°).
-export function raiseClavicle(clav, bind, raise) {
+// up = "omhoog" (F: omhoog langs de wand, standframe v; later t.o.v. de romp).
+export function raiseClavicle(clav, bind, raise, up = IDENT.y) {
   clav.quaternion.copy(bind);
   clav.updateMatrixWorld(true);
   if (raise <= 0) return;
   const p = wp(clav), arm = wp(clav.children.find((x) => x.isBone) || clav);
   const v = arm.sub(p).normalize();
-  const up = new THREE.Vector3(0, 1, 0);
   const to = v.clone().multiplyScalar(Math.cos(raise)).addScaledVector(up, Math.sin(raise)).normalize();
   rotateWorld(clav, _q.setFromUnitVectors(v, to));
 }
 
-// Draai `bone` zodat `child` minstens op afstand minZ van de wand blijft.
-export function keepOut(bone, child, minZ) {
-  const p = wp(bone), c = wp(child);
-  if (wall.dist(c) >= minZ) return; // (de draai hieronder rekent nog met het vlak z = 0)
+// Draai `bone` zodat `child` minstens op afstand minZ van de wand blijft. (F: de draai rekent met het raakvlak van het
+// standframe F – been zonder greep, vallen; ruw, bij hangen in het dak (stap e) te vervangen.)
+export function keepOut(bone, child, minZ, F = IDENT) {
+  const p = F.toLocal(wp(bone)), c = F.toLocal(wp(child));
+  if (wall.dist(F.toWorld(c)) >= minZ) return;
   const len = p.distanceTo(c);
   const dz = minZ - p.z;
   const r = Math.sqrt(Math.max(len * len - dz * dz, 1e-6));
@@ -65,7 +68,8 @@ export function keepOut(bone, child, minZ) {
   if (flat.lengthSq() < 1e-8) flat.set(0, -1);
   flat.setLength(r);
   const want = new THREE.Vector3(p.x + flat.x, p.y + flat.y, minZ);
-  rotateWorld(bone, _q.setFromUnitVectors(c.sub(p).normalize(), want.sub(p).normalize()));
+  const from = F.dirToWorld(c.sub(p).normalize()), to = F.dirToWorld(want.sub(p).normalize());
+  rotateWorld(bone, _q.setFromUnitVectors(from, to));
 }
 
 // Richt een bot zodat de richting bot→kind naar `dir` wijst
@@ -77,13 +81,22 @@ export function aim(bone, child, dir, amount = 1) {
 
 // ---------- Botsingen lichaam ↔ wand en grepen ----------
 // Lichaamsdelen zijn "worsten" (lijnstuk + dikte), grepen bollen. Wand: zie wallShape.js (nu het vlak z = 0).
+// Grepen in de buurt: één filter (3D, werkt ook op een dak of knik) – alleen om te versnellen. Een greep verder dan
+// (afstand tot het midden van het lijnstuk) − (halve lengte) > dikte + NEAR_PAD kan het lijnstuk niet raken (NEAR_PAD ≥ de
+// grootste greepstraal HOLD_RADIUS), dus ruimer filteren verandert de uitkomst niet.
+const NEAR_PAD = 0.1;
+// Grepen binnen afstand R van punt c (houding per stand en geplande overgang: rond het bekken, ruim genoeg voor romp en benen)
+export const NEAR_BODY = 2.5;
+export const holdsNear = (holds, c, R = NEAR_BODY) => holds.filter((h) => h.pos.distanceToSquared(c) < R * R);
+const _mid = new THREE.Vector3();
 // Hoe diep steekt lijnstuk a-b (dikte r) in de wand en in een greep? skip = grepen die dit deel mag raken.
 export function penetration(a, b, r, holds, skip) {
   const wallD = wall.depth(a, b, r);
   let hold = 0;
-  const loY = Math.min(a.y, b.y) - r - 0.1, hiY = Math.max(a.y, b.y) + r + 0.1;
+  _mid.addVectors(a, b).multiplyScalar(0.5);
+  const reach = a.distanceTo(b) / 2 + r + NEAR_PAD, reach2 = reach * reach;
   for (const h of holds) {
-    if (h.pos.y < loY || h.pos.y > hiY || (skip && skip.includes(h))) continue;
+    if (h.pos.distanceToSquared(_mid) > reach2 || (skip && skip.includes(h))) continue;
     const d = r + HOLD_RADIUS[h.type] - segDist(h.pos, a, b);
     if (d > hold) hold = d;
   }
@@ -113,7 +126,31 @@ export function bodySegments(B) {
 }
 
 // ---------- Grepen ----------
-export const holdBox = (hold) => new THREE.Box3().setFromObject(hold.mesh);
+// Doos van de greep IN ZIJN GREEPFRAME (frame.js; natuurlijke wand = wereld), één keer per greep uitgerekend: bounding box
+// van de geometrie × (frame⁻¹ · matrixWorld), zoals Box3.setFromObject (op de natuurlijke wand exact die); opnieuw als de greep
+// verplaatst is. Niet aanpassen: wie de doos wil vergroten, maakt een kopie.
+const _boxes = new WeakMap();
+export function holdBox(hold) {
+  const mesh = hold.mesh, F = holdFrame(hold);
+  mesh.updateWorldMatrix(false, false);
+  const c = _boxes.get(mesh), e = mesh.matrixWorld.elements;
+  if (c && c.F === F && c.m.every((v, i) => v === e[i])) return c.box;
+  let box;
+  if (F.ident) box = new THREE.Box3().setFromObject(mesh);
+  else {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const g = mesh.geometry.boundingBox, p = new THREE.Vector3();
+    box = new THREE.Box3();
+    for (let k = 0; k < 8; k++) {
+      p.set(k & 1 ? g.max.x : g.min.x, k & 2 ? g.max.y : g.min.y, k & 4 ? g.max.z : g.min.z).applyMatrix4(mesh.matrixWorld);
+      box.expandByPoint(F.toLocal(p, p));
+    }
+  }
+  _boxes.set(mesh, { box, F, m: e.slice() });
+  return box;
+}
+// Greep in zijn frame: middelpunt (frame-coördinaten) – op de natuurlijke wand hold.pos zelf
+const holdLocal = (hold, F) => (F.ident ? hold.pos : F.toLocal(hold.pos));
 
 // Polspositie: knokkels bij de bovenrand van de greep, zodat de vingers erover haken
 // Delen twee handen (of voeten) dezelfde greep ("matchen"), dan krijgt elk zijn eigen helft:
@@ -125,10 +162,11 @@ function sideX(box, side, shared) {
   return cx + side * quarter;
 }
 // Hoogte en afstand tot de wand komen uit gripPoint (holds.js): exact het punt waar de spelregels mee rekenen.
+// (alles in het greepframe, op het einde naar de wereld)
 export function wristTarget(hold, side = 0, shared = false) {
-  const box = holdBox(hold);
-  const g = gripPoint(hold.pos.x, hold.pos.y, hold.type, true);
-  return new THREE.Vector3(sideX(box, side, shared), g.y, g.z);
+  const F = holdFrame(hold), box = holdBox(hold), h = holdLocal(hold, F);
+  const g = gripPoint(h.x, h.y, hold.type, true);
+  return F.toWorld(new THREE.Vector3(sideX(box, side, shared), g.y, g.z));
 }
 // ---------- Voet: drie standen op een greep ----------
 // Echte voettechniek: op de TENEN (voet recht naar de wand; recht onder het lichaam), op de BINNENKANT (voet bijna
@@ -170,10 +208,17 @@ export function footSize(B) {
 // zoals vroeger (enkel = gripPoint, de punt waar de spelregels mee rekenen). Tussenwaarden (een voet die draait)
 // verlopen vloeiend: de bal van de voet schuift van de tenen- naar de randstand, de enkel draait eromheen.
 // Geeft { ankle, toe, psi, ball }.
+// (alles in het greepframe – tenen "omlaag en de wand in" = t.o.v. de greep –, op het einde naar de wereld)
 export function footTargets(hold, side = 0, shared = false, psi = 0, foot = null) {
-  const box = holdBox(hold);
+  const F = holdFrame(hold), r = footLocal(hold, F, side, shared, psi, foot);
+  if (F.ident) return r;
+  for (const k of ['ankle', 'toe', 'ball']) if (r[k]) F.toWorld(r[k], r[k]);
+  return r;
+}
+function footLocal(hold, F, side, shared, psi, foot) {
+  const box = holdBox(hold), h = holdLocal(hold, F);
   const cx = sideX(box, side, shared);
-  const g = gripPoint(hold.pos.x, hold.pos.y, hold.type, false);
+  const g = gripPoint(h.x, h.y, hold.type, false);
   const ankle = new THREE.Vector3(cx, g.y, g.z);
   if (!psi || !foot || !side) return { ankle, toe: ankle.clone().add(TOE_VEC), psi: 0 };
   const s = Math.sign(side), cp = Math.cos(TOE_PITCH), sp = Math.sin(TOE_PITCH), L = foot.len;
@@ -238,7 +283,17 @@ export function findBones(character) {
 // (bv. de stand binnen het bereik van pols en onderarm, zie anatomy.js handWithin).
 export const GRIP_FINGERS = new THREE.Vector3(0, 1, -0.25).normalize();
 export const gripThumb = (side) => new THREE.Vector3(-side, 0, 0);
-export function grip(g, side, hold, open = 0, wantDir = null) {
+// Gewenste vingerrichting en duimkant op greep `hold` (in zijn greepframe: vingers langs de pakrichting, iets de wand in), of
+// zonder greep in frame F (standframe). Natuurlijke wand: GRIP_FINGERS / gripThumb zelf.
+export function gripDirs(hold, side, F = IDENT) {
+  const H = hold ? holdFrame(hold) : F;
+  if (H.ident) return { fingers: GRIP_FINGERS, thumb: gripThumb(side) };
+  return { fingers: H.dirToWorld(GRIP_FINGERS), thumb: H.dirToWorld(gripThumb(side)) };
+}
+// (zelfde als rij [vingers, duim], om mee te geven aan solveArm)
+export const gripPair = (hold, side, F = IDENT) => { const d = gripDirs(hold, side, F); return [d.fingers, d.thumb]; };
+// F = frame zonder greep (standframe van de klimmer)
+export function grip(g, side, hold, open = 0, wantDir = null, F = IDENT) {
   const { hand, mid, index, pinky, chains, thumb } = g;
   const basisOf = (fing, acr) => {
     const x = acr.clone().addScaledVector(fing, -acr.dot(fing)).normalize();
@@ -246,12 +301,13 @@ export function grip(g, side, hold, open = 0, wantDir = null) {
     return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, fing, z));
   };
   const cur = basisOf(wp(mid).sub(wp(hand)).normalize(), wp(index).sub(wp(pinky)).normalize());
-  const want = wantDir ? basisOf(wantDir.fingers, wantDir.thumb) : basisOf(GRIP_FINGERS, gripThumb(side));
+  const gd = wantDir || gripDirs(hold, side, F);
+  const want = basisOf(gd.fingers, gd.thumb);
   const q = want.multiply(cur.invert());
   // (met een handstand binnen het polsbereik (wantDir) altijd helemaal; anders tijdens het reiken half losgelaten)
   rotateWorld(hand, new THREE.Quaternion().slerp(q, wantDir ? 1 : 1 - open * 0.5));
 
-  if (!g.curl) g.curl = measureCurl(chains[0]);
+  if (!g.curl) g.curl = measureCurl(chains[0], hold ? holdFrame(hold) : F);
   const { axis, sign } = g.curl;
   const setCurl = (ch, c) => {
     ch.bones.forEach((bn, i) => bn.quaternion.copy(ch.base[i]).multiply(_q.setFromAxisAngle(axis, c * sign * [1, 1, 0.8][i])));
@@ -260,8 +316,8 @@ export function grip(g, side, hold, open = 0, wantDir = null) {
   if (!hold) {
     for (const ch of chains) setCurl(ch, 0.35 * (1 - open));
   } else {
-    const box = holdBox(hold).expandByScalar(0.006);
-    const inside = (ch, c) => { setCurl(ch, c); return box.containsPoint(wp(ch.tip)); };
+    const box = holdBox(hold).clone().expandByScalar(0.006), H = holdFrame(hold); // (doos in het greepframe)
+    const inside = (ch, c) => { setCurl(ch, c); return box.containsPoint(H.toLocal(wp(ch.tip))); };
     for (const ch of chains) {
       let lo = 0, hi = 1.5;
       if (inside(ch, lo)) { setCurl(ch, 0); continue; }
@@ -274,8 +330,9 @@ export function grip(g, side, hold, open = 0, wantDir = null) {
   hand.updateMatrixWorld(true);
 }
 
-// Welke lokale as + richting buigt een vinger (vingertop naar beneden en naar de wand)?
-function measureCurl(ch) {
+// Welke lokale as + richting buigt een vinger (vingertop naar beneden en naar de wand)? Gemeten bij de eerste greep, met de
+// hand in grijpstand: "beneden" en "de wand in" in het frame H van die greep (natuurlijke wand: −y en −z).
+function measureCurl(ch, H = IDENT) {
   let best = null;
   for (const axis of [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]) {
     for (const sign of [1, -1]) {
@@ -284,7 +341,7 @@ function measureCurl(ch) {
       const before = wp(ch.tip);
       ch.bones.forEach((bn, i) => bn.quaternion.copy(ch.base[i]).multiply(_q.setFromAxisAngle(axis, 0.6 * sign)));
       ch.bones[0].updateMatrixWorld(true);
-      const d = wp(ch.tip).sub(before);
+      const d = H.dirToLocal(wp(ch.tip).sub(before));
       const score = -d.y - d.z;
       if (!best || score > best.score) best = { axis, sign, score };
     }

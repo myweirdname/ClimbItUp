@@ -37,18 +37,26 @@ import * as THREE from 'three';
 import { LIMBS, isHand } from '../rules.js';
 import { LIM, carry, beyond, TOL } from '../anatomy.js';
 import { HOLD_RADIUS } from '../holds.js';
-import { wristTarget, footTargets, penetration, GRIP_FINGERS, gripThumb, SEG_R, LIMB_R } from '../rig.js';
+import { wristTarget, footTargets, penetration, holdsNear, gripPair, SEG_R, LIMB_R } from '../rig.js';
 import { solveStanceGen, bodyAt, NEUTRAL, HIP_Z } from '../stance.js';
-import { SIDE, PAIR, segDist, segSeg, smoothDampArr, runSync } from '../util.js';
-import { wall, KNEE_CLEAR, ELBOW_CLEAR, SAFE } from '../wallShape.js';
+import { SIDE, PAIR, segSeg, smoothDampArr, runSync } from '../util.js';
+import { wall, SAFE } from '../wallShape.js';
+import { clearKnee, clearElbow } from './clear.js';
+import { IDENT } from '../frame.js';
 
 const DEG = THREE.MathUtils.degToRad;
 export const PREP = 0.25;      // deel van een zet waarin eerst het gewicht verschuift (hand/voet houdt nog vast)
 export const HAND_ARC = 0.04, FOOT_ARC = 0.05; // m: kleine boog van de wand af tijdens het reiken / stappen
 // Hoeveel het pad van een bewegende hand/voet van de wand weg moet om niet door andere grepen te gaan:
 // per greep vlak naast het rechte pad een "bult" (cos²) rond het punt waar het pad er het dichtst langs komt.
-// pts = punten van het ledemaat t.o.v. pols/enkel met hun dikte (voet: enkel + tenen). Geeft lift(e) (m).
-export function pathLift(from, to, holds, skip, pts, arc) {
+// pts = punten van het ledemaat t.o.v. pols/enkel met hun dikte (voet: enkel + tenen). Geeft lift(e) (m, langs de normaal van
+// het standframe F: x, y = in het wandvlak, z = van de wand weg; natuurlijke wand = wereld).
+export function pathLift(from, to, holds, skip, pts, arc, F = IDENT) {
+  if (!F.ident) {
+    from = F.toLocal(from); to = F.toLocal(to);
+    holds = holds.filter((h) => !skip.includes(h)).map((h) => ({ pos: F.toLocal(h.pos), type: h.type }));
+    skip = []; pts = pts.map(([off, r]) => [F.dirToLocal(off), r]);
+  }
   const dx = to.x - from.x, dy = to.y - from.y, len2 = Math.max(dx * dx + dy * dy, 1e-9), len = Math.sqrt(len2);
   const bumps = [];
   for (const h of holds) {
@@ -157,8 +165,12 @@ const wrapPi = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 // zoals Baerlocher & Boulic 2001): "omlaag" meegedraaid met de kleinste draaiing van "naar de wand" naar die as. Alleen
 // onbepaald als pols/enkel recht ACHTER het gewricht zou zitten (van de wand af) – dat kan aan een wand niet. (Een referentie
 // die vanuit de beginstand meedraait, werd onstabiel als een hand van onder naar boven langs de schouder reikt.)
+// (F: "naar de wand" = −n en "omlaag" = −v van het standframe – geometrisch, niet de zwaartekracht)
 const TO_WALL = new THREE.Vector3(0, 0, -1), DOWN = new THREE.Vector3(0, -1, 0);
-const refOf = (ax) => DOWN.clone().applyQuaternion(new THREE.Quaternion().setFromUnitVectors(TO_WALL, ax));
+const refOf = (ax, F = IDENT) => (F.ident ? DOWN.clone().applyQuaternion(new THREE.Quaternion().setFromUnitVectors(TO_WALL, ax))
+  : F.v.clone().negate().applyQuaternion(new THREE.Quaternion().setFromUnitVectors(F.n.clone().negate(), ax)));
+// verschuiving (x, y) in het wandvlak van het standframe bij punt p optellen (planDetour, movePath)
+const addUV = (p, F, x, y) => { if (F.ident) { p.x += x; p.y += y; } else p.addScaledVector(F.u, x).addScaledVector(F.v, y); return p; };
 const angAround = (r, d, ax) => Math.atan2(new THREE.Vector3().crossVectors(r, d).dot(ax), r.dot(d));
 // richting v vloeiend naar w (zelfde lengte als w): voor de teen van een voet die verzet
 export function slerpVec(v, w, e) {
@@ -171,7 +183,9 @@ export function slerpVec(v, w, e) {
 // sprong dan naar de andere kant).
 // path(u) = pad zonder omweg, center(u) = het punt, u = 0..1 (voortgang van het reiken). Geeft (u) → verschuiving in het
 // wandvlak (een vloeiende bult, cos², in één vaste richting: weg van het punt waar het pad er het dichtst bij komt), of null.
-function planDetour(path, center, d) {
+// (F: gerekend in het standframe; de verschuiving is (x, y) in zijn wandvlak, zie addUV)
+function planDetour(path, center, d, F = IDENT) {
+  if (!F.ident) { const p0 = path, c0 = center; path = (u) => F.toLocal(p0(u)); center = (u) => F.toLocal(c0(u)); }
   const N = 24, need = [];
   let best = -1, bu = 0, dir = null;
   for (let k = 0; k <= N; k++) {
@@ -214,8 +228,9 @@ class KeyPlanning {
   constructor(cl, holds, shared, f) {
     Object.assign(this, f);
     this.cl = cl; this.holds = holds; this.shared = shared;
+    this.F = cl.standF || IDENT; // standframe (bekkenkromme P en hip0 staan erin)
     // grepen in de buurt (botsing dij/scheen) en de lichamen per tijdstip (bewaard tot een bult de kromme verandert)
-    this.near = cl.obstacles.filter((h) => Math.abs(h.pos.x - this.hip0.x) < 1.4 && Math.abs(h.pos.y - this.hip0.y) < 1.7);
+    this.near = holdsNear(cl.obstacles, this.F.toWorld(this.hip0));
     this.bodies = new Map();
     this.J = KEY_STAGES;
     this.taus = Array.from({ length: this.J + 1 }, (_, j) => (this.Tend * j) / this.J);
@@ -224,7 +239,7 @@ class KeyPlanning {
   bodyT(tau) {
     const key = tau.toFixed(4);
     let b = this.bodies.get(key);
-    if (!b) { const x = this.P.map((k) => trackAt(k, tau)); b = bodyAt(this.M, new THREE.Vector3(x[0], x[1], x[2]), x); this.bodies.set(key, b); }
+    if (!b) { const x = this.P.map((k) => trackAt(k, tau)); b = bodyAt(this.M, new THREE.Vector3(x[0], x[1], x[2]), x, this.F); this.bodies.set(key, b); }
     return b;
   }
   psiAt(n, tau) {
@@ -259,7 +274,7 @@ class KeyPlanning {
     const sp = this.kp.sw[m];
     if (!sp) return null;
     const g = this.geo(m, tau), c = this.cl.anat.circle(g.R, g.E, ...this.cl.seg[m]);
-    return { R: g.R, E: g.E, K: c.center.clone().addScaledVector(refOf(g.ax).applyAxisAngle(g.ax, trackAt(sp.tr, tau)), c.r) };
+    return { R: g.R, E: g.E, K: c.center.clone().addScaledVector(refOf(g.ax, this.F).applyAxisAngle(g.ax, trackAt(sp.tr, tau)), c.r) };
   }
   // Eigen lichaam (audit C2): dij en scheen niet door het andere been, onderarm niet door een dij. Asafstand ≥ SELF_GAP
   // (as tot as; benen die elkaar raken mogen). Twee voeten op één greep: de schenen mogen samenkomen, alleen de dijen tellen.
@@ -292,12 +307,10 @@ class KeyPlanning {
   }
   ownOf(n) { return [this.holds[n], n === this.free ? this.mv.fromHold : null].filter(Boolean); }
   clearOf(n, g) {
-    if (isHand(n)) return (p) => wall.dist(p) >= ELBOW_CLEAR && segDist(p, g.b.X, g.b.neck) >= 0.15;
-    const own = this.ownOf(n), near = this.near;
-    return (p) => wall.dist(p) >= KNEE_CLEAR && penetration(g.R, p, SEG_R.dij, near).depth < 0.015 && penetration(p, g.E, SEG_R.scheen, near, own).depth < 0.015;
+    return isHand(n) ? clearElbow(g.b.X, g.b.neck) : clearKnee(g.R, g.E, this.near, this.ownOf(n));
   }
   ringDirs(n, g) {
-    const r0 = refOf(g.ax), neg = this.straightArm(n, g);
+    const r0 = refOf(g.ax, this.F), neg = this.straightArm(n, g);
     return RING.map((a) => { const d = r0.clone().applyAxisAngle(g.ax, a); return neg ? d.negate() : d; });
   }
   // Alle 36 knie-/elleboogstanden rond de as (t.o.v. refOf) van ledemaat n op tijd tau: ongemak volgens het
@@ -310,7 +323,7 @@ class KeyPlanning {
     // onmogelijk nooit. Vroeger koos het pad liever een knie 7° voorbij het uiterste (kost ±60) dan een knie dicht bij de wand
     // (150) – Ninja seed 7 zet 13, de hele rust lang)
     const part = isHand(n) ? 'arm' : 'leg';
-    const cost = (isHand(n) ? cl.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T, all: true, dirs, clear })
+    const cost = (isHand(n) ? cl.anat.solveArm(n, g.R, g.E, ...gripPair(this.holds[n], SIDE[n], this.F), { l1, l2, T: g.b.T, all: true, dirs, clear })
       : cl.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs, clear }))
       .map((c) => c.cost + (beyond(part, c.angles) > TOL ? IMPOSSIBLE : 0));
     const self = this.selfClearAt(n, tau), c = cl.anat.circle(g.R, g.E, l1, l2);
@@ -425,7 +438,7 @@ export const transitionMethods = {
         { yawLim: [y0 - dy, y0 + dy] });
         XA1 = abs(A1.par);
         // (overgangscontrole, alleen gemeten: hoeveel reikt het vrije ledemaat vanuit A' te kort tot zijn nieuwe greep, m)
-        const b1 = bodyAt(M, new THREE.Vector3(XA1[0], XA1[1], XA1[2]), XA1), [l1, l2] = this.seg[free];
+        const b1 = bodyAt(M, new THREE.Vector3(XA1[0], XA1[1], XA1[2]), XA1, this.standF), [l1, l2] = this.seg[free];
         A1.reachShort = (isHand(free) ? b1.sh[free] : b1.hip[free]).distanceTo(target) - (l1 + l2);
       }
     }
@@ -462,15 +475,15 @@ export const transitionMethods = {
   planDetours(c) {
     const { fresh, mv, free, shared, st, T1m, T2m } = c;
     if (!fresh) return;
-    const tauOf = (u) => T1m + u * T2m, path = (u) => this.movePath(free, mv, u, shared[free], st.feet[free] ?? 0);
+    const tauOf = (u) => T1m + u * T2m, path = (u) => this.movePath(free, mv, u, shared[free], st.feet[free] ?? 0), F = c.F;
     if (isHand(free)) {
-      const a = planDetour(path, (u) => c.bodyT(tauOf(u)).sh[free], 0.55 * this.len(free));
-      const pathA = a ? (u) => { const p = path(u), o = a(u); p.x += o.x; p.y += o.y; return p; } : path;
-      const b = planDetour(pathA, (u) => c.bodyT(tauOf(u)).head, 0.2);
+      const a = planDetour(path, (u) => c.bodyT(tauOf(u)).sh[free], 0.55 * this.len(free), F);
+      const pathA = a ? (u) => { const p = path(u), o = a(u); return addUV(p, F, o.x, o.y); } : path;
+      const b = planDetour(pathA, (u) => c.bodyT(tauOf(u)).head, 0.2, F);
       mv.detour = a || b ? (u) => { const o = a ? a(u) : new THREE.Vector2(); if (b) o.add(b(u)); return o; } : null;
     } else {
       const [l1, l2] = this.seg[free], kf = THREE.MathUtils.degToRad(180 - LIM.knee.flex[0] + 10);
-      mv.detour = planDetour(path, (u) => c.bodyT(tauOf(u)).hip[free], Math.sqrt(l1 * l1 + l2 * l2 - 2 * l1 * l2 * Math.cos(kf)));
+      mv.detour = planDetour(path, (u) => c.bodyT(tauOf(u)).hip[free], Math.sqrt(l1 * l1 + l2 * l2 - 2 * l1 * l2 * Math.cos(kf)), F);
     }
   },
 
@@ -508,24 +521,24 @@ export const transitionMethods = {
     const { kp, holds, st, free, T, Tend, J, taus } = c;
     const dA = this.swiv[n], axA = this.lastAxis[n];
     if (!dA || !axA || !holds[n] || !st.want[n] || (n !== free && !this.limbs[n].hold)) return;
-    const dirAt = (tau, phi) => { const ax = c.geo(n, tau).ax; return refOf(ax).applyAxisAngle(ax, phi); };
+    const F = c.F, dirAt = (tau, phi) => { const ax = c.geo(n, tau).ax; return refOf(ax, F).applyAxisAngle(ax, phi); };
     // hoek (rond de as, t.o.v. refOf) van de knie-/elleboogrichting `want` op tijd tau
     const angOf = (want, tau) => {
       const g = c.geo(n, tau), w = want.clone().addScaledVector(g.ax, -want.dot(g.ax));
       if (w.lengthSq() < 1e-6) return null;
       w.normalize();
       if (c.straightArm(n, g)) w.negate(); // (gestrekte arm: de oplosser geeft de voorkant van de bovenarm)
-      return angAround(refOf(g.ax), w, g.ax);
+      return angAround(refOf(g.ax, F), w, g.ax);
     };
-    const phiA = angAround(refOf(axA), dA.clone().addScaledVector(axA, -dA.dot(axA)).normalize(), axA);
+    const phiA = angAround(refOf(axA, F), dA.clone().addScaledVector(axA, -dA.dot(axA)).normalize(), axA);
     // Staande arm: de elleboog in B met het geheugen van hoe hij nu staat (zoals de oplosser per stand al doet voor de knie
     // van een staande voet, S.hist): alleen wisselen bij duidelijke winst (choose). Het lichaam van B verandert niet.
     let wantB = st.want[n];
     if (isHand(n) && n !== free) {
       const g = c.geo(n, Tend), [l1, l2] = this.seg[n];
-      const sol = this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T,
+      const sol = this.anat.solveArm(n, g.R, g.E, ...gripPair(holds[n], SIDE[n], c.F), { l1, l2, T: g.b.T,
         prev: carry(dA, axA, g.ax), prevAnt: this.ant[n] ? carry(this.ant[n], axA, g.ax) : null,
-        clear: (p) => wall.dist(p) >= ELBOW_CLEAR && segDist(p, g.b.X, g.b.neck) >= 0.15 });
+        clear: clearElbow(g.b.X, g.b.neck) });
       if (sol) wantB = sol.dir || sol.ant;
     }
     const phiB = angOf(wantB, Tend);
@@ -542,7 +555,10 @@ export const transitionMethods = {
         let best = null, loose = null;
         layers[j - 1].forEach((ps, pi) => {
           const d = wrapPi(th - ps.phi), V = ps.V + KEY_SMOOTH * (d / (Math.PI / 2)) ** 2;
-          if (Math.abs(d) <= maxStep) { if (!best || V < best.V) best = { phi: ps.phi + d, V, from: pi }; }
+          // (− 1e-9: een stap van precies maxStep – het raster is 10°, maxStep vaak 30° – hing van de afronding af; nu altijd "te groot".
+          // De andere kant (+ 1e-9) liet ze altijd toe: dan zwaaide een arm 21° in één beeld (X Bot s7 zet 7) – bij korte overgangen is
+          // 30° per tijdstip sneller dan KEY_RATE.)
+          if (Math.abs(d) <= maxStep - 1e-9) { if (!best || V < best.V) best = { phi: ps.phi + d, V, from: pi }; }
           else if (!loose || V + 1e3 < loose.V) loose = { phi: ps.phi + d, V: V + 1e3, from: pi }; // (alleen als het niet anders kan)
         });
         best = best || loose;
@@ -567,7 +583,7 @@ export const transitionMethods = {
     const hA = this.handPrev[n];
     if (n === free && isHand(n) && kp.m && hA && hA.pro != null) {
       const g = c.geo(n, T), d = dirAt(T, p2), [l1, l2] = this.seg[n];
-      const sol = this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T,
+      const sol = this.anat.solveArm(n, g.R, g.E, ...gripPair(holds[n], SIDE[n], c.F), { l1, l2, T: g.b.T,
         dirs: [c.straightArm(n, g) ? d.negate() : d], prevPro: hA.pro });
       if (sol) kp.handB = { pro: sol.angles.pro, wflex: sol.angles.wflex, wdev: sol.angles.wdev };
     }
@@ -632,7 +648,7 @@ export const transitionMethods = {
     const { holds, free } = c, { mid, half, worst, leg, tw, onFree } = w;
     if (!(leg && (!onFree || leg !== free))) return false;
     if (!L.stretch) {
-      const g = c.geo(leg, tw), v = g.R.clone().sub(g.E);
+      const g = c.geo(leg, tw), v = c.F.dirToLocal(g.R.clone().sub(g.E)); // (in het standframe, zoals de bulten op P[0..2])
       v.z = Math.max(v.z, 0);
       if (v.lengthSq() > 1e-6) L.stretch = { v: v.normalize(), shape: bumpAt(1, mid, half) };
     }
@@ -675,7 +691,8 @@ export const transitionMethods = {
     const um = uOf(mid), uh = Math.min(Math.max(0.15, (uOf(t1w) - uOf(t0w)) / 2 + 0.1), um, 1 - um);
     if (uh < 0.05) return false;
     const legOk = (d) => {
-      mv.dip = d ? ((b) => (u) => new THREE.Vector3(0, -b(u), b(u)))(bumpAt(d, um, uh)) : null;
+      const F = c.F; // (omlaag en van de wand weg in het standframe)
+      mv.dip = d ? ((b) => (u) => F.dirToWorld(new THREE.Vector3(0, -b(u), b(u))))(bumpAt(d, um, uh)) : null;
       const [l1, l2] = this.seg[free];
       for (let j = -2; j <= 2; j++) {
         const u = um + (j * uh) / 3;
@@ -719,9 +736,9 @@ export const transitionMethods = {
       if (!kp.sw[n]) continue;
       const [l1, l2] = this.seg[n];
       for (const tau of c.taus) {
-        const g = c.geo(n, tau), d = refOf(g.ax).applyAxisAngle(g.ax, trackAt(kp.sw[n].tr, tau));
+        const g = c.geo(n, tau), d = refOf(g.ax, c.F).applyAxisAngle(g.ax, trackAt(kp.sw[n].tr, tau));
         if (c.straightArm(n, g)) d.negate();
-        const s = isHand(n) ? this.anat.solveArm(n, g.R, g.E, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, T: g.b.T, all: true, dirs: [d] })[0]
+        const s = isHand(n) ? this.anat.solveArm(n, g.R, g.E, ...gripPair(c.holds[n], SIDE[n], c.F), { l1, l2, T: g.b.T, all: true, dirs: [d] })[0]
           : this.anat.solveLeg(n, g.R, g.E, g.toe, { l1, l2, P: g.b.P, all: true, dirs: [d] })[0];
         over = Math.max(over, beyond(isHand(n) ? 'arm' : 'leg', s.angles));
       }
@@ -730,15 +747,26 @@ export const transitionMethods = {
     kp.anatMiss = +over.toFixed(1);
   },
 
-  // Pad van een hand/voet die verzet, zoals pose() het doet (met de omweg m.detour als die al gepland is). u = m.t.
+  // Pad van een hand/voet die verzet (pols/enkel), met de omweg m.detour als die al gepland is. u = m.t. Eén definitie voor de
+  // planning (planKeys) en het beeld (pose): minimum jerk van de oude naar de nieuwe greep, van de wand weg om andere grepen
+  // heen (m.lift), een kleine boog (HAND_ARC/FOOT_ARC; de hand glijdt dicht langs de wand en iets omhoog), de geplande omweg om
+  // schouder/hoofd of heupgewricht (m.detour: anders vouwt de arm dicht en gaat de hand door het gezicht, of plooit de knie
+  // verder dan het menselijk bereik), en voor een voet eventueel even van de wand weg en omlaag (m.dip).
   movePath(n, m, u, shared, psi = this.footPsi(n)) {
     const e = mj(u);
     const end = isHand(n) ? wristTarget(m.hold, SIDE[n], shared) : footTargets(m.hold, SIDE[n], shared, psi, this.footSize).ankle;
-    const p = m.fromIK.clone().lerp(end, e);
-    p.z += (m.lift ? m.lift(e) : 0) + Math.sin(Math.PI * u) * (isHand(n) ? HAND_ARC : FOOT_ARC);
-    if (isHand(n)) p.y += Math.sin(Math.PI * u) * 0.03;
+    const p = m.fromIK.clone().lerp(end, e), F = this.standF;
+    const lift = m.lift ? m.lift(e) : 0, arc = Math.sin(Math.PI * u) * (isHand(n) ? HAND_ARC : FOOT_ARC);
+    if (F.ident) {
+      p.z += lift;
+      p.z += arc;
+      if (isHand(n)) p.y += Math.sin(Math.PI * u) * 0.03;
+    } else { // (F: van de wand weg langs n, omhoog langs v)
+      p.addScaledVector(F.n, lift).addScaledVector(F.n, arc);
+      if (isHand(n)) p.addScaledVector(F.v, Math.sin(Math.PI * u) * 0.03);
+    }
     const o = m.detour && m.detour(u);
-    if (o) { p.x += o.x; p.y += o.y; }
+    if (o) addUV(p, F, o.x, o.y);
     if (m.dip) p.add(m.dip(u)); // (voetpad even van de wand weg en omlaag, planKeys)
     return p;
   },
@@ -785,7 +813,7 @@ export const transitionMethods = {
     const kp = this.keyPlan, sp = kp && kp.sw[n];
     if (!sp) return null;
     const ax = E.clone().sub(R).normalize();
-    const d = refOf(ax).applyAxisAngle(ax, trackAt(sp.tr, this.keyTau));
+    const d = refOf(ax, this.standF).applyAxisAngle(ax, trackAt(sp.tr, this.keyTau));
     if (isHand(n) && this.anat.circle(R, E, ...this.seg[n]).r < 0.02) d.negate();
     return d;
   },

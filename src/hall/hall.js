@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { holdGeometry } from '../wall.js';
 import { HOLD_TYPES } from '../holds.js';
 import { ZAAL } from './zaal.js';
+import { panelHoldFrame } from '../frame.js';
 
 /*
  * De testzaal bouwen uit de gegevens van zaal.js: panelen, volumes, grepen (in het frame van hun paneel), valmatten,
@@ -303,9 +304,12 @@ export function createHall(scene) {
       const hold = {
         id: holds.length, naam: `${p.id}/${key}`, type, pos: mesh.position.clone(), mesh, grip: HOLD_TYPES[type].grip,
         route: pi, role: 'zaal',
-        // frame voor later (stap a1): het lichaam gebruikt dit nog niet
-        zaal: { sectie: sec.id, vlak: P.key, u, v: vl, draai, pak, n: P.N.clone(), up: P.V.clone(), side: P.U.clone() },
+        // greepframe (frame.js): paneel gedraaid over de pakrichting (níet over draai: alleen uitzicht); oorsprong op het paneel
+        frame: panelHoldFrame(at(P, u, vl, 0), P.U, P.V, P.N, pak),
+        rot: draai, // (matchbreedte, holds.js shareOffset: draaiing rond de normaal, zoals mesh.rotation.z op de natuurlijke wand)
+        zaal: { sectie: sec.id, vlak: P.key, u, v: vl, draai, pak, n: P.N.clone(), up: null, side: null },
       };
+      hold.zaal.up = hold.frame.up.clone(); hold.zaal.side = hold.frame.side.clone(); // (volgen de pakrichting, Z1-fout)
       mesh.userData.hold = hold;
       holds.push(hold);
       H[key] = hold;

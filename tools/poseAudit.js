@@ -4,7 +4,8 @@
 // het lichaam iets doet wat een mens niet (graag) doet. Gescheiden voor "in rust" en "tijdens een zet".
 import * as THREE from 'three';
 import { wp, bodySegments, penetration, footVariant, footTargets } from '../src/rig.js';
-import { TOUCH } from '../src/wallShape.js';
+import { TOUCH, wall as shape, env, gIsDown } from '../src/wallShape.js';
+import { IDENT } from '../src/frame.js';
 import { LIMBS, isHand } from '../src/rules.js';
 import { TOL, jointCost, HIP_ROT_MID } from '../src/anatomy.js';
 import { solveStance, TECH_YAW } from '../src/stance.js';
@@ -25,6 +26,9 @@ function jointDir(a, b, c) {
 const angleTo = (u, w) => Math.acos(Math.max(-1, Math.min(1, u.dot(w)))) * DEG;
 // u projecteren loodrecht op as
 const perp = (u, axis) => u.clone().addScaledVector(axis, -u.dot(axis)).normalize();
+// Omgeving (stap a1): hoogte t.o.v. de zwaartekracht (G) en afstand tot de wand (vorm); natuurlijke wand: p.y en p.z
+const heightOf = (p) => (gIsDown() ? p.y : -p.dot(env.g));
+const wallOf = (p) => shape.dist(p);
 
 
 export function measure(c, prevQ, prevHip) {
@@ -32,7 +36,8 @@ export function measure(c, prevQ, prevHip) {
   const head = wp(B.body[2][0]), chest = wp(B.body[1][0]), hips = wp(B.hips);
   // Richtingen t.o.v. het lichaam (borst voor de armen, bekken voor de benen), niet t.o.v. de wand: het lichaam
   // kan draaien. Zonder anatomisch model: de wand (rechts = +x, omhoog = +y, naar voren = -z).
-  const wall = { r: V(1, 0, 0), u: V(0, 1, 0), f: V(0, 0, -1) };
+  const Fw = c.standF || IDENT; // standframe van de klimmer (wand-assen)
+  const wall = { r: Fw.u.clone(), u: Fw.v.clone(), f: Fw.n.clone().negate() };
   const T = c.anat ? c.anat.axes(c.anat.chest) : wall, P = c.anat ? c.anat.axes(B.hips) : wall;
   const inF = (F, x, y, z) => F.r.clone().multiplyScalar(x).addScaledVector(F.u, y).addScaledVector(F.f, z);
   // Armen: elleboog hoort omlaag en wat naar buiten/achter te wijzen (bij armen boven het hoofd: opzij-achter),
@@ -46,8 +51,8 @@ export function measure(c, prevQ, prevHip) {
       out[n + 'Elbow'] = angleTo(j.dir, ref); // 0 = natuurlijk, 90 = dwars, 180 = omgekeerd
     }
     // Kippenvleugel zoals klimmers hem kennen: elleboog is het hoogste punt van de arm en staat boven de schouder
-    out[n + 'Wing'] = e.y > s.y + 0.04 && e.y > w.y + 0.02 ? 1 : 0;
-    out[n + 'ElbowWall'] = e.z;                  // elleboog in de wand?
+    out[n + 'Wing'] = heightOf(e) > heightOf(s) + 0.04 && heightOf(e) > heightOf(w) + 0.02 ? 1 : 0; // (G: hoogste punt)
+    out[n + 'ElbowWall'] = wallOf(e);            // elleboog in de wand?
     out[n + 'HandHead'] = w.distanceTo(head);    // hand door het gezicht?
     out[n + 'ArmTorso'] = Math.min(segDist(e, hips, head), segDist(w, hips, head)); // arm door de romp?
   }
@@ -64,7 +69,7 @@ export function measure(c, prevQ, prevHip) {
       out[n + 'KneeOut'] = Math.atan2(Math.abs(lat), fw) * DEG; // 0 = naar voren, 90 = plat opzij
       out[n + 'KneeBend'] = 1 - h.distanceTo(f) / (h.distanceTo(k) + k.distanceTo(f));
     }
-    out[n + 'KneeWall'] = k.z;
+    out[n + 'KneeWall'] = wallOf(k);
   }
   // Botsingen: welk lichaamsdeel steekt het diepst in een greep of de wand (cm)
   const holds = game.wall.holds;
@@ -83,6 +88,11 @@ export function measure(c, prevQ, prevHip) {
   // vangnet per beeld (niets door de wand): hoeveel ledematen namen dit beeld een andere knie-/elleboogstand dan gepland
   out.safety = c.safetyNow || 0;
   out.safetyFb = c.safetyFallback || 0; // waarvan zonder stand die vrij én binnen het menselijk bereik is
+  // andere vangnetten (stap a1: in de zaal grijpen ze vaker in en mogen ze niets verbergen): lichaam van de wand geduwd (push, m),
+  // sleutelbeen naar een greep geschoven (m), voet steiler gezet (aantal voeten)
+  out.push = c.pushNow || 0;
+  out.clav = c.clavNow || 0;
+  out.steep = c.steepNow || 0;
   // Eigen lichaam (audit stap 5, C2): kleinste asafstand (lijnstuk tot lijnstuk) been–been (dij, scheen, voet), onderarm–dij,
   // onderarm–onderarm. Zelfde maat als tools/regress.js (d). Twee voeten op één greep: apart (benen raken dan normaal).
   {
@@ -99,10 +109,12 @@ export function measure(c, prevQ, prevHip) {
     out.armArmAx = segSeg(fa[0][0], fa[0][1], fa[1][0], fa[1][1]);
   }
   // Romp achterover: hoek van heup→borst t.o.v. verticaal, naar achter (van de wand af) positief
-  out.torsoLean = Math.atan2(chest.z - hips.z, chest.y - hips.y) * DEG;
-  out.headWall = head.z;
-  out.chestWall = chest.z;
-  out.hipWall = hips.z;
+  // (van de wand af = standframe n, verticaal = zwaartekracht; natuurlijke wand: z en y)
+  out.torsoLean = Fw.ident && gIsDown() ? Math.atan2(chest.z - hips.z, chest.y - hips.y) * DEG
+    : Math.atan2(chest.clone().sub(hips).dot(Fw.n), heightOf(chest) - heightOf(hips)) * DEG;
+  out.headWall = wallOf(head);
+  out.chestWall = wallOf(chest);
+  out.hipWall = wallOf(hips);
   // Verspringen: grootste draaiing van een bot sinds het vorige beeld (graden)
   let pop = 0;
   const bones = [B.hips, B.body[1][0], ...B.lh, ...B.rh, ...B.lf.slice(0, 3), ...B.rf.slice(0, 3)];
@@ -120,7 +132,8 @@ export function measure(c, prevQ, prevHip) {
   }
   out.popBone = popBone.replace('mixamorig', '');
   out.boneRot = prevQ ? q.map((x, i) => x.angleTo(prevQ[i]) * DEG) : null; // draaiing per bot sinds het vorige beeld
-  out.pelYaw = Math.atan2(-P.r.z, P.r.x) * DEG;
+  const Pr = Fw.dirToLocal(P.r); // (bekken t.o.v. de wand: in het standframe)
+  out.pelYaw = Math.atan2(-Pr.z, Pr.x) * DEG;
   // Gewrichten buiten het menselijk bewegingsbereik (anatomisch model, src/anatomy.js):
   // [naam, graden voorbij norm, niveau 1 extreem / 2 onmogelijk, graden voorbij uiterst]
   out.ang = c.anat ? c.anat.angles() : null;
@@ -135,7 +148,7 @@ export function measure(c, prevQ, prevHip) {
   // Benen met de voet op een greep: heuprotatie (ISB) en enkel t.o.v. het heupgewricht
   for (const n of ['lf', 'rf']) {
     out[n + 'OnHold'] = !!c.limbs[n].hold;
-    out[n + 'AnkleAboveHip'] = wp(B[n][2]).y - wp(B[n][0]).y; // > 0 = enkel boven het heupgewricht (m)
+    out[n + 'AnkleAboveHip'] = heightOf(wp(B[n][2])) - heightOf(wp(B[n][0])); // > 0 = enkel boven het heupgewricht (m, G)
     out[n + 'HipRot'] = out.ang ? out.ang[n].rot : 0;
   }
   // Ernst: graden voorbij de norm resp. voorbij uiterst × gewicht, per oorzaak; botsing in cm × BOTSING_W
@@ -245,7 +258,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   const byMove = new Map(); // per zet het slechtste beeld (voor het raster)
   // door de wand (0 tolerantie): per fase beelden, diepte voorbij TOUCH × duur (cm·s), diepste, welk deel, welke zetten
   const erdoor = {};
-  for (const ph of ['rust', 'zet']) erdoor[ph] = { beelden: 0, cms: 0, diepsteCm: 0, diepsteZet: null, delen: {}, zetten: [], vangnet: 0, vangnetGrens: 0 };
+  for (const ph of ['rust', 'zet']) erdoor[ph] = { beelden: 0, cms: 0, diepsteCm: 0, diepsteZet: null, delen: {}, zetten: [], vangnet: 0, vangnetGrens: 0, push: 0, sleutelbeen: 0, steiler: 0 };
   const stances = { n: 0, onmogelijk: 0, extreem: 0, eigen: 0, kikker: 0, kikkerOnm: 0, kikkerEigen: 0, waar: [],
     // apart: standen met een enkel boven het heupgewricht (spelregel FOOT_ABOVE_HIP = stap 4) en zonder
     hoog: 0, hoogOnm: 0, laagOnm: 0, laagWaar: [],
@@ -314,6 +327,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     if (m.thruHold > 0.02) hitParts[m.holdPart] = (hitParts[m.holdPart] || 0) + 1;
     if (m.safety) erdoor[phase].vangnet++;
     if (m.safetyFb) erdoor[phase].vangnetGrens++;
+    if (m.push > 0) erdoor[phase].push++;           // (beelden met: lichaam van de wand geduwd,
+    if (m.clav > 0.01) erdoor[phase].sleutelbeen++; //  sleutelbeen > 1 cm bijgeschoven,
+    if (m.steep > 0) erdoor[phase].steiler++;       //  een voet steiler gezet)
     if (m.thruWall > TOUCH) {
       const e = erdoor[phase], cm = (m.thruWall - TOUCH) * 100;
       e.beelden++; e.cms += cm * dt;
@@ -374,7 +390,8 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     else if (lvl === 2) { stances.laagOnm++; if (stances.laagWaar.length < 16) stances.laagWaar.push(i); }
     if (c.anat) {
       // bekken t.o.v. de wand: draaien (rond verticaal) en zijwaarts kantelen; rug t.o.v. het bekken
-      const P = c.anat.axes(c.B.hips), yaw = Math.atan2(-P.r.z, P.r.x) * DEG, roll = Math.asin(Math.max(-1, Math.min(1, P.r.y))) * DEG;
+      const Pr = (c.standF || IDENT).dirToLocal(c.anat.axes(c.B.hips).r); // (standframe)
+      const yaw = Math.atan2(-Pr.z, Pr.x) * DEG, roll = Math.asin(Math.max(-1, Math.min(1, Pr.y))) * DEG;
       // Ingedraaid = meer dan 15° + 0,5° (stap 5b): de techniek "frontaal" mag tot precies 15° draaien (stance.js TECH.front)
       // en de oplosser komt daar in ~1/3 van de standen exact op uit; zonder marge besliste afrondingsruis of zo'n stand als
       // ingedraaid telde (zelfde beta: 41 / 54 / 62% bij herhaling). Op de grens wordt apart geteld.
@@ -478,6 +495,7 @@ export function kort(r) {
     onderarmDoorDij: rz('onderarmDoorDij'), onderarmen: rz('onderarmen'), verspringen: rz('verspringen'), schokt: rz('lichaamSchokt'),
     erdoorWand: r.erdoor && `${r.erdoor.rust.beelden}/${r.erdoor.zet.beelden} beelden, ${r.erdoor.rust.cms}/${r.erdoor.zet.cms} cm·s, diepst ${Math.max(r.erdoor.rust.diepsteCm, r.erdoor.zet.diepsteCm)} cm`,
     vangnet: r.erdoor && `${r.erdoor.rust.vangnet}/${r.erdoor.zet.vangnet} beelden (zonder vrije stand binnen bereik ${r.erdoor.rust.vangnetGrens}/${r.erdoor.zet.vangnetGrens})`,
+    andereVangnetten: r.erdoor && `rust/zet beelden: duwen ${r.erdoor.rust.push}/${r.erdoor.zet.push}, sleutelbeen ${r.erdoor.rust.sleutelbeen}/${r.erdoor.zet.sleutelbeen}, voet steiler ${r.erdoor.rust.steiler}/${r.erdoor.zet.steiler}`,
     heupWand: r.heupWandCm, slechtste: r.slechtste.slice(0, 3).map((x) => `zet ${x.zet} ${x.fase} ${x.score}: ${x.waarom}`),
     bewegen: r.bewegen && { sprongen: `${r.bewegen.sprongen} (max ${r.bewegen.sprongMax}°)`, knie: r.bewegen.knieMax, elleboog: r.bewegen.elleboogMax,
       bekken: r.bewegen.bekkenMax, omklap: r.bewegen.zettenMetOmklap, terug: r.bewegen.zettenMetTerugdraaien, zetten: r.bewegen.zetten },
@@ -794,7 +812,7 @@ export async function restSheet({ N = 12, seed = 20261204, cols = 4, title = '',
       g.drawImage(cv, (sw - cw) / 2, (sh - ch) / 2, cw, ch, x0, y0, W, H);
       const yaw = Math.round(x[3] / DEG_R), roll = Math.round(x[4] / DEG_R), z = Math.round(100 * x[2]);
       const feet = ['lf', 'rf'].map((n) => (c.limbs[n].hold && c.footPsi ? footVariant(c.footPsi(n)) : '–')).join('/');
-      const high = ['lf', 'rf'].filter((n) => c.limbs[n].hold && wp(c.B[n][2]).y > wp(c.B[n][0]).y);
+      const high = ['lf', 'rf'].filter((n) => c.limbs[n].hold && heightOf(wp(c.B[n][2])) > heightOf(wp(c.B[n][0])));
       const d = probes.get(i);
       const row = { zet: i + 1, yaw, z, roll, tech: c.stance?.tech, voeten: feet, hoog: high, diag: d };
       out.push(row);
@@ -842,7 +860,7 @@ export function restReport({ dt = 1 / 30, settle = 0.8 } = {}) {
     const st = c.stance, ang = c.anat.angles();
     if (bad) {
       const legs = Object.entries(st?.legs || {}).map(([f, l]) => `${f} ${fmt(l.angles)} → ${fmt(ang[f])}`).join('; ');
-      const high = ['lf', 'rf'].some((f) => c.limbs[f].hold && wp(c.B[f][2]).y > wp(c.B[f][0]).y);
+      const high = ['lf', 'rf'].some((f) => c.limbs[f].hold && heightOf(wp(c.B[f][2])) > heightOf(wp(c.B[f][0])));
       out.push(`${i} ${n} ${bad}/${frames}${high ? ' HOOG' : ''} ${prev} → ${tech(st)} | ${worst} | ${legs}`);
     }
     prev = tech(st);

@@ -1,3 +1,6 @@
+import * as THREE from 'three';
+import { holdFrame } from './frame.js';
+
 // Soorten grepen: hoe goed je ze kan vasthouden (grip: hoger = zwaarder voor je armen),
 // hoe diep ze uit de wand steken en hun kleur op de natuurlijke wand (kleur = soort).
 // top/front: bovenkant van de greep t.o.v. het midden en voorkant (afstand tot de wand), gemeten op de echte
@@ -20,6 +23,8 @@ export const GRIP = {
   hand: { below: 0.075, out: 0.04 }, // pols 7,5 cm onder de bovenkant, 4 cm voor de greep
   foot: { above: 0.08, out: 0.1 },   // enkel 8 cm boven de bovenkant, 10 cm voor de greep
 };
+// x, y = middelpunt van de greep in zijn greepframe (frame.js; natuurlijke wand = wereld), uitkomst ook in dat frame
+// (z = afstand tot het wandoppervlak). Naar de wereld: gripWorld hieronder.
 export function gripPoint(x, y, type, hand) {
   const t = HOLD_TYPES[type];
   return hand
@@ -27,9 +32,18 @@ export function gripPoint(x, y, type, hand) {
     : { x, y: y + t.top + GRIP.foot.above, z: t.front + GRIP.foot.out };
 }
 
+// Pols (hand) / enkel (voet) op greep `hold` in de wereld, via zijn greepframe
+export function gripWorld(hold, hand) {
+  const F = holdFrame(hold);
+  const h = F.ident ? hold.pos : F.toLocal(hold.pos), g = gripPoint(h.x, h.y, hold.type, hand);
+  return F.toWorld(new THREE.Vector3(g.x, g.y, g.z));
+}
+
 // Matchen (twee handen of voeten op één greep): elk zijn eigen helft, een kwart van de breedte van de greep naast het
 // midden (minstens 4,5 cm) – zoals sideX in rig.js met de bounding box van de (gekantelde) greep. Breedte uit de vorm
-// in wall.js: jug/sloper = afgeplatte bol (halve assen a × b), edge/crimp/top = balkje (w × h).
+// in wall.js: jug/sloper = afgeplatte bol (halve assen a × b), edge/crimp/top = balkje (w × h). rot = draaiing van de greep rond
+// zijn normaal (holdRot: natuurlijke wand mesh.rotation.z, zaal hold.rot = draai).
+export const holdRot = (hold) => hold.rot ?? hold.mesh?.rotation.z ?? 0;
 const SHAPE = { jug: [0.09375, 0.0525, 1], sloper: [0.12, 0.055, 1], edge: [0.08, 0.0175, 0], crimp: [0.045, 0.011, 0], top: [0.25, 0.04, 0] };
 export function shareOffset(type, rot = 0) {
   const [a, b, round] = SHAPE[type] || SHAPE.edge, c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));

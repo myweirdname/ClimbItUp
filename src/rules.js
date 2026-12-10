@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { gripPoint, shareOffset } from './holds.js';
+import { gripWorld, shareOffset, holdRot } from './holds.js';
 import { REACH as REACH_MAPS, Q as RQ } from './reach.js';
 import { BODIES } from './bodies.js';
 import { SIDE } from './util.js';
+import { IDENT } from './frame.js';
 
 /*
  * Spelregels: mag dit ledemaat naar die greep, en hoe staat het lichaam dan?
@@ -67,8 +68,7 @@ const spread = (m, k) => { let o = m; for (let i = 1; i <= k; i++) o |= rot24(m,
 // Waar pols/enkel komt op deze greep (zie gripPoint in holds.js: zelfde punt als het zichtbare personage)
 export function contactPoint(hold, name) {
   if (!hold.type) return hold.pos.clone().add(isHand(name) ? V(0, 0.03, 0.05) : V(0, 0.05, 0.07)); // oude routecode
-  const p = gripPoint(hold.pos.x, hold.pos.y, hold.type, isHand(name));
-  return V(p.x, p.y, p.z);
+  return gripWorld(hold, isHand(name)); // (wereld, via het greepframe)
 }
 
 // Ledematen die nu een greep vasthouden, als contacten { name, pos, hold } (limbs = Climber.limbs)
@@ -79,6 +79,16 @@ export function contactsOf(limbs) {
 export class Rules {
   constructor(body = null) {
     this.body = body;
+    // Standframe (frame.js) van de klimmer: de regels rekenen erin (x opzij, y omhoog langs de wand, z van de wand weg – zoals
+    // vroeger in de wereld). Contacten (wereld) worden bij de ingang omgezet (plan, solve, check, transition); het bekken dat
+    // eruit komt (p, yaw) staat in dit frame (Climber.hipTarget). Natuurlijke wand en computerklimmer (beta.js): IDENT.
+    this.F = IDENT;
+  }
+  setFrame(F) { this.F = F || IDENT; }
+  // contacten { name, pos (wereld), hold } → in het standframe (IDENT: dezelfde objecten)
+  inF(contacts) {
+    const F = this.F;
+    return F.ident ? contacts : contacts.map((c) => ({ ...c, pos: F.toLocal(c.pos) }));
   }
 
   // ---------- Lichaamsmaten ----------
@@ -129,7 +139,7 @@ export class Rules {
     if (!c.hold) return 0;
     for (const o of contacts) {
       if (o !== c && o.hold === c.hold && isHand(o.name) === isHand(c.name)) {
-        return SIDE[c.name] * shareOffset(c.hold.type, c.hold.rot ?? c.hold.mesh?.rotation.z ?? 0);
+        return SIDE[c.name] * shareOffset(c.hold.type, holdRot(c.hold));
       }
     }
     return 0;
@@ -138,7 +148,9 @@ export class Rules {
   // ---------- Houdingsplanner ----------
   // Welke bekkenhouding (x, y, afstand tot de wand, draaien) zou een klimmer kiezen voor deze grepen?
   // Dezelfde grepen geven altijd dezelfde houding, in het spel én in de wandcontrole (beta.js). p.viol > 0 = kan niet.
-  plan(contacts) {
+  plan(contacts) { return this.planF(this.inF(contacts)); }
+  // (zelfde, contacten al in het standframe)
+  planF(contacts) {
     const R = this.rb(), T = R.torso, n = contacts.length, P = APLAN;
     let bx = 0, bw = 0, hx = 0, nh = 0, nf = 0, seedH = 0, seedF = 0;
     for (let i = 0; i < n; i++) {
@@ -284,8 +296,10 @@ export class Rules {
   }
   // Bekken zo dicht mogelijk bij base (planner) + shift (pijltjes van de speler), maar zo dat alle ledematen hun greep
   // houden. Geeft { p, viol, base }.
+  // (contacten wereld; shift, givenBase en de uitkomst in het standframe)
   solve(contacts, shift, givenBase = null) {
-    const base = givenBase || this.plan(contacts);
+    contacts = this.inF(contacts);
+    const base = givenBase || this.planF(contacts);
     const keep = (p) => { const o = V(p.x, p.y, p.z); o.yaw = p.yaw; o.viol = p.viol; o.cost = p.cost; o.anat = p.anat; return o; };
     if (!shift || (Math.abs(shift.x) < 1e-6 && Math.abs(shift.y) < 1e-6)) return { p: keep(base), viol: base.viol, base };
     // zelfde kost als plan + een trekkracht naar de gewenste plek
@@ -321,6 +335,7 @@ export class Rules {
   // Geeft { ok, limb, at } (at = 0..1 waar het vastloopt). p0/p1 = plan van vóór/na (in check al uitgerekend).
   transition(before, after, name, p0 = this.plan(before), p1 = this.plan(after)) {
     if (p0.viol > 0 || p1.viol > 0) return { ok: true, skip: true };
+    before = this.inF(before); after = this.inF(after);
     const R = this.rb();
     for (let i = 0; i < after.length; i++) {
       const c = after[i];
@@ -345,7 +360,7 @@ export class Rules {
 
   // ---------- Zetregel ----------
   // Mag ledemaat `name` naar greep `hold`? limbs = de 4 ledematen van de klimmer ({ hold, pos, move }), hip/yaw = het
-  // bekken zoals de regels het nu plannen. Geeft { ok } of { ok: false, reason } (de melding voor de speler).
+  // bekken zoals de regels het nu plannen (standframe). Geeft { ok } of { ok: false, reason } (de melding voor de speler).
   // Kan het ledemaat de greep pakken terwijl het lichaam nog staat zoals nu, en kan het lichaam daarna zo staan
   // (gewrichten binnen hun bereik, knie/elleboog niet in de wand, niet te ongemakkelijk)?
   check(limbs, hip, yaw, name, hold) {
@@ -355,14 +370,14 @@ export class Rules {
     const busy = LIMBS.some((o) => o !== name && isHand(o) !== isHand(name) &&
       (limbs[o].hold === hold || limbs[o].move?.hold === hold));
     if (busy) return { ok: false, reason: isHand(name) ? 'Daar staat je voet' : 'Daar zit je hand' };
-    const others = contactsOf(limbs).filter((c) => c.name !== name);
+    const others = this.inF(contactsOf(limbs).filter((c) => c.name !== name));
     if (!others.some((c) => isHand(c.name))) {
       return { ok: false, reason: 'Houd minstens één hand vast!' };
     }
-    const target = contactPoint(hold, name);
+    const target = this.F.toLocal(contactPoint(hold, name));
     const after = [...others, { name, pos: target, hold }];
     if (!this.reachFrom(name, hip, yaw, target)) return { ok: false, reason: 'Te ver – verschuif je lichaam (pijltjes)' };
-    const p = this.plan(after);
+    const p = this.planF(after);
     if (p.viol > 0) {
       // welk ledemaat kan in de beste houding niet, en waarom?
       let why = 'Die houding gaat niet met je andere ledematen';

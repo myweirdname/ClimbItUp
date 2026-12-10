@@ -21,6 +21,7 @@
 // (body/limbs.js, body/feet.js) gebruiken dezelfde gewrichtshoeken, grenzen en kost.
 import * as THREE from 'three';
 import { SIDE } from './util.js';
+import { env } from './wallShape.js';
 
 const D = 180 / Math.PI;
 
@@ -222,13 +223,16 @@ function choose(cands, prevAnt, maxHard = Infinity) {
   const path = fwd.includes(bi) ? fwd : bwd;
   return { ...best, via: cands[path[Math.min(path.indexOf(bi), 2)]] };
 }
+const OUT_EPS = 1e-9; // graden
 export function jointCost(x, lo, hi, mid = (lo + hi) / 2) {
   mid = Math.min(Math.max(mid, lo), hi); // comfortstand binnen het bereik (gekoppelde grenzen kunnen krimpen)
   const half = x >= mid ? hi - mid : mid - lo;
   const u = (x - mid) / Math.max(half, 1);
   let c = 0.3 * u * u;
   const out = x > hi ? x - hi : x < lo ? lo - x : 0;
-  if (out > 0) c += 1 + 5 * (out / 10) ** 2; // per 10° te ver: flink duurder
+  // per 10° te ver: flink duurder. (Pas vanaf OUT_EPS: een hoek die op de grens geklemd of gezet is, wordt opnieuw gemeten en
+  // valt door afronding soms 1e-14° over de grens – dan sprong de kost +1 en besliste de afronding de keuze; kanteltest a1.)
+  if (out > OUT_EPS) c += 1 + 5 * (out / 10) ** 2;
   return c;
 }
 // Alleen de straf buiten de grens (zelfde als in jointCost), voor grenzen zonder comfortstand
@@ -512,7 +516,7 @@ export class Anatomy {
     // reikt de arm niet tot de greep, dan kost dat veel (telt bij het kiezen van de draaiing van het lichaam)
     const short = Math.max(0, S.distanceTo(W) - (l1 + l2));
     const shortCost = short > 0 ? 2 + 40 * (short / 0.1) ** 2 : 0;
-    const u1 = perp(new THREE.Vector3(0, -1, 0), c.axis);
+    const u1 = perp(env.g, c.axis); // G: monsters beginnen bij "elleboog omlaag" (zwaartekracht; natuurlijke wand (0, −1, 0))
     if (!isFinite(u1.x)) u1.copy(perp(T.f, c.axis));
     const u2 = new THREE.Vector3().crossVectors(c.axis, u1);
     const hb = comb(T, this.rest[n]).normalize();
@@ -539,7 +543,7 @@ export class Anatomy {
         jointCost(hand.wdev, R.wdev[0], R.wdev[1], -5) +
         outCost(cross, R.cross[1]) + outCost(eflex, R.eflex[1]) + // arm over het midden, elleboog
         0.6 * ((hand.fingers.angleTo(fingers) + hand.thumb.angleTo(thumb)) / (Math.PI / 3)) ** 2 +
-        (straight ? 0 : down * (1 + dir.y)); // elleboog liefst laag (minste inspanning)
+        (straight ? 0 : down * (1 - dir.dot(env.g))); // G: elleboog liefst laag (minste inspanning); g = (0,−1,0): exact 1 + dir.y
       const ok = straight || !clear || clear(E);
       if (!ok) cost += COLLIDE;
       cost += shortCost;

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { Rules, LIMBS, isHand, contactPoint, contactsOf } from './rules.js';
 import { STAMINA, staminaRate, armLoad } from './stamina.js';
+import { IDENT, standFrame } from './frame.js';
+import { env, gIsDown } from './wallShape.js';
 
 /*
  * De klimmer in het spel: wat hij vasthoudt, waar hij naartoe wil, hoeveel kracht hij nog heeft.
@@ -12,8 +14,8 @@ import { STAMINA, staminaRate, armLoad } from './stamina.js';
  *   - RigClimber (rigClimber.js): het echte Mixamo-personage.
  *
  * Toestand: per ledemaat (lh, rh, lf, rf) een greep (`hold`), het contactpunt (`pos`) of een zet die bezig is (`move`);
- * het bekkendoel van de regels (`hipTarget`, `hipYaw`); kracht, belasting en balans; 'climbing' / 'top' / 'falling' /
- * 'fallen'. De onderklasse houdt `hip`, `com` (zwaartepunt) en `comVel` bij en roept per beeld updatePlan en
+ * het bekkendoel van de regels (`hipTarget`, `hipYaw`: in het standframe `standF`, zie frame.js – op de natuurlijke wand de
+ * wereld); kracht, belasting en balans; 'climbing' / 'top' / 'falling' / 'fallen'. De onderklasse houdt `hip`, `com` (zwaartepunt) en `comVel` bij en roept per beeld updatePlan en
  * updateStamina op.
  */
 
@@ -25,12 +27,13 @@ export class Climber {
     this.rules = new Rules();
     this.limbs = {};
     for (const n of LIMBS) this.limbs[n] = { name: n, hold: null, pos: V(), move: null };
-    this.hip = V(0, 1, START_Z);      // bekkencentrum zoals het lichaam nu staat
-    this.hipTarget = this.hip.clone(); // waar de regels het bekken willen (x, y, afstand tot de wand)
+    this.standF = IDENT;               // standframe (frame.js): gekozen bij reset uit de startgrepen
+    this.hip = V(0, 1, START_Z);      // bekkencentrum zoals het lichaam nu staat (wereld)
+    this.hipTarget = this.hip.clone(); // waar de regels het bekken willen (standframe: x opzij, y omhoog, z afstand tot de wand)
     this.hipYaw = 0;                   // draaiing van het bekken volgens de regels
     this.com = V();
     this.comVel = V();
-    this.shift = V();                  // verschuiving van het bekken door de speler (pijltjes)
+    this.shift = V();                  // verschuiving van het bekken door de speler (pijltjes; standframe)
     this.stamina = 100;
     this.balance = 0;
     this.load = 0;
@@ -53,9 +56,10 @@ export class Climber {
   len(name) { return this.rules.len(name); }
   plan(contacts) { return this.rules.plan(contacts); }
   solve(contacts, shift, givenBase = null) { return this.rules.solve(contacts, shift, givenBase); }
-  // Schouder/heupgewricht volgens het model: geplande heuppositie + lichaamsmaat (voor de spelregels en de kracht)
+  // Schouder/heupgewricht volgens het model: geplande heuppositie + lichaamsmaat (voor de spelregels en de kracht; wereld)
   ruleRoot(name) {
-    return this.rules.rootAt(name, this.hipTarget, this.hipYaw);
+    const r = this.rules.rootAt(name, this.hipTarget, this.hipYaw);
+    return this.standF.ident ? r : this.standF.toWorld(r, r);
   }
   contacts() {
     return contactsOf(this.limbs);
@@ -71,6 +75,9 @@ export class Climber {
       l.move = null;
       l.pos.copy(contactPoint(start[n], n));
     }
+    // standframe rond de startgrepen (natuurlijke wand: de wereld); blijft tot de volgende reset
+    this.standF = standFrame(LIMBS.filter((n) => start[n]).map((n) => this.limbs[n].pos));
+    this.rules.setFrame(this.standF);
     this.shift.set(0, 0, 0);
     this.planned = this.plan(this.contacts());
     const r = this.solve(this.contacts(), this.shift, this.planned);
@@ -98,7 +105,8 @@ export class Climber {
   }
 
   autoPick(hold) {
-    const high = hold.pos.y > this.hip.y + 0.1;
+    // G: greep hoger dan de heup (t.o.v. de zwaartekracht)
+    const high = gIsDown() ? hold.pos.y > this.hip.y + 0.1 : -hold.pos.clone().sub(this.hip).dot(env.g) > 0.1;
     const order = high ? [['lh', 'rh'], ['lf', 'rf']] : [['lf', 'rf'], ['lh', 'rh']];
     for (const group of order) {
       const ok = group
@@ -145,7 +153,7 @@ export class Climber {
       m.t = Math.min(1, m.t + dt / m.dur);
       const e = m.t < 0.5 ? 2 * m.t * m.t : 1 - Math.pow(-2 * m.t + 2, 2) / 2;
       l.pos.lerpVectors(m.from, m.to, e);
-      l.pos.z += Math.sin(Math.PI * m.t) * 0.18;
+      l.pos.addScaledVector(this.standF.n, Math.sin(Math.PI * m.t) * 0.18); // (F: boog van de wand weg)
       if (m.t >= 1) {
         l.pos.copy(m.to);
         l.hold = m.hold;
@@ -179,10 +187,12 @@ export class Climber {
     if (!hands.length) return;
     const feet = cs.length - hands.length;
     const grip = hands.reduce((s, c) => s + this.limbs[c.name].hold.grip, 0) / hands.length;
-    // Steunvlak: x-bereik van de contacten; zwaartepunt buiten dat bereik = uit balans
-    const xs = cs.map((c) => c.pos.x);
+    // Steunvlak: x-bereik van de contacten; zwaartepunt buiten dat bereik = uit balans (F: opzij in het standframe; stap b:
+    // "zwaartepunt boven de voeten" t.o.v. de zwaartekracht)
+    const F = this.standF, ux = (p) => (F.ident ? p.x : F.toLocal(p).x);
+    const xs = cs.map((c) => ux(c.pos)), comX = ux(this.com);
     const minX = Math.min(...xs) - 0.05, maxX = Math.max(...xs) + 0.05;
-    const out = Math.max(0, minX - this.com.x, this.com.x - maxX);
+    const out = Math.max(0, minX - comX, comX - maxX);
     this.balance = out;
     // Gebogen armen kosten meer kracht dan gestrekte armen
     let bend = 0;

@@ -29,12 +29,13 @@ import { BODIES } from './bodies.js';
 import { enableDQS } from './dqs.js';
 import { Anatomy, LIM, LENIG, beyond, TOL } from './anatomy.js';
 import {
-  wp, keepOut, wristTarget, footTargets, findBones, grip, raiseClavicle, rotateWorld, penetration,
-  GRIP_FINGERS, gripThumb, footSize, FOOT_VARIANTS, SEG_R, LIMB_R,
+  wp, keepOut, wristTarget, footTargets, findBones, grip, raiseClavicle, rotateWorld,
+  gripDirs, footSize, FOOT_VARIANTS, LIMB_R,
 } from './rig.js';
 import { measureTorso, solveStanceGen, bodyAt, frameTurn, NEUTRAL, HIP_Z, TECH_YAW } from './stance.js';
-import { SIDE, PAIR, segDist, addMethods, runSync } from './util.js';
-import { wall, KNEE_CLEAR, ELBOW_CLEAR } from './wallShape.js';
+import { SIDE, PAIR, addMethods, runSync } from './util.js';
+import { wall, env, gIsDown } from './wallShape.js';
+import { clearKnee, clearElbow } from './body/clear.js';
 import { transitionMethods, PREP, HAND_ARC, FOOT_ARC, PATH_HARD, pathLift, mj, slerpVec } from './body/transition.js';
 import { feetMethods } from './body/feet.js';
 import { limbMethods } from './body/limbs.js';
@@ -207,9 +208,12 @@ export class RigClimber extends Climber {
     this.mixer.update(0);
     this.pose(1);
     this.hip.copy(wp(this.B.hips));
-    this.com.copy(this.hip).add(new THREE.Vector3(0, 0.12, 0));
+    this.com.copy(this.hip).add(this.comOffset());
     this.comVel.set(0, 0, 0);
   }
+
+  // G: zwaartepunt ≈ 12 cm boven het heupbot (t.o.v. de zwaartekracht; stap b: uit de lichaamsdelen)
+  comOffset() { return gIsDown() ? new THREE.Vector3(0, 0.12, 0) : env.g.clone().multiplyScalar(-0.12); }
 
   // Hoe ver zit de pols/enkel van het personage van waar hij op de greep hoort? (testmaat: echtheid)
   limbError(n) {
@@ -244,7 +248,7 @@ export class RigClimber extends Climber {
       // pad om andere grepen heen (van de wand weg waar het rechte pad te dicht langs een greep komt)
       const pts = isHand(name) ? [[new THREE.Vector3(), 0.05]]
         : [[new THREE.Vector3(), 0.05], [footTargets(hold).toe.sub(footTargets(hold).ankle), 0.03]];
-      m.lift = pathLift(m.fromIK, to, this.obstacles, [fromHold, hold], pts, isHand(name) ? HAND_ARC : FOOT_ARC);
+      m.lift = pathLift(m.fromIK, to, this.obstacles, [fromHold, hold], pts, isHand(name) ? HAND_ARC : FOOT_ARC, this.standF);
     }
     return res;
   }
@@ -342,13 +346,14 @@ export class RigClimber extends Climber {
     // dan exact die van de oplossing)
     ch.quaternion.copy(YAW);
     ch.updateMatrixWorld(true);
-    const p = this.keyPelvis(dt), body = bodyAt(this.torsoModel, new THREE.Vector3(), p);
+    // (bekkenparameters p in het standframe; bodyAt geeft de assen in de wereld)
+    const F = this.standF, p = this.keyPelvis(dt), body = bodyAt(this.torsoModel, new THREE.Vector3(), p, F);
     ch.quaternion.premultiply(frameTurn(this.anat.axes(B.hips), body.P));
     ch.updateMatrixWorld(true);
     const chain = this.torsoModel.chain;
     const part = new THREE.Quaternion().slerp(frameTurn(this.anat.axes(this.anat.chest), body.T), 1 / chain.length);
     for (const bone of chain) rotateWorld(bone, part);
-    const [px, py, pz] = p;
+    const { x: px, y: py, z: pz } = F.arrToWorld(p);
     ch.updateMatrixWorld(true);
     const hp = wp(B.hips);
     ch.position.x += px - hp.x;
@@ -362,6 +367,8 @@ export class RigClimber extends Climber {
     let push = 0;
     for (const [bone, minZ] of B.body) push = Math.max(push, minZ - wall.dist(wp(bone)));
     if (push > 0) { ch.position.addScaledVector(wall.normal(wp(B.hips)), push); ch.updateMatrixWorld(true); }
+    this.pushNow = Math.max(0, push); // (vangnet geteld in de meetlat: m)
+    this.clavNow = 0; this.steepNow = 0;
 
     // Doelen per ledemaat: op de greep, of onderweg in een boog van de wand af
     const goal = {};
@@ -373,29 +380,14 @@ export class RigClimber extends Climber {
       if (l.hold) goal[n] = isHand(n) ? { wrist: wristTarget(l.hold, SIDE[n], shared) } : feetAt(n, l.hold, shared);
       else if (l.move) {
         const m = l.move;
-        const e = mj(m.t); // minimum jerk
-        const end = isHand(n) ? wristTarget(m.hold, SIDE[n], shared) : feetAt(n, m.hold, shared).ankle;
-        const p = m.fromIK.clone().lerp(end, e);
-        p.z += m.lift ? m.lift(e) : 0; // om andere grepen heen
-        if (isHand(n)) {
-          // De hand glijdt dicht langs de wand (kleine boog), met een geplande omweg om schouder en hoofd (planKeys):
-          // anders vouwt de arm helemaal dicht en gaat de hand door het gezicht.
-          p.z += Math.sin(Math.PI * m.t) * HAND_ARC;
-          p.y += Math.sin(Math.PI * m.t) * 0.03;
-          const o = m.detour && m.detour(m.t);
-          if (o) { p.x += o.x; p.y += o.y; }
-          goal[n] = { wrist: p };
-        } else {
-          // De voet blijft dicht bij de wand en ver genoeg van de heup (geplande omweg, planKeys): de knie plooit niet
-          // verder dan het menselijk bereik (zie anatomy.js LIM.knee.flex, norm) – geen hiel tegen het zitvlak.
-          p.z += Math.sin(Math.PI * m.t) * FOOT_ARC;
-          const o = m.detour && m.detour(m.t);
-          if (o) { p.x += o.x; p.y += o.y; }
-          if (m.dip) p.add(m.dip(m.t)); // even van de wand weg en omlaag als de knie anders door de wand moet (planKeys)
+        // pols/enkel langs het pad van de zet (body/transition.js movePath: minimum jerk, om grepen en lichaam heen)
+        const p = this.movePath(n, m, m.t, shared);
+        if (isHand(n)) goal[n] = { wrist: p };
+        else {
           const ft = feetAt(n, m.hold, shared);
           let tv = ft.toe.sub(ft.ankle);
           // de voet draait onderweg vloeiend van zijn oude naar zijn nieuwe stand (niet al bij het vertrek)
-          if (m.toeFrom) tv = slerpVec(m.toeFrom, tv, e);
+          if (m.toeFrom) tv = slerpVec(m.toeFrom, tv, mj(m.t));
           goal[n] = { ankle: p, toe: p.clone().add(tv) };
         }
         reach = { limb: n, t: m.t };
@@ -410,10 +402,11 @@ export class RigClimber extends Climber {
         let raise = 0;
         if (goal[n]) {
           const dir = goal[n].wrist.clone().sub(wp(B[n][0])).normalize();
-          const lift = Math.acos(THREE.MathUtils.clamp(-dir.y, -1, 1)); // 0 = arm omlaag, π = recht omhoog
+          // 0 = arm omlaag, π = recht omhoog (F: omhoog langs de wand; later t.o.v. de romp)
+          const lift = Math.acos(THREE.MathUtils.clamp(F.ident ? -dir.y : -dir.dot(F.v), -1, 1));
           raise = Math.min(DEG(40), 0.35 * Math.max(0, lift - DEG(30)));
         }
-        raiseClavicle(clav, B.bind.get(clav), raise);
+        raiseClavicle(clav, B.bind.get(clav), raise, F.v);
       }
     }
 
@@ -423,19 +416,13 @@ export class RigClimber extends Climber {
     this.safetyNow = 0;
     this.safetyFallback = 0;
     const own = (n) => { const l = this.limbs[n]; return [l.hold, l.move && l.move.hold, l.move && l.move.fromHold].filter(Boolean); };
-    const armClear = (n, p) => {
-      const sh = wp(B[n][0]), wr = goal[n].wrist;
-      return wall.dist(p) >= ELBOW_CLEAR && segDist(p, torsoA, torsoB) >= 0.15 &&
-        segDist(sh.clone().lerp(p, 0.5), torsoA, torsoB) >= 0.15 && segDist(p.clone().lerp(wr, 0.5), torsoA, torsoB) >= 0.14 &&
-        penetration(sh, p, SEG_R.bovenarm, holds).depth < 0.015 && penetration(p, wr, SEG_R.onderarm, holds, own(n)).depth < 0.015;
-    };
     // Reikt een gestrekte arm net niet tot de greep, dan schuift het schouderblad mee (protractie/elevatie): het
     // sleutelbeen draait de schouder hoogstens 5 cm (en 20°) naar de greep, zoals bij een echte klimmer.
     if (this.fix.clav) {
       for (const n of ['lh', 'rh']) {
         const clav = B.clav[n];
         if (!clav || !goal[n]) continue;
-        const [l1, l2] = this.seg[n], q0 = clav.quaternion.clone();
+        const [l1, l2] = this.seg[n], q0 = clav.quaternion.clone(), S0 = wp(B[n][0]);
         // een paar keer, want het sleutelbeen draait de schouder op een bol: niet alles komt richting greep
         for (let it = 0; it < 3; it++) {
           const S = wp(B[n][0]);
@@ -448,6 +435,7 @@ export class RigClimber extends Climber {
         // hoogstens 20° t.o.v. de stand ervoor
         const ang = clav.quaternion.angleTo(q0);
         if (ang > DEG(20)) { clav.quaternion.copy(q0.slerp(clav.quaternion, DEG(20) / ang)); clav.updateMatrixWorld(true); }
+        this.clavNow = Math.max(this.clavNow, wp(B[n][0]).distanceTo(S0)); // (vangnet geteld in de meetlat: m)
       }
     }
     this.handWant = {};
@@ -456,18 +444,21 @@ export class RigClimber extends Climber {
       // Elleboog volgens het gewrichtsmodel (anatomy.js): de stand met de minst ongemakkelijke schouderdraaiing,
       // onderarm en pols (hand op de greep), liefst laag, zonder wand, romp of greep te raken.
       const S = wp(B[n][0]), [l1, l2] = this.seg[n];
+      // (elleboog vrij: wand, romp, grepen – body/clear.js)
+      const armClear = clearElbow(torsoA, torsoB, { S, W: goal[n].wrist, holds, own: own(n) });
       // De elleboog volgt de geplande stand (planKeys); zonder plan (bv. hangen zonder voeten) een keuze per beeld
       const kd = this.keyDir(n, S, goal[n].wrist);
-      let sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), kd
-        ? { l1, l2, clear: (p) => armClear(n, p), dirs: [kd] }
-        : { l1, l2, clear: (p) => armClear(n, p), prev: this.swiv[n], prevAnt: this.ant[n], ...this.wantOf(n) });
+      const gd = gripDirs(this.holdOf(n), SIDE[n], F); // vingers/duim in het greepframe
+      let sol = this.anat.solveArm(n, S, goal[n].wrist, gd.fingers, gd.thumb, kd
+        ? { l1, l2, clear: armClear, dirs: [kd] }
+        : { l1, l2, clear: armClear, prev: this.swiv[n], prevAnt: this.ant[n], ...this.wantOf(n) });
       let planned = !!kd;
       // vangnet: elleboog/arm niet door de wand (zie wallSafe)
       // (anatomisch: het vangnet kiest geen elleboogstand voorbij het uiterste bereik van schouder/elleboog/hand)
-      const armBeyond = (d) => beyond('arm', this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, dirs: [d], all: true })[0].angles);
+      const armBeyond = (d) => beyond('arm', this.anat.solveArm(n, S, goal[n].wrist, gd.fingers, gd.thumb, { l1, l2, dirs: [d], all: true })[0].angles);
       const safe = sol ? this.wallSafe(n, S, goal[n].wrist, (sol.via || sol).dir, ...LIMB_R.arm, dt, armBeyond) : null;
       if (safe) {
-        sol = this.anat.solveArm(n, S, goal[n].wrist, GRIP_FINGERS, gripThumb(SIDE[n]), { l1, l2, clear: (p) => armClear(n, p), dirs: [safe] });
+        sol = this.anat.solveArm(n, S, goal[n].wrist, gd.fingers, gd.thumb, { l1, l2, clear: armClear, dirs: [safe] });
         planned = true;
         this.safetyNow++;
       }
@@ -482,8 +473,7 @@ export class RigClimber extends Climber {
         // Knie en voet volgens het gewrichtsmodel: heup, knie (scheenbeendraaiing) en enkel binnen het menselijk
         // bereik, knie vrij van de wand, dij en scheen niet door een greep (de eigen voetgreep mag).
         const hipJ = wp(up), ankle = goal[n].ankle, [l1, l2] = this.seg[n];
-        const legClear = (p) => wall.dist(p) >= KNEE_CLEAR && penetration(hipJ, p, SEG_R.dij, holds).depth < 0.015 &&
-          penetration(p, ankle, SEG_R.scheen, holds, own(n)).depth < 0.015;
+        const legClear = clearKnee(hipJ, ankle, holds, own(n));
         const toeDir = goal[n].toe.clone().sub(ankle).normalize();
         // De knie volgt de geplande stand (planKeys); zonder plan (bv. een voet die net op de wand komt na hangen) een
         // keuze per beeld (solveLeg geeft altijd een stand)
@@ -503,9 +493,9 @@ export class RigClimber extends Climber {
         this.placeLeg(n, hipJ, ankle, sol, dt, planned);
         this.placeFoot(n, (sol.via || sol).toe, dt, !!kd);
       } else {
-        keepOut(up, low, 0.12);
-        keepOut(low, foot, 0.09);
-        keepOut(foot, toe, 0.05);
+        keepOut(up, low, 0.12, F);
+        keepOut(low, foot, 0.09, F);
+        keepOut(foot, toe, 0.05, F);
       }
     }
 
@@ -516,7 +506,7 @@ export class RigClimber extends Climber {
     for (const n of ['lh', 'rh']) {
       const open = reach && reach.limb === n ? Math.sin(Math.PI * Math.min(1, reach.t * 1.2)) : 0;
       const m = this.limbs[n].move, still = m && m.t === 0 ? m.fromHold : null; // nog vast tijdens gewicht verplaatsen
-      grip(B[n + 'Grip'], SIDE[n], this.limbs[n].hold || still, open, this.handWant[n]);
+      grip(B[n + 'Grip'], SIDE[n], this.limbs[n].hold || still, open, this.handWant[n], F);
     }
   }
 
@@ -635,7 +625,7 @@ export class RigClimber extends Climber {
     const head = wp(B.head);
     const want = target.clone().sub(head).normalize();
     // niet verder dan het bereik van de nek (AAOS: draaien 60°) t.o.v. de borst
-    const wall = this.anat ? this.anat.axes(this.anat.chest).f : new THREE.Vector3(0, 0, -1);
+    const wall = this.anat ? this.anat.axes(this.anat.chest).f : this.standF.n.clone().negate();
     const ang = want.angleTo(wall);
     if (ang > DEG(LIM.neck.rot[0])) want.copy(wall).lerp(want, DEG(LIM.neck.rot[0]) / ang).normalize();
     this.look = this.look ? this.look.lerp(want, 1 - Math.exp(-LOOK_RATE * dt)).normalize() : want.clone();
@@ -653,29 +643,31 @@ export class RigClimber extends Climber {
   fallPose(dt) {
     const ch = this.character;
     if (this.state === 'falling') {
+      // G: vallen langs de zwaartekracht, iets van de wand weg (F: n), tot de vloer (hoogte t.o.v. de zwaartekracht)
+      const down = gIsDown(), up = env.g.clone().negate();
       this.fallVel += 9.81 * dt;
-      ch.position.y -= this.fallVel * dt;
-      ch.position.z += 0.4 * dt;
+      if (down) { ch.position.y -= this.fallVel * dt; ch.position.z += 0.4 * dt; }
+      else ch.position.addScaledVector(env.g, this.fallVel * dt).addScaledVector(this.standF.n, 0.4 * dt);
       ch.updateMatrixWorld(true);
-      const hipY = wp(this.B.hips).y;
+      const hipY = down ? wp(this.B.hips).y : wp(this.B.hips).dot(up);
       const floor = this.standHipY * 0.75; // licht door de knieën bij de landing
       if (hipY <= floor) {
-        ch.position.y += floor - hipY;
+        if (down) ch.position.y += floor - hipY; else ch.position.addScaledVector(up, floor - hipY);
         this.state = 'fallen';
       }
     }
     for (const n of ['lf', 'rf']) {
       const [up, low, foot, toe] = this.B[n];
-      keepOut(up, low, 0.12);
-      keepOut(low, foot, 0.09);
-      keepOut(foot, toe, 0.05);
+      keepOut(up, low, 0.12, this.standF);
+      keepOut(low, foot, 0.09, this.standF);
+      keepOut(foot, toe, 0.05, this.standF);
     }
   }
 
   updateDerivedRig(dt) {
     this.hip.copy(wp(this.B.hips));
     const prev = this.com.clone();
-    this.com.copy(this.hip).add(new THREE.Vector3(0, 0.12, 0)); // zwaartepunt ≈ iets boven het heupbot
+    this.com.copy(this.hip).add(this.comOffset()); // zwaartepunt ≈ iets boven het heupbot (G)
     const vel = this.com.clone().sub(prev).divideScalar(dt);
     this.comVel.lerp(vel, 0.2);
     for (const n of LIMBS) {
@@ -687,7 +679,7 @@ export class RigClimber extends Climber {
   updateMarker() {
     if (this.selected && this.state === 'climbing') {
       this.marker.visible = true;
-      this.marker.position.copy(wp(this.B[this.selected][2])).add(new THREE.Vector3(0, 0, 0.08));
+      this.marker.position.copy(wp(this.B[this.selected][2])).addScaledVector(this.standF.n, 0.08); // (F: van de wand weg)
     } else this.marker.visible = false;
   }
 }
