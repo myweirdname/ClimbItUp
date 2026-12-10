@@ -5,9 +5,13 @@ import { LIMBS, isHand } from './rules.js';
 import { StickClimber } from './stickClimber.js';
 import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
+import { keepFresh } from './fresh.js';
 import { loadReach } from './reach.js';
 import { createHall } from './hall/hall.js';
 import { enableTestMode } from './hall/testMode.js';
+
+// Nieuwere versie online? Dan vers herladen (vooral voor de gsm, zie fresh.js).
+keepFresh();
 
 // Rekentijd per beeld voor het lichaam (ms): het werk van een nieuwe stand (begin van een zet) wordt over enkele beelden
 // gespreid i.p.v. het hele scherm 50–300 ms te bevriezen (audit stap 6, RigClimber.update)
