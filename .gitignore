@@ -1,0 +1,20 @@
+# Claude / editor settings and notes: do not publish
+.claude/
+CLAUDE.md
+*.local.*
+.vscode/
+.idea/
+
+# Original Mixamo downloads (large, and not to be redistributed separately): only what the game actually loads is included.
+# The characters are stored compactly in assets/models/*.glb (made with tools/convert.html).
+assets/mixamo/*
+!assets/mixamo/Braced Hang.fbx
+!assets/mixamo/Braced Hang Drop.fbx
+
+# Old experiments: kept locally, not published
+proto/
+
+# System files
+Thumbs.db
+desktop.ini
+.DS_Store
