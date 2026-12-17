@@ -8,7 +8,8 @@
 //
 // ENVIRONMENT (hall step a1, 2026-12-10): the chain is given its environment instead of assuming "wall = plane z = 0, up = +y":
 //  - `wall` = the SHAPE (dist, normal, segDist, depth, closest), selectable with wall.use(shape); default the plane z = 0 (+ z = in front of
-//    the wall, the climber's side). Only this decides about collisions ("through the wall").
+//    the wall, the climber's side). Only this decides about collisions ("through the wall"). The test hall uses its own
+//    shape (hall/hallShape.js, step a2: union of convex blocks).
 //  - `env.g` = GRAVITY (unit vector, default (0, −1, 0)): for everything that has to do with weight (elbow preferably
 //    low, centre of mass, falling; from step b on also balance and "upright").
 //  - the frames of hold and stance are in frame.js (hold frame, stance frame).
@@ -81,7 +82,9 @@ export const wall = {
   // (cone: sphere r0 at a, sphere r1 at b and everything in between – thickness.js). Cone against a PLANE: the deepest point is always at
   // an end (the depth r(t) − distance(t) is linear in t), so exact = the deeper of the two end spheres. (For a
   // curved shape – step h – that is an approximation.)
+  // A shape can bring its own `depth` (hall: exact along the segment, hallShape.js); the plane uses these end formulas.
   depth(a, b, r) {
+    if (this.shape.depth) return this.shape.depth(a, b, r);
     if (typeof r === 'number') return Math.max(0, r - this.segDist(a, b));
     return Math.max(0, r[0] - this.shape.dist(a), r[1] - this.shape.dist(b));
   },

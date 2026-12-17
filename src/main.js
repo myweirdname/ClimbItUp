@@ -10,6 +10,7 @@ import { loadReach } from './reach.js';
 import { CLOTHING } from './bodies.js';
 import { createHall } from './hall/hall.js';
 import { enableTestMode } from './hall/testMode.js';
+import { wall as wallShape } from './wallShape.js';
 
 // Newer version online? Then reload fresh (especially for phones, see fresh.js).
 keepFresh();
@@ -84,6 +85,8 @@ scene.add(sun, sun.target);
 // reachability maps of the characters (the game rules compute with the anatomical body)
 await loadReach();
 const wall = isHall ? createHall(scene) : createWall(scene, { mode: wallMode, seed });
+// shape of the wall for the body: the hall has its own (step a2), otherwise the plane z = 0
+wallShape.use(isHall ? wall.shape : null);
 if (isHall) {
   wall.setProblem(params.get('problem'));
   scene.background = new THREE.Color(0xc9d3dc);

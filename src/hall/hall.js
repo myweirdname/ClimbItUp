@@ -3,15 +3,16 @@ import { holdGeometry } from '../wall.js';
 import { HOLD_TYPES } from '../holds.js';
 import { HALL_DEF } from './layout.js';
 import { panelHoldFrame } from '../frame.js';
+import { hallBlocks, unionShape } from './hallShape.js';
 
 /*
  * Building the test hall from the data of layout.js: panels, volumes, holds (in the frame of their panel), crash pads,
  * signs. Returns a "wall" object with the same shape as createWall (wall.js): { holds, routes, start, top, startFor,
  * betaFor, … } + the hall things (problems, setProblem, sections).
  *
- * Step Z1 (test hall): ONLY looks and data. The shape for the body (wallShape.js) has NOT been adapted: the body
- * still computes with "vertical plane z = 0" everywhere. Holds do already get their frame (normal, sideways, up, grip direction) in
- * `hold.hallInfo`, for step a1.
+ * Step a2: the hall also has its SHAPE for the body (`hall.shape`, hallShape.js: union of convex blocks built from the same
+ * data as the meshes); main.js / the regression test switch to it with wall.use(hall.shape) (wallShape.js). Holds have their
+ * hold frame (frame.js) and `hold.hallInfo`.
  *
  * Rock texture: "Rock Face" from Poly Haven (Greg Zaal, Dario Barresi), licence CC0 (public domain),
  * https://polyhaven.com/a/rock_face – scaled down to 512 px (assets/textures/rock_face_*_512.jpg). Looks only.
@@ -264,10 +265,11 @@ export function createHall(scene) {
   scene.add(floor);
 
   // volumes
-  const faces = {};
+  const faces = {}, volFaces = {}, volPanels = {};
   for (const vol of HALL_DEF.volumes) {
     const sec = byId[vol.sectionId];
-    const F = volumeFaces(vol, panelAt(sec, vol.v));
+    const P = panelAt(sec, vol.v), F = volumeFaces(vol, P);
+    volFaces[vol.id] = F; volPanels[vol.id] = P;
     for (const [name, f] of Object.entries(F)) {
       faces[`${vol.id}.${name}`] = f;
       const m = new THREE.Mesh(polyGeometry(f.pts, f), M.volume);
@@ -334,9 +336,12 @@ export function createHall(scene) {
     }
   }
 
+  // the shape for the body (step a2): blocks of all sections and volumes
+  const shape = unionShape(hallBlocks(secs, volFaces, volPanels, HALL_DEF.heightKey));
+
   let cur = problems[0];
   const hall = {
-    mode: 'hall', seed: 0, group, holds, routes: [], sections: secs, problems, info: {},
+    mode: 'hall', seed: 0, group, holds, routes: [], sections: secs, problems, info: {}, shape,
     get problem() { return cur; },
     get start() { return cur.start; },
     get top() { return cur.top; },

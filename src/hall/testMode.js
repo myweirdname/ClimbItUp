@@ -11,7 +11,9 @@ import { LIMBS, isHand } from '../rules.js';
  * on, hand and foot on the same hold.
  * Extra: a move to `null` = let go (feet off in the roof; the beta writes that as 'lf:-').
  */
-const SANITY = /onderweg|Staat al|Daar staat|Daar zit/;
+// (the reasons of rules.js check() for these cases; English since the translation of 2026-12-16 – the old Dutch pattern no
+// longer matched, so these were let through in the hall)
+const SANITY = /already moving|Already on that hold|Your foot is there|Your hand is there/;
 
 export function enableTestMode(c) {
   const check = c.check.bind(c), startMove = c.startMove.bind(c), updateStamina = c.updateStamina.bind(c);

@@ -27,6 +27,9 @@
 //       whole world tilted (2 tilts) – bones rotated back ≤ 1e-6 m, same choices. The full beta: tiltTest.run().
 //   (h) arrows during a move (audit 2, T2): one fixed move (ARROW) in which the arrows during the move shift the hip target
 //       > 10 cm (the stance is then replanned); penetration 0, impossible, jumps, trace.
+//   (j) test hall (hall step a2, tools/hallRow.js): all 18 problems (Erika) with the real shape of the hall – INFO, the "before"
+//       measurement for the steps b–g; ANCHOR: the vertical problems (S2) with the plane z = 0 and with the blocks of the
+//       hall give the same trace. R.run({ hall: false }) skips it.
 //
 // Traces are ALWAYS compared; a baseline from another browser only gives a warning (INFO).
 // Explained and accepted exceedances are in KNOWN: as long as the value does not get worse, the row shows "KNOWN"
@@ -47,6 +50,7 @@ import * as RG from './rulesGap.js';
 import * as AT from './anatomyTest.js';
 import * as PA from './poseAudit.js';
 import * as TT from './tiltTest.js';
+import * as HR from './hallRow.js';
 export const TILT_MOVES = 30;
 
 export const SEEDS = [1, 7, 9];
@@ -315,8 +319,9 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
 }
 
 // ---------- (c) pose audit via poseAudit (game.* replaced for a moment) ----------
-async function auditOne(file, wall) {
-  const c = await RG.rig(file);
+// (climber: an own climber instead of the shared one of rulesGap.rig – the hall row uses one with test mode)
+export async function auditOne(file, wall, climber = null) {
+  const c = climber || await RG.rig(file);
   c.obstacles = wall.holds;
   const g = window.game, keep = { climber: g.climber, wall: g.wall, charFile: g.charFile };
   try {
@@ -421,7 +426,7 @@ async function arrowsOne(wall) {
 
 // ---------- Full run ----------
 export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit = AUDIT_CHARS, selfSeeds = [7], compareTo = 'saved',
-  resetCheck = true, arrows = true, tilt = true, auditSeeds = AUDIT_SEEDS } = {}) {
+  resetCheck = true, arrows = true, tilt = true, hall = true, auditSeeds = AUDIT_SEEDS } = {}) {
   const T0 = performance.now();
   const res = { version: VERSION, ua: navigator.userAgent, date: new Date().toISOString(), seeds };
   // (a)
@@ -492,6 +497,12 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
     await pause();
     const t = await TT.run({ maxMoves: TILT_MOVES });
     res.tiltRow = t.rows.map((r) => ({ ...r, maxM: +r.maxM.toExponential(2) }));
+  }
+  // (j)
+  if (hall) {
+    const TJ = performance.now();
+    res.hall = await HR.run({ say });
+    res.hall.s = Math.round((performance.now() - TJ) / 1000);
   }
   res.s = r2((performance.now() - T0) / 1000);
   say(`done in ${res.s} s`);
@@ -685,6 +696,21 @@ export function compare(cur, base) {
   for (const r of cur.tiltRow || []) {
     row('i tilt', `${r.characterName} ${r.tiltName}: ${r.moveList} moves, bones rotated back`, '–',
       `max ${r.maxM} m, choices differing ${r.choicesDiffering}, frames ${r.frameCount.join('/')}`, `≤ ${TT.TOL} m, 0 choices`, r.ok ? 'GREEN' : 'RED');
+  }
+  // (j) test hall: INFO per problem (trace compared if the baseline has one), anchor = limit
+  if (cur.hall) {
+    for (const [k, r] of Object.entries(cur.hall.problems)) {
+      const b = base?.hall?.problems?.[k];
+      row('j hall', `${k.split('|')[1]} (${short(k.split('|')[0])}): trace ${r.hAll}${b ? (b.hAll === r.hAll ? ' = base' : ' ≠ base') : ''}`, b && HR.line(b), HR.line(r), 'info (before b–g)', 'INFO');
+    }
+    for (const a of cur.hall.anchor || []) {
+      row('j hall', `ANCHOR ${a.problemId} (${short(a.file)}): plane z = 0 vs blocks of the hall`, '–',
+        `${a.plane} / ${a.blocks}, ${a.moves} moves, ms ${a.msPlane} / ${a.msBlocks}`, 'same trace', a.same ? 'GREEN' : 'RED');
+    }
+    const sp = cur.hall.speed;
+    if (sp) row('j hall', 'shape µs per call: dist / normal / segDist / depth (cone)', `plane ${Object.values(sp.plane).join(' / ')}`,
+      `hall ${Object.values(sp.hall).join(' / ')}`, 'info', 'INFO');
+    row('j hall', 'hall row s', base?.hall?.s, cur.hall.s, 'info', 'INFO');
   }
   // (g) reset = fresh
   for (const [f, r] of Object.entries(cur.reset || {})) {
