@@ -68,6 +68,9 @@ export const POSES = [
     thigh: fa(120, 0), knee: 0 },
   { id: 'drop knee: hip 45°, knee inward (internal rotation ~30°), knee 100°', limb: 'leg', expect: 'plain', why: 'climbing technique; internal rotation 30° < norm 42–47°',
     thigh: fa(45, 10), knee: 100, rot: 30 },
+  { id: 'slab stance (15° slab): hip 25°, knee 30°, heel low (ankle 10°)', limb: 'leg', expect: 'plain',
+    why: 'standing upright on the feet on a slab, weight above the feet, heels low (Wikipedia Slab climbing, REI); all well below AAOS hip 128°, knee 135°, ankle 20°',
+    thigh: fa(25, 10), knee: 30, dorsi: 10 },
   { id: 'knee bent 50° sideways', limb: 'leg', expect: 'impossible', why: 'the knee is a hinge: a few degrees sideways at most',
     thigh: fa(90, 0), front: [0, 1, 0], shank: [Math.sin(50 * D), -Math.cos(50 * D), 0] },
   { id: 'straight knee, ankle 35° dorsiflexion', limb: 'leg', expect: 'impossible', why: 'calf muscle crosses the knee: under load 25° [22–28] (Baumbach 2014)',
@@ -115,6 +118,9 @@ export const POSES = [
     lat: 50 },
   { id: 'spine bent 30° forward', limb: 'spine', expect: 'plain', why: 'below L&H 45° (flexion)',
     flex: 30 },
+  { id: 'spine extended 10° (trunk upright over a pelvis tilted forward, slab)', limb: 'spine', expect: 'plain',
+    why: 'below L&H 25° (extension); the upright slab stance of hall step b0 (pelvis ~10° forward, trunk upright)',
+    flex: -10 },
 ];
 
 const perp = (v, axis) => v.clone().addScaledVector(axis, -v.dot(axis)).normalize();

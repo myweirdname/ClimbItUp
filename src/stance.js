@@ -13,8 +13,8 @@
 //
 // Cost = anatomical cost of arms and legs (solveArm/solveLeg in anatomy.js, foot variant as in RigClimber.footStanceCost)
 //      + spine (same limits as the pose audit) + collision of the torso with wall and holds
-//      + effort (centre of mass close to the wall when the feet are on the wall; arms not bent needlessly)
-//      + small preference (facing the wall, close to where the game rules put the pelvis).
+//      + effort (centre of mass horizontally above the feet, ⊥ gravity, when the feet are on the wall; arms not bent needlessly)
+//      + small preference (facing the wall, upright with respect to gravity, close to where the game rules put the pelvis).
 // Search: a handful of starting poses per technique (frontal at different distances, turned in left/right, the
 // previous solution), then local refinement with a pattern search (like plan() in rules.js).
 import * as THREE from 'three';
@@ -22,15 +22,16 @@ import { SIDE, runSync } from './util.js';
 import { wp, penetration, holdsNear, wristTarget, footTargets, FOOT_VARIANTS, gripPair, clavKid } from './rig.js';
 import { DIMS_STD } from './thickness.js';
 import { LIM, jointCost } from './anatomy.js';
-import { wall } from './wallShape.js';
+import { wall, env } from './wallShape.js';
 import { clearElbow } from './body/clear.js';
-import { IDENT } from './frame.js';
+import { IDENT, gravityIn } from './frame.js';
+import { gripWorld } from './holds.js';
 
 const DEG = Math.PI / 180;
 
 // Parameters: pelvis relative to where the rules put it (dx, dy in m), distance hip bone–wall (z, m), pelvis turn
 // about the vertical axis (yaw: + = right hip towards the wall), sideways tilt (roll: + = right hip down),
-// fore-aft (pitch: + = upper body back), spine relative to the pelvis (flex: + = forward, lat, rot) in radians.
+// fore-aft (pitch: + = upper body back, relative to the stance frame), spine relative to the pelvis (flex: + = forward, lat, rot) in radians.
 export const PAR = ['dx', 'dy', 'z', 'yaw', 'roll', 'pitch', 'flex', 'lat', 'rot'];
 const YAW_MAX = 60, FRONT = 15; // degrees: the pelvis turns at most YAW_MAX; up to FRONT it is still called frontal (see TECH)
 const LO = [-0.12, -0.12, 0.18, -YAW_MAX * DEG, -25 * DEG, -20 * DEG, -25 * DEG, -30 * DEG, -40 * DEG];
@@ -42,9 +43,9 @@ export const HIP_Z = 0.23; // hip bone–wall when hanging without feet: the pos
 // Weights (same scale as jointCost in anatomy.js: 0.3 = at the norm limit, 6 = 10° beyond the norm)
 export const W = {
   shift: 0.5,    // per (8 cm)² away from where the game rules put the pelvis (balance above the feet)
-  effort: 1.0,   // per (10 cm)² centre of mass further from the wall than EFFORT_Z (only with a foot on the wall)
+  effort: 1.0,   // per (10 cm)² centre of mass horizontally (⊥ gravity) further from the feet than EFFORT_Z (only with a foot on the wall)
   bend: 1.0,     // per (90°)² elbow flexion of an arm on a hold (hanging with straight arms saves stamina)
-  yaw: 0.3, roll: 0.4, pitch: 0.4, // preference for facing the wall: per (30°)² / (15°)² / (15°)²
+  yaw: 0.3, roll: 0.4, pitch: 0.4, // preference for facing the wall (yaw, roll) and upright w.r.t. gravity (pitch): per (30°)² / (15°)² / (15°)²
   hit: 8,        // per cm torso/head in the wall or a hold (B.body distances as pose() enforces them)
   short: 50,     // per cm that an arm falls more than 2 cm short (the clavicle can give ~2–5 cm) or a leg falls short
   // Intermediate pose A' of a move (S.reach): per cm that the shoulder/hip joint of the free limb is further
@@ -57,7 +58,10 @@ export const W = {
   near: 0.5, nearTurn: 3,
 };
 const REACH_A = 0.95;
-const EFFORT_Z = 0.25; // m: a centre of mass up to this far from the wall costs no extra stamina
+// m: a centre of mass up to this far (horizontally) in front of the feet costs no extra stamina. Calibrated on the vertical wall,
+// where the feet stand on the wall and "in front of the feet" = "from the wall" (hall step b0: one rule "centre of mass above the
+// feet", review-testzaal §2.6; the real balance with force cones follows in step c).
+const EFFORT_Z = 0.25;
 
 // Choosing the technique. On a vertical wall with the feet under you, frontal (chest and pelvis
 // towards the wall) is the normal stance; turning in (drop knee, backstep, hip against the wall) is a technique you choose
@@ -151,10 +155,12 @@ function bodyLocal(M, X, p) {
 // S.histArm = { lh: { prev, prevAnt } } (elbow as it is now: like S.hist for the knee), S.near = par of A.
 // solveStanceGen = the same in pieces (generator: `yield` after every evaluation, see runSync in util.js); the game spreads
 // the work over a few frames this way (RigClimber.update), same computation and result.
+// budget = evaluations per technique for the pattern search; default c.stanceBudget (RigClimber, debug screen / ?search=,
+// default 45), Infinity = search until converged.
 export function solveStance(c, S, opts) {
   return runSync(solveStanceGen(c, S, opts));
 }
-export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null, lim = null } = {}) {
+export function* solveStanceGen(c, S, { steps = 12, budget = c.stanceBudget ?? 45, yawLim = null, lim = null } = {}) {
   const t0 = performance.now();
   const M = c.torsoModel, an = c.anat;
   const D = c.dims || DIMS_STD, MIN_Z = D.minZ, R = D.seg; // distances and thicknesses of this body
@@ -170,6 +176,11 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null, 
   // spine range at this character's flexibility (same LIM as the pose audit), zero position as in angles()
   const L = an.flexibility, lv = (p) => p[0] + (L - 1) * (p[1] - p[0]), Z = an.zero.spine;
   const SP = { flex: [-lv(LIM.spine.ext), lv(LIM.spine.flex)], lat: lv(LIM.spine.lat), rot: lv(LIM.spine.rot) };
+  // gravity in the stance frame (frame.js gravityIn): upright pitch and the horizontal direction away from the wall; height of the
+  // feet along the wall (their holds, like the contacts of the game rules)
+  const G = gravityIn(Fs, env.g), _l = new THREE.Vector3();
+  let footY = 0;
+  for (const n of feet) footY += Fs.toLocal(gripWorld(S.holds[n], false), _l).y / feet.length;
 
   const legCache = new Map();
   let evals = 0;
@@ -230,19 +241,27 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null, 
     hit += penetration(X, b.chest, R.torso, near).hold + penetration(b.chest, b.neck, R.chest, near).hold +
       penetration(b.head, b.head, R.head, near).hold;
     parts.collision = W.hit * hit / 0.01;
-    // effort: centre of mass (torso + head, rough distribution) close to the wall when the feet help carry
+    // effort: centre of mass (torso + head, rough distribution) horizontally above the feet when the feet help carry.
+    // comD = how far it is in front of the feet; free = how far it has to be at least, with the body EFFORT_Z from the wall at
+    // this height (slab: ≤ 0, i.e. it can be right above the feet; overhang: the wall itself leans out). Vertical wall: comD =
+    // distance to the wall, free = EFFORT_Z.
     if (feet.length) {
-      const comZ = 0.5 * wall.dist(X) + 0.35 * wall.dist(b.chest) + 0.15 * wall.dist(b.head);
-      parts.effort = W.effort * (Math.max(0, comZ - EFFORT_Z) / 0.1) ** 2;
+      const up = (P) => (Fs.toLocal(P, _l).y - footY) * G.hy;
+      const comH = 0.5 * up(X) + 0.35 * up(b.chest) + 0.15 * up(b.head);
+      const comD = 0.5 * wall.dist(X) * G.hz + 0.35 * wall.dist(b.chest) * G.hz + 0.15 * wall.dist(b.head) * G.hz + comH;
+      const free = Math.max(0, EFFORT_Z * G.hz + comH);
+      parts.effort = W.effort * (Math.max(0, Math.abs(comD) - free) / 0.1) ** 2;
     }
     if (S.near) for (let i = 0; i < 9; i++) parts.preference += (i < 3 ? W.near : W.nearTurn) * ((p[i] - S.near[i]) / (i < 3 ? 0.1 : 30 * DEG)) ** 2;
     parts.preference += W.shift * (p[0] * p[0] + p[1] * p[1]) / 0.0064 + W.yaw * (p[3] / (30 * DEG)) ** 2 +
-      W.roll * (p[4] / (15 * DEG)) ** 2 + W.pitch * (p[5] / (15 * DEG)) ** 2;
+      W.roll * (p[4] / (15 * DEG)) ** 2 + W.pitch * ((p[5] - G.pitch) / (15 * DEG)) ** 2;
     const cost = parts.legs + parts.arms + parts.back + parts.collision + parts.effort + parts.preference + parts.reach;
     return { cost, parts, b, legs, arms, tr };
   };
 
   const lo = LO.slice(), hi = HI.slice();
+  // pitch range: the same range around upright w.r.t. gravity (slab: further back, overhang: further forward relative to the panel)
+  lo[5] += Math.min(0, G.pitch); hi[5] += Math.max(0, G.pitch);
   if (yawLim) { lo[3] = yawLim[0] * DEG; hi[3] = yawLim[1] * DEG; }
   // lim = { i: [min, max] } (radians, PAR index): extra limits, e.g. the intermediate pose A'' of a transition (body/transition.js
   // planGap: not turning faster than KEY_TURN_RATE from the previous key pose)
@@ -250,7 +269,10 @@ export function* solveStanceGen(c, S, { steps = 12, budget = 45, yawLim = null, 
   if (S.wide) { lo[0] = lo[1] = -S.wide; hi[0] = hi[1] = S.wide; }
   // yr = [min, max] turn for this technique (within lo/hi)
   const clampP = (p, yr = [lo[3], hi[3]]) => p.map((v, i) => (i === 3 ? Math.min(yr[1], Math.max(yr[0], v)) : Math.min(hi[i], Math.max(lo[i], v))));
-  // pattern search from p0: every parameter ±step, take the first improvement; no improvement → halve the steps
+  // pattern search from p0: every parameter ±step, take the first improvement; no improvement → halve the steps (at most 3
+  // times) or stop when the budget (evaluations) is used up. Hall step b0: the default budget of 45 per technique stops
+  // almost every stance before it has converged (start stance on the hall: 17 of 18 problems); searching until converged
+  // (budget Infinity) moves every stance and with it every move of the natural wall – left for a later step.
   const search = function* (p0, left, yr) {
     let p = clampP(p0, yr), best = evalP(p).cost;
     yield;

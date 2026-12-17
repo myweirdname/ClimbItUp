@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { gripPoint, GRIP, HOLD_RADIUS } from './holds.js';
 import { segDist, segT } from './util.js';
 import { wall } from './wallShape.js';
-import { holdFrame, IDENT } from './frame.js';
+import { holdFrame, IDENT, gravityIn } from './frame.js';
 import { STD } from './thickness.js';
 
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _bq = new THREE.Quaternion();
@@ -276,12 +276,23 @@ export function footSize(B) {
 // blend smoothly: the ball of the foot slides from the toe position to the edge position, the ankle rotates around it.
 // Returns { ankle, toe, psi, ball }.
 // (everything in the hold frame – toes "down and into the wall" = relative to the hold –, at the end to the world)
+// On a slab (panel leaning back, gravity partly into the panel) the whole foot turns about the ball of the foot until
+// the sole is as steep relative to gravity as on a vertical wall: the body weight presses the forefoot onto the top of
+// the hold and the heel drops ("heel low" on slabs). Without this the foot would stay fixed to the panel and the heel
+// would stand as many degrees higher as the slab leans back. On a vertical wall and on overhangs (where the toes pull
+// the foot into the wall) the foot keeps its pose relative to the panel; a vertical panel (natural wall) is untouched.
 export function footTargets(hold, side = 0, shared = false, psi = 0, foot = null) {
   const F = holdFrame(hold), r = footLocal(hold, F, side, shared, psi, foot);
   if (F.ident) return r;
+  const tilt = gravityIn(F).pitch; // hold frame x is horizontal (hall faceFrame), so gravity lies in its y–z plane
+  if (tilt > 1e-9) {
+    const ball = r.ball || r.ankle.clone().addScaledVector(_toeDir, foot ? foot.len : TOE_VEC.length());
+    for (const k of ['ankle', 'toe']) r[k].sub(ball).applyAxisAngle(_X, tilt).add(ball);
+  }
   for (const k of ['ankle', 'toe', 'ball']) if (r[k]) F.toWorld(r[k], r[k]);
   return r;
 }
+const _X = new THREE.Vector3(1, 0, 0), _toeDir = TOE_VEC.clone().normalize();
 function footLocal(hold, F, side, shared, psi, foot) {
   const box = holdBox(hold), h = holdLocal(hold, F);
   const cx = sideX(box, side, shared);

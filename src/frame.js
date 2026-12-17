@@ -66,6 +66,17 @@ export function panelHoldFrame(o, U, V, N, grabAngle = 0) {
   return new Frame(o, side, up, N);
 }
 
+// Gravity seen from a stance frame F (hall step b0): `pitch` = the pelvis pitch (rad, + = upper body back, as PAR in stance.js)
+// at which the body is upright with respect to gravity (slab 15° → +15°, overhang 20° → −20°), and hy, hz = the horizontal
+// direction away from the wall (⊥ gravity, in the plane of v and n) as components along v and n: a point at height y (along v) and
+// distance d from the wall is d·hz + (y − y_feet)·hy horizontally in front of the feet (the feet stand on the wall, z = 0).
+// Vertical wall (natural wall, S2): pitch 0, hy 0, hz 1 exactly – nothing changes there.
+export function gravityIn(F, g = env.g) {
+  const d = F.dirToLocal(g, new THREE.Vector3());
+  const hy = -d.z * d.y, hz = 1 - d.z * d.z, len = Math.hypot(-d.z * d.x, hy, hz);
+  return { pitch: Math.atan2(-d.z, -d.y), hy: hy / len, hz: hz / len };
+}
+
 // Stance frame around the contact points `points` (world): n = wall normal at the wall point closest to their centre, u = sideways
 // (horizontal: ⊥ gravity and ⊥ n), v = n × u (up along the wall), o = point of that tangent plane closest to the
 // origin of the world (so heights in the frame stay comparable with the world: the rules know a floor). Natural

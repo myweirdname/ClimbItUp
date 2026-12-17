@@ -114,6 +114,22 @@ if (tryLimitSel && climber.wallTryLimit != null) {
     history.replaceState(null, '', '?' + params);
   };
 } else if (tryLimitSel) tryLimitSel.parentElement.style.display = 'none';
+// Limit on the stance search (RigClimber.stanceBudget, evaluations per technique, default 45; 0 = until converged): choice in
+// the debug screen, remembered via ?search=
+const DEFAULT_SEARCH = climber.stanceBudget;
+if (params.get('search') && climber.stanceBudget != null) climber.stanceBudget = +params.get('search') || Infinity;
+const searchSel = document.getElementById('searchLimit');
+if (searchSel && climber.stanceBudget != null) {
+  const cur = climber.stanceBudget;
+  const opts = [45, 100, 200, Infinity];
+  if (!opts.includes(cur)) opts.push(cur), opts.sort((a, b) => a - b);
+  for (const s of opts) searchSel.add(new Option(s === Infinity ? 'until done' : `${s} tries`, s === Infinity ? 0 : s, false, s === cur));
+  searchSel.onchange = () => {
+    climber.stanceBudget = +searchSel.value || Infinity;
+    if (climber.stanceBudget === DEFAULT_SEARCH) params.delete('search'); else params.set('search', searchSel.value);
+    history.replaceState(null, '', '?' + params);
+  };
+} else if (searchSel) searchSel.parentElement.style.display = 'none';
 // Clothing counts as thickness (bodies.js CLOTHING, ?clothing=0 = not): choice in the debug screen; reloads (the wall depends on it)
 const clothingSel = document.getElementById('clothing');
 if (clothingSel) {

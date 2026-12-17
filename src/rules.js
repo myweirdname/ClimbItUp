@@ -3,7 +3,7 @@ import { gripWorld, shareOffset, holdRot } from './holds.js';
 import { REACH as REACH_MAPS, Q as RQ } from './reach.js';
 import { BODIES } from './bodies.js';
 import { SIDE } from './util.js';
-import { IDENT } from './frame.js';
+import { IDENT, gravityIn } from './frame.js';
 
 /*
  * Game rules: may this limb go to that hold, and how does the body stand then?
@@ -41,7 +41,7 @@ export const ANAT = {
   bal: 60,          // per m² centre of mass (pelvis) off the balance point (10 cm = 0.6)
   yaw: 0.3,         // per (30°)² turned (stance.js W.yaw)
   hit: 8,           // per cm torso/head too close to the wall (stance.js W.hit, MIN_Z)
-  effort: 1,        // per (10 cm)² centre of mass further than 25 cm from the wall, with a foot on the wall (stance.js)
+  effort: 1,        // per (10 cm)² centre of mass horizontally (⊥ gravity) further than 25 cm in front of the feet, with a foot on the wall (stance.js)
   pen: 20,          // limb cannot (on top of the cost of the map): the search moves away from it
   scale: 0.05,      // p.cost = anatomical cost × scale (for poseWeight in beta.js and RULES.comfort)
   zMin: 0.15, zMax: 0.6, yawMax: 60 * Math.PI / 180,
@@ -152,17 +152,21 @@ export class Rules {
   // (same, contacts already in the stance frame)
   planF(contacts) {
     const R = this.rb(), T = R.torso, n = contacts.length, P = APLAN;
-    let bx = 0, bw = 0, hx = 0, nh = 0, nf = 0, seedH = 0, seedF = 0;
+    let bx = 0, bw = 0, hx = 0, nh = 0, nf = 0, seedH = 0, seedF = 0, fy = 0;
     for (let i = 0; i < n; i++) {
       const c = contacts[i], h = isHand(c.name), t = h ? T.sh : T.hip, s = SIDE[c.name];
       P.tx[i] = c.pos.x + this.shareX(contacts, i); P.ty[i] = c.pos.y; P.tz[i] = c.pos.z;
       P.L[i] = s * t[0]; P.U[i] = t[1]; P.F[i] = t[2]; P.s[i] = s;
       const map = h ? R.arm : R.leg;
       AMAP[i] = map;
-      if (h) { nh++; hx += c.pos.x; seedH += c.pos.y - t[1] - 0.84 * map.reach; } else { nf++; bx += c.pos.x; bw++; seedF += c.pos.y - t[1] + 0.81 * map.reach; }
+      if (h) { nh++; hx += c.pos.x; seedH += c.pos.y - t[1] - 0.84 * map.reach; } else { nf++; bx += c.pos.x; bw++; fy += c.pos.y; seedF += c.pos.y - t[1] + 0.81 * map.reach; }
     }
-    // balance point: above the feet; without feet straight under the hands
+    // One rule "centre of mass above the feet" (hall step b0, review-testzaal §2.6), in its two directions ⊥ gravity:
+    // sideways (x: u is horizontal) = bal, pelvis above the balance point (without feet straight under the hands); deep = effort
+    // (below), horizontally in front of the feet (G: gravity in the stance frame; vertical wall: = distance to the wall).
     bx = nf ? bx / bw : nh ? hx / nh : 0;
+    if (nf) fy /= nf;
+    const G = gravityIn(this.F);
     // Fast, exact pre-check: shoulders and hips are at a fixed height above/below the pelvis (rotating does not change
     // that), so the pelvis must be at a height where every hold is within arm/leg length; sideways too
     // two holds together must be within reach. If not, no pose at all can do it (the search then
@@ -202,7 +206,12 @@ export class Rules {
       let tot = W.bal * (x - bx) * (x - bx) + W.yaw * (yaw / DEG30) * (yaw / DEG30), v = 0, f = 0;
       const cz = z - ch[2] * c, hz = z - hd[2] * c;
       tot += W.hit * (Math.max(0, 0.2 - z) + Math.max(0, 0.2 - cz) + Math.max(0, 0.16 - hz)) / 0.01;
-      if (feet) { const com = 0.5 * z + 0.35 * cz + 0.15 * hz - 0.25; if (com > 0) tot += W.effort * (com / 0.1) * (com / 0.1); }
+      if (feet) {
+        // (as stance.js: in front of the feet minus how far it has to be at least with the body 25 cm from the wall)
+        const comH = 0.5 * (y - fy) * G.hy + 0.35 * (y + ch[1] - fy) * G.hy + 0.15 * (y + hd[1] - fy) * G.hy;
+        const com = Math.abs(0.5 * z * G.hz + 0.35 * cz * G.hz + 0.15 * hz * G.hz + comH) - Math.max(0, 0.25 * G.hz + comH);
+        if (com > 0) tot += W.effort * (com / 0.1) * (com / 0.1);
+      }
       for (let i = 0; i < n && tot < bound; i++) {
         const rx = x + P.L[i] * c - P.F[i] * sn, ry = y + P.U[i], rz = z - P.L[i] * sn - P.F[i] * c;
         const dx = P.tx[i] - rx, dy = P.ty[i] - ry, dz = P.tz[i] - rz, s = P.s[i];

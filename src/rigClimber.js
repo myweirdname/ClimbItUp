@@ -73,6 +73,9 @@ export class RigClimber extends Climber {
     // so far wins and the per-frame safety net catches the rest. Generous by default (10 s = practically no limit), can be set with ?tries=
     // (seconds) to try on a phone. Never reaches the limit in the tests → trace unchanged.
     this.wallTryLimit = 10000;
+    // Evaluations per technique for the stance search (stance.js solveStanceGen). Default 45; Infinity = until converged
+    // (hall step b0: moves every stance, not yet the default). Can be set in the debug screen or with ?search= (0 = until done).
+    this.stanceBudget = 45;
     this.wait = { last: 0, max: 0, n: 0 }; // how long the body was "thinking" before it could go on (ms, clock; debug screen)
     this.keyTau = 0;       // time within that transition (s)
     this.lastAxis = {};    // line joint → wrist/ankle of the previous frame (with this.swiv)
