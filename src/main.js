@@ -276,7 +276,7 @@ const KEYMAP = { q: 'lh', e: 'rh', a: 'lf', d: 'rf', 1: 'lh', 2: 'rh', 3: 'lf', 
 
 let time = 0, best = 0;
 // Test hall: play the fixed moves live (auto), top hold reached (topShown)
-let auto = null, topShown = false;
+let auto = null, topShown = false, topMsgTimer = 0;
 function playBeta() {
   restart();
   auto = { beta: wall.betaFor(charFile), i: 0, t: 1.0 };
@@ -291,6 +291,8 @@ function aimCamera() {
 }
 
 function restart() {
+  clearTimeout(topMsgTimer);
+  topMsgTimer = 0;
   auto = null;
   topShown = false;
   climber.reset(startHolds());
@@ -562,7 +564,8 @@ function hallFrame(dt) {
   if (!topShown && climber.holdsTop(wall.top)) {
     topShown = true;
     showMsg(`Top!<small>${wall.problem.displayName} · ${againKey} to start over</small>`);
-    setTimeout(() => { if (topShown) showMsg(''); }, 2500);
+    clearTimeout(topMsgTimer);
+    topMsgTimer = setTimeout(() => { if (topShown) showMsg(''); }, 2500);
   }
 }
 if (isHall) aimCamera();

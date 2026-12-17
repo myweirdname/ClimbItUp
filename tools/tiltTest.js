@@ -92,7 +92,7 @@ export async function play(file, W, Q, maxMoves, names = null, onFrame = null) {
     return { pos, picks, frame: c.standF, moves: n };
   } finally {
     shape.use(null); env.g.copy(G_DOWN);
-    c.scene.remove(c.character); c.scene.remove(c.marker);
+    c.dispose();
   }
 }
 
@@ -104,33 +104,37 @@ export async function run({ chars = CHARS, tilts = Object.keys(TILTS), seed = 7,
   const w = createWall(scene, { mode: 'natural', seed });
   scene.remove(w.group);
   const rows = [];
-  for (const file of chars) {
-    say(`${file} plain`);
-    await pause();
-    const A = await play(file, w, null, maxMoves);
-    for (const name of tilts) {
-      say(`${file} tilted ${name}`);
+  try {
+    for (const file of chars) {
+      say(`${file} plain`);
       await pause();
-      const Q = TILTS[name], B = await play(file, tiltWall(w, Q), Q, maxMoves);
-      let max = 0, at = -1, first = -1;
-      const nf = Math.min(A.pos.length, B.pos.length);
-      for (let f = 0; f < nf; f++) {
-        const a = A.pos[f], b = B.pos[f];
-        let d = 0;
-        for (let k = 0; k < a.length; k += 3) d = Math.max(d, Math.hypot(a[k] - b[k], a[k + 1] - b[k + 1], a[k + 2] - b[k + 2]));
-        if (d > max) { max = d; at = f; }
-        if (first < 0 && d > TOL) first = f;
+      const A = await play(file, w, null, maxMoves);
+      for (const name of tilts) {
+        say(`${file} tilted ${name}`);
+        await pause();
+        const Q = TILTS[name], B = await play(file, tiltWall(w, Q), Q, maxMoves);
+        let max = 0, at = -1, first = -1;
+        const nf = Math.min(A.pos.length, B.pos.length);
+        for (let f = 0; f < nf; f++) {
+          const a = A.pos[f], b = B.pos[f];
+          let d = 0;
+          for (let k = 0; k < a.length; k += 3) d = Math.max(d, Math.hypot(a[k] - b[k], a[k + 1] - b[k + 1], a[k + 2] - b[k + 2]));
+          if (d > max) { max = d; at = f; }
+          if (first < 0 && d > TOL) first = f;
+        }
+        let pickDiff = 0, firstPick = null;
+        for (let f = 0; f < Math.max(A.picks.length, B.picks.length); f++) {
+          if (A.picks[f] !== B.picks[f]) { pickDiff++; if (!firstPick) firstPick = { frameNo: f, plain: A.picks[f], tilted: B.picks[f] }; }
+        }
+        const fr = B.frame, Qf = new THREE.Quaternion().copy(fr.q).invert().multiply(TILTS[name]);
+        rows.push({ characterName: file.replace('.glb', ''), tiltName: name, frameCount: [A.pos.length, B.pos.length], moveList: A.moves,
+          maxM: max, atFrame: at, firstOverTol: first, choicesDiffering: pickDiff, firstChoice: firstPick,
+          standFrameErrRad: +(2 * Math.acos(Math.min(1, Math.abs(Qf.w)))).toExponential(2),
+          ok: max <= TOL && pickDiff === 0 && A.pos.length === B.pos.length });
       }
-      let pickDiff = 0, firstPick = null;
-      for (let f = 0; f < Math.max(A.picks.length, B.picks.length); f++) {
-        if (A.picks[f] !== B.picks[f]) { pickDiff++; if (!firstPick) firstPick = { frameNo: f, plain: A.picks[f], tilted: B.picks[f] }; }
-      }
-      const fr = B.frame, Qf = new THREE.Quaternion().copy(fr.q).invert().multiply(TILTS[name]);
-      rows.push({ characterName: file.replace('.glb', ''), tiltName: name, frameCount: [A.pos.length, B.pos.length], moveList: A.moves,
-        maxM: max, atFrame: at, firstOverTol: first, choicesDiffering: pickDiff, firstChoice: firstPick,
-        standFrameErrRad: +(2 * Math.acos(Math.min(1, Math.abs(Qf.w)))).toExponential(2),
-        ok: max <= TOL && pickDiff === 0 && A.pos.length === B.pos.length });
     }
+  } finally {
+    w.dispose();
   }
   const res = { rows, green: rows.every((r) => r.ok), ms: Math.round(performance.now() - t0) };
   say(`done in ${(res.ms / 1000).toFixed(1)} s – ${res.green ? 'GREEN' : 'RED'}`);

@@ -744,6 +744,33 @@ export class RigClimber extends Climber {
       this.marker.position.copy(wp(this.B[this.selected][2])).addScaledVector(this.standF.n, 0.08); // (F: away from the wall)
     } else this.marker.visible = false;
   }
+
+  // GLTF/FBX loads parse fresh geometries/materials/textures per instance, and enableDQS creates per-mesh DataTextures/material clones
+  dispose() {
+    super.dispose();
+    this.mixer?.stopAllAction();
+    if (this.character) {
+      this.mixer?.uncacheRoot(this.character);
+      this.character.parent?.remove(this.character);
+      const geos = new Set(), mats = new Set(), texs = new Set();
+      this.character.traverse((o) => {
+        if (!o.isMesh) return;
+        if (o.geometry) geos.add(o.geometry);
+        if (o.userData?.dqs?.tex) texs.add(o.userData.dqs.tex);
+        if (o.isSkinnedMesh) o.skeleton?.dispose();
+        const ms = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of ms) {
+          if (!m) continue;
+          mats.add(m);
+          for (const v of Object.values(m)) if (v?.isTexture) texs.add(v);
+        }
+      });
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+      for (const t of texs) t.dispose();
+      this.character = null;
+    }
+  }
 }
 
 // Transition, foot variant and limbs: methods of RigClimber in their own file (src/body/)

@@ -76,34 +76,38 @@ export async function gap({ seeds = [1, 7, 9], files = ADULTS, max = Infinity, w
   for (const seed of seeds) {
     const wall = createWall(scene, { mode: 'natural', seed, ...wallOpts });
     scene.remove(wall.group);
-    for (const file of files) {
-      const r = await rig(file);
-      r.obstacles = wall.holds;
-      // the beta, or (if this character does not reach the top: wall tuned to the reference body, B4) the best way up to where
-      // it got stuck – the rules approved those stances too
-      const beta = wall.betaFor(file) || (wall.pathFor && wall.pathFor(file));
-      if (!beta) { rows.push({ seed, file, errorMsg: 'no beta' }); continue; }
-      const row = { seed, file: file.replace('.glb', ''), n: 0, impCount: 0, ownRange: 0, highCount: 0, highImp: 0, failCount: 0, atWhere: [], failAt: [] };
-      for (const s of stancesOf(wall.startFor(file), beta).slice(0, max)) {
-        const j = judge(file, s.holds, { r });
-        row.n++;
-        if (j.high) row.highCount++;
-        const ownRange = j.v.some((x) => x[1] > 5);
-        if (ownRange) row.ownRange++;
-        if (j.fails.length) {
-          row.failCount++;
-          if (row.failAt.length < 6) row.failAt.push(`${s.i}: ${j.fails.join(', ')}`);
+    try {
+      for (const file of files) {
+        const r = await rig(file);
+        r.obstacles = wall.holds;
+        // the beta, or (if this character does not reach the top: wall tuned to the reference body, B4) the best way up to where
+        // it got stuck – the rules approved those stances too
+        const beta = wall.betaFor(file) || (wall.pathFor && wall.pathFor(file));
+        if (!beta) { rows.push({ seed, file, errorMsg: 'no beta' }); continue; }
+        const row = { seed, file: file.replace('.glb', ''), n: 0, impCount: 0, ownRange: 0, highCount: 0, highImp: 0, failCount: 0, atWhere: [], failAt: [] };
+        for (const s of stancesOf(wall.startFor(file), beta).slice(0, max)) {
+          const j = judge(file, s.holds, { r });
+          row.n++;
+          if (j.high) row.highCount++;
+          const ownRange = j.v.some((x) => x[1] > 5);
+          if (ownRange) row.ownRange++;
+          if (j.fails.length) {
+            row.failCount++;
+            if (row.failAt.length < 6) row.failAt.push(`${s.i}: ${j.fails.join(', ')}`);
+          }
+          if (j.lvl === 2) {
+            row.impCount++;
+            if (j.high) row.highImp++;
+            if (row.atWhere.length < 8) row.atWhere.push(s.i);
+            const top = j.v.filter((x) => x[2] === 2).sort((a, b) => b[3] - a[3])[0];
+            worst.push({ seed, file: row.file, move: s.i, highCount: j.high, whyText: `${top[0]} +${Math.round(top[3])}`, tech: j.st.tech, z: +j.st.par[2].toFixed(2) });
+          }
         }
-        if (j.lvl === 2) {
-          row.impCount++;
-          if (j.high) row.highImp++;
-          if (row.atWhere.length < 8) row.atWhere.push(s.i);
-          const top = j.v.filter((x) => x[2] === 2).sort((a, b) => b[3] - a[3])[0];
-          worst.push({ seed, file: row.file, move: s.i, highCount: j.high, whyText: `${top[0]} +${Math.round(top[3])}`, tech: j.st.tech, z: +j.st.par[2].toFixed(2) });
-        }
+        for (const k of Object.keys(tot)) tot[k] += row[k];
+        rows.push(row);
       }
-      for (const k of Object.keys(tot)) tot[k] += row[k];
-      rows.push(row);
+    } finally {
+      wall.dispose();
     }
   }
   worst.sort((a, b) => parseFloat(b.whyText.split('+')[1]) - parseFloat(a.whyText.split('+')[1]));
@@ -125,50 +129,54 @@ export async function replayAll({ seeds = [1, 7, 9], files = [...ADULTS, 'stick'
   for (const seed of seeds) {
     const wall = createWall(scene, { mode: 'natural', seed });
     scene.remove(wall.group);
-    for (const file of files) {
-      await new Promise((res) => setTimeout(res, 0)); // let the page breathe for a moment (the test itself runs synchronously)
-      const c = file === 'stick' ? new StickClimber(scene) : await rig(file);
-      if (file === 'stick') c.root.visible = false;
-      if (fix && c.fix) Object.assign(c.fix, fix); // (e.g. { look: false })
-      c.obstacles = wall.holds;
-      const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));
-      const res0 = wall.resultFor && wall.resultFor(file);
-      if (!beta) { out.push({ seed, file, ok: false, reason: 'no beta' }); continue; }
-      c.reset(wall.startFor(file));
-      const still = { x: 0, y: 0 }, step = (secs) => { for (let t = 0; t < secs; t += dt) c.update(dt, still); };
-      step(settle);
-      let low = 100, res = null;
-      const err = { hand: 0, foot: 0 }, landed = { hand: 0, foot: 0 }; // landed = 0.4 s after setting down (step 5)
-      if (c.planKeys) c.keyLog = []; // transitions (key poses, step 5): intermediate pose A' per move
-      for (let i = 0; i < beta.length && !res; i++) {
-        const [n, hold, wait] = beta[i];
-        const r = c.startMove(n, hold);
-        if (!r.ok) { res = { ok: false, at: i, limb: n, reason: r.reason }; break; }
-        for (let t = 0; c.limbs[n].move && t < 5; t += dt) c.update(dt, still);
-        step(0.4);
-        if (c.limbError && c.state === 'climbing') for (const m of LIMBS) { const k = m[1] === 'h' ? 'hand' : 'foot'; landed[k] = Math.max(landed[k], Math.round(c.limbError(m) * 1000) / 10); }
-        step(Math.max(0, (wait ?? settle) - 0.4));
-        low = Math.min(low, c.stamina);
-        if (c.state !== 'climbing') { res = { ok: c.state === 'top', at: i, reason: c.fallReason }; break; }
-        if (c.limbError) for (const m of LIMBS) { const k = m[1] === 'h' ? 'hand' : 'foot'; err[k] = Math.max(err[k], Math.round(c.limbError(m) * 100)); }
+    try {
+      for (const file of files) {
+        await new Promise((res) => setTimeout(res, 0)); // let the page breathe for a moment (the test itself runs synchronously)
+        const c = file === 'stick' ? new StickClimber(scene) : await rig(file);
+        if (file === 'stick') c.root.visible = false;
+        if (fix && c.fix) Object.assign(c.fix, fix); // (e.g. { look: false })
+        c.obstacles = wall.holds;
+        const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));
+        const res0 = wall.resultFor && wall.resultFor(file);
+        if (!beta) { out.push({ seed, file, ok: false, reason: 'no beta' }); continue; }
+        c.reset(wall.startFor(file));
+        const still = { x: 0, y: 0 }, step = (secs) => { for (let t = 0; t < secs; t += dt) c.update(dt, still); };
+        step(settle);
+        let low = 100, res = null;
+        const err = { hand: 0, foot: 0 }, landed = { hand: 0, foot: 0 }; // landed = 0.4 s after setting down (step 5)
+        if (c.planKeys) c.keyLog = []; // transitions (key poses, step 5): intermediate pose A' per move
+        for (let i = 0; i < beta.length && !res; i++) {
+          const [n, hold, wait] = beta[i];
+          const r = c.startMove(n, hold);
+          if (!r.ok) { res = { ok: false, at: i, limb: n, reason: r.reason }; break; }
+          for (let t = 0; c.limbs[n].move && t < 5; t += dt) c.update(dt, still);
+          step(0.4);
+          if (c.limbError && c.state === 'climbing') for (const m of LIMBS) { const k = m[1] === 'h' ? 'hand' : 'foot'; landed[k] = Math.max(landed[k], Math.round(c.limbError(m) * 1000) / 10); }
+          step(Math.max(0, (wait ?? settle) - 0.4));
+          low = Math.min(low, c.stamina);
+          if (c.state !== 'climbing') { res = { ok: c.state === 'top', at: i, reason: c.fallReason }; break; }
+          if (c.limbError) for (const m of LIMBS) { const k = m[1] === 'h' ? 'hand' : 'foot'; err[k] = Math.max(err[k], Math.round(c.limbError(m) * 100)); }
+        }
+        res = res || { ok: false, reason: full ? 'beta finished, top not reached' : `wall too hard (computer climber stuck at ${res0?.stuckY} m), path played` };
+        // Transition check (measured only, B5): can the body shift its weight with 3 contacts so that the free
+        // limb can reach its new hold? A' impossible = a joint > 5° beyond extreme (violations on the angles
+        // of the solution); extreme = beyond the norm + 5°; does not reach = joint of the free limb > 1 cm further than its
+        // length from the new hold (in A'; the body still moves on towards B while reaching)
+        let trans = null;
+        if (c.keyLog) {
+          const ks = c.keyLog.filter((k) => k.A1);
+          const lv = ks.map((k) => Math.max(0, ...c.anat.violations(k.A1.angles).map((x) => x[2])));
+          trans = { n: ks.length, impossible: lv.filter((x) => x === 2).length, extreme: lv.filter((x) => x === 1).length,
+            cantReach: ks.filter((k) => k.A1.reachShort > 0.01).length, failing: ks.filter((k) => k.A1.fails.length).length,
+            ms: ks.length ? +Math.max(...c.keyLog.map((k) => k.ms)).toFixed(0) : 0,
+            examples: ks.map((k, j) => [k, lv[j]]).filter(([k, l]) => l === 2 || k.A1.reachShort > 0.01).slice(0, 3)
+              .map(([k]) => `${k.free}: ${c.anat.violations(k.A1.angles).filter((x) => x[2] === 2).map((x) => `${x[0]} +${Math.round(x[3])}`).join(', ')}${k.A1.reachShort > 0.01 ? ` reach ${Math.round(100 * k.A1.reachShort)} cm too short` : ''}`) };
+          c.keyLog = null;
+        }
+        out.push({ seed, file: file.replace('.glb', ''), ...res, partial: !full, of: beta.length, minStamina: +low.toFixed(1), errCm: err, landCm: landed, trans });
       }
-      res = res || { ok: false, reason: full ? 'beta finished, top not reached' : `wall too hard (computer climber stuck at ${res0?.stuckY} m), path played` };
-      // Transition check (measured only, B5): can the body shift its weight with 3 contacts so that the free
-      // limb can reach its new hold? A' impossible = a joint > 5° beyond extreme (violations on the angles
-      // of the solution); extreme = beyond the norm + 5°; does not reach = joint of the free limb > 1 cm further than its
-      // length from the new hold (in A'; the body still moves on towards B while reaching)
-      let trans = null;
-      if (c.keyLog) {
-        const ks = c.keyLog.filter((k) => k.A1);
-        const lv = ks.map((k) => Math.max(0, ...c.anat.violations(k.A1.angles).map((x) => x[2])));
-        trans = { n: ks.length, impossible: lv.filter((x) => x === 2).length, extreme: lv.filter((x) => x === 1).length,
-          cantReach: ks.filter((k) => k.A1.reachShort > 0.01).length, failing: ks.filter((k) => k.A1.fails.length).length,
-          ms: ks.length ? +Math.max(...c.keyLog.map((k) => k.ms)).toFixed(0) : 0,
-          examples: ks.map((k, j) => [k, lv[j]]).filter(([k, l]) => l === 2 || k.A1.reachShort > 0.01).slice(0, 3)
-            .map(([k]) => `${k.free}: ${c.anat.violations(k.A1.angles).filter((x) => x[2] === 2).map((x) => `${x[0]} +${Math.round(x[3])}`).join(', ')}${k.A1.reachShort > 0.01 ? ` reach ${Math.round(100 * k.A1.reachShort)} cm too short` : ''}`) };
-        c.keyLog = null;
-      }
-      out.push({ seed, file: file.replace('.glb', ''), ...res, partial: !full, of: beta.length, minStamina: +low.toFixed(1), errCm: err, landCm: landed, trans });
+    } finally {
+      wall.dispose();
     }
   }
   return { s: +((performance.now() - t0) / 1000).toFixed(1), ok: `${out.filter((r) => r.ok).length}/${out.length}`,
@@ -185,35 +193,39 @@ export async function highFeet({ seeds = [1, 7, 9], files = ['Megan.glb', 'Sophi
   for (const seed of seeds) {
     const wall = createWall(scene, { mode: 'natural', seed });
     scene.remove(wall.group);
-    for (const file of files) {
-      await new Promise((res) => setTimeout(res, 0));
-      const c = await rig(file);
-      c.obstacles = wall.holds;
-      const beta = wall.betaFor(file) || wall.pathFor(file);
-      c.reset(wall.startFor(file));
-      const still = { x: 0, y: 0 };
-      const frame = (i) => {
-        c.update(dt, still);
-        for (const n of ['lf', 'rf']) {
-          if (!c.limbs[n].hold && !c.limbs[n].move) continue;
-          tot.frameCount++;
-          const H = wp(c.B[n][0]), K = wp(c.B[n][1]), A = wp(c.B[n][2]);
-          const above = A.y - H.y;
-          if (above <= 0) continue;
-          tot.top++;
-          const knee = K.clone().sub(H).normalize().angleTo(A.clone().sub(K).normalize()) * 180 / Math.PI;
-          if (knee < 90) { tot.karate++; if (tot.whereList.length < 10) tot.whereList.push(`${file.replace('.glb', '')} s${seed} move ${i} ${n} +${Math.round(above * 100)} cm knee ${Math.round(knee)}°`); }
-          if (above > tot.max) tot.max = above;
+    try {
+      for (const file of files) {
+        await new Promise((res) => setTimeout(res, 0));
+        const c = await rig(file);
+        c.obstacles = wall.holds;
+        const beta = wall.betaFor(file) || wall.pathFor(file);
+        c.reset(wall.startFor(file));
+        const still = { x: 0, y: 0 };
+        const frame = (i) => {
+          c.update(dt, still);
+          for (const n of ['lf', 'rf']) {
+            if (!c.limbs[n].hold && !c.limbs[n].move) continue;
+            tot.frameCount++;
+            const H = wp(c.B[n][0]), K = wp(c.B[n][1]), A = wp(c.B[n][2]);
+            const above = A.y - H.y;
+            if (above <= 0) continue;
+            tot.top++;
+            const knee = K.clone().sub(H).normalize().angleTo(A.clone().sub(K).normalize()) * 180 / Math.PI;
+            if (knee < 90) { tot.karate++; if (tot.whereList.length < 10) tot.whereList.push(`${file.replace('.glb', '')} s${seed} move ${i} ${n} +${Math.round(above * 100)} cm knee ${Math.round(knee)}°`); }
+            if (above > tot.max) tot.max = above;
+          }
+        };
+        for (let t = 0; t < settle; t += dt) frame(-1);
+        for (let i = 0; i < beta.length; i++) {
+          const [n, hold, wait] = beta[i];
+          if (!c.startMove(n, hold).ok) break;
+          for (let t = 0; c.limbs[n].move && t < 5; t += dt) frame(i);
+          for (let t = 0; t < (wait ?? settle); t += dt) frame(i);
+          if (c.state !== 'climbing') break;
         }
-      };
-      for (let t = 0; t < settle; t += dt) frame(-1);
-      for (let i = 0; i < beta.length; i++) {
-        const [n, hold, wait] = beta[i];
-        if (!c.startMove(n, hold).ok) break;
-        for (let t = 0; c.limbs[n].move && t < 5; t += dt) frame(i);
-        for (let t = 0; t < (wait ?? settle); t += dt) frame(i);
-        if (c.state !== 'climbing') break;
       }
+    } finally {
+      wall.dispose();
     }
   }
   return { frameCount: tot.frameCount, ankleAboveHipPct: +(100 * tot.top / tot.frameCount).toFixed(2), karateKick: tot.karate, maxCm: Math.round(tot.max * 100), whereList: tot.whereList };

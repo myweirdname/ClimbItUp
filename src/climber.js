@@ -208,4 +208,14 @@ export class Climber {
   setSelected(name) {
     this.selected = name;
   }
+
+  //marker geometry/material are created per Climber instance, not shared
+  dispose() {
+    if (this.marker) {
+      this.marker.parent?.remove(this.marker);
+      this.marker.geometry?.dispose();
+      this.marker.material?.dispose();
+      this.marker = null;
+    }
+  }
 }

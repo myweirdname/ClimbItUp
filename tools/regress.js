@@ -246,76 +246,81 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
   await pause();
   const T0 = performance.now();
   const stick = file === 'stick';
+  const own = !climber && stick;
   const c = climber || (stick ? new StickClimber(scene) : await RG.rig(file));
-  if (stick) c.root.visible = false;
-  c.obstacles = wall.holds;
-  const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));
-  if (!beta) return { file, errorMsg: 'no beta' };
-  const bones = [];
-  if (!stick) c.character.traverse((o) => { if (o.isBone) bones.push(o); });
-  const H = fnv(), v = new THREE.Vector3();
-  let h30 = null, frames = 0;
-  const S = self && !stick ? newSelf() : null;
-  const err = { hand: 0, foot: 0 }, landed = { hand: 0, foot: 0 }, errAt = { hand: null, foot: null }, landAt = { hand: null, foot: null };
-  const contact = (dst, atWhere, i) => {
-    if (!c.limbError || c.state !== 'climbing') return;
-    for (const m of LIMBS) {
-      const k = m[1] === 'h' ? 'hand' : 'foot', e = c.limbError(m) * 100;
-      if (e > dst[k]) { dst[k] = e; atWhere[k] = i; }
+  try {
+    if (stick) c.root.visible = false;
+    c.obstacles = wall.holds;
+    const full = wall.betaFor(file), beta = full || (wall.pathFor && wall.pathFor(file));
+    if (!beta) return { file, errorMsg: 'no beta' };
+    const bones = [];
+    if (!stick) c.character.traverse((o) => { if (o.isBone) bones.push(o); });
+    const H = fnv(), v = new THREE.Vector3();
+    let h30 = null, frames = 0;
+    const S = self && !stick ? newSelf() : null;
+    const err = { hand: 0, foot: 0 }, landed = { hand: 0, foot: 0 }, errAt = { hand: null, foot: null }, landAt = { hand: null, foot: null };
+    const contact = (dst, atWhere, i) => {
+      if (!c.limbError || c.state !== 'climbing') return;
+      for (const m of LIMBS) {
+        const k = m[1] === 'h' ? 'hand' : 'foot', e = c.limbError(m) * 100;
+        if (e > dst[k]) { dst[k] = e; atWhere[k] = i; }
+      }
+    };
+    const still = { x: 0, y: 0 };
+    const calls = [], waits = [];
+    let pushLeft = 0;
+    const step = (phase, i) => {
+      let k = 0;
+      const input = pushLeft > 0 ? push.input : still;
+      if (pushLeft > 0) pushLeft--;
+      do { const t0 = performance.now(); c.update(DT, input, BUDGET); calls.push(performance.now() - t0); k++; } while (c.frameJob);
+      if (k > 1) waits.push(k - 1); // (calls in which the body stood still because it was still computing)
+      frames++;
+      for (const b of bones) { b.getWorldPosition(v); H.mix(v.x); H.mix(v.y); H.mix(v.z); }
+      if (stick) for (const pt of Object.values(c.p)) { H.mix(pt.pos.x); H.mix(pt.pos.y); H.mix(pt.pos.z); } // stick figure: its points (PBD)
+      if (S) selfFrame(S, c, wall.holds, phase, i);
+      if (onFrame) onFrame(phase, i);
+    };
+    c.reset(wall.startFor(file));
+    for (let t = 0; t < FIRST_REST; t += DT) step('rest', -1);
+    const n = Math.min(beta.length, maxMoves), firstMs = [];
+    let refused = null, done = 0;
+    for (let i = 0; i < n; i++) {
+      const [limb, hold, wait] = beta[i];
+      const r = c.startMove(limb, hold);
+      if (!r.ok) { refused = { move: i, limbName: limb, reasonText: r.reason }; break; }
+      if (push && push.move === i) pushLeft = push.frames;
+      let first = true;
+      for (let t = 0; c.limbs[limb].move && t < 5; t += DT) {
+        const t0 = first ? performance.now() : 0;
+        step('move', i);
+        if (first) { firstMs.push(performance.now() - t0); first = false; }
+      }
+      let k = 0;
+      for (let t = 0; t < Math.max(wait ?? SETTLE, SETTLE); t += DT) {
+        step('rest', i);
+        if (++k === 12) contact(landed, landAt, i); // 0.4 s after setting down
+      }
+      contact(err, errAt, i); // end of the rest
+      done = i + 1;
+      if (i === N30 - 1) h30 = H.hex;
+      if (c.state !== 'climbing') break;
     }
-  };
-  const still = { x: 0, y: 0 };
-  const calls = [], waits = [];
-  let pushLeft = 0;
-  const step = (phase, i) => {
-    let k = 0;
-    const input = pushLeft > 0 ? push.input : still;
-    if (pushLeft > 0) pushLeft--;
-    do { const t0 = performance.now(); c.update(DT, input, BUDGET); calls.push(performance.now() - t0); k++; } while (c.frameJob);
-    if (k > 1) waits.push(k - 1); // (calls in which the body stood still because it was still computing)
-    frames++;
-    for (const b of bones) { b.getWorldPosition(v); H.mix(v.x); H.mix(v.y); H.mix(v.z); }
-    if (stick) for (const pt of Object.values(c.p)) { H.mix(pt.pos.x); H.mix(pt.pos.y); H.mix(pt.pos.z); } // stick figure: its points (PBD)
-    if (S) selfFrame(S, c, wall.holds, phase, i);
-    if (onFrame) onFrame(phase, i);
-  };
-  c.reset(wall.startFor(file));
-  for (let t = 0; t < FIRST_REST; t += DT) step('rest', -1);
-  const n = Math.min(beta.length, maxMoves), firstMs = [];
-  let refused = null, done = 0;
-  for (let i = 0; i < n; i++) {
-    const [limb, hold, wait] = beta[i];
-    const r = c.startMove(limb, hold);
-    if (!r.ok) { refused = { move: i, limbName: limb, reasonText: r.reason }; break; }
-    if (push && push.move === i) pushLeft = push.frames;
-    let first = true;
-    for (let t = 0; c.limbs[limb].move && t < 5; t += DT) {
-      const t0 = first ? performance.now() : 0;
-      step('move', i);
-      if (first) { firstMs.push(performance.now() - t0); first = false; }
-    }
-    let k = 0;
-    for (let t = 0; t < Math.max(wait ?? SETTLE, SETTLE); t += DT) {
-      step('rest', i);
-      if (++k === 12) contact(landed, landAt, i); // 0.4 s after setting down
-    }
-    contact(err, errAt, i); // end of the rest
-    done = i + 1;
-    if (i === N30 - 1) h30 = H.hex;
-    if (c.state !== 'climbing') break;
+    if (!h30) h30 = H.hex;
+    const top = c.state === 'top';
+    return {
+      file, ms: Math.round(performance.now() - T0), partial: !full, moveList: beta.length, played: done, frameCount: frames, h30, hAll: H.hex,
+      top, endState: c.state, refusals: refused, staminaLeft: r2(c.stamina),
+      contactCm: { hand: r3(err.hand), foot: r3(err.foot), atWhere: errAt }, landCm: { hand: r3(landed.hand), foot: r3(landed.foot), atWhere: landAt },
+      firstFrameMs: firstMs.length ? { p50: r2(quant(firstMs, 0.5)), max: r2(Math.max(...firstMs)), n: firstMs.length } : null,
+      perCallMs: { p50: r2(quant(calls, 0.5)), p99: r2(quant(calls, 0.99)), max: r2(Math.max(...calls)), n: calls.length, budget: BUDGET },
+      waitFramesAll: { n: waits.length, p50: quant(waits, 0.5), max: Math.max(0, ...waits) },
+      _firstMs: firstMs,
+      ownRange: S ? selfSummary(S) : null,
+    };
+  } finally {
+    if (own) c.dispose();
   }
-  if (!h30) h30 = H.hex;
-  const top = c.state === 'top';
-  return {
-    file, ms: Math.round(performance.now() - T0), partial: !full, moveList: beta.length, played: done, frameCount: frames, h30, hAll: H.hex,
-    top, endState: c.state, refusals: refused, staminaLeft: r2(c.stamina),
-    contactCm: { hand: r3(err.hand), foot: r3(err.foot), atWhere: errAt }, landCm: { hand: r3(landed.hand), foot: r3(landed.foot), atWhere: landAt },
-    firstFrameMs: firstMs.length ? { p50: r2(quant(firstMs, 0.5)), max: r2(Math.max(...firstMs)), n: firstMs.length } : null,
-    perCallMs: { p50: r2(quant(calls, 0.5)), p99: r2(quant(calls, 0.99)), max: r2(Math.max(...calls)), n: calls.length, budget: BUDGET },
-    waitFramesAll: { n: waits.length, p50: quant(waits, 0.5), max: Math.max(0, ...waits) },
-    _firstMs: firstMs,
-    ownRange: S ? selfSummary(S) : null,
-  };
 }
 
 // ---------- (c) pose audit via poseAudit (game.* replaced for a moment) ----------
@@ -356,36 +361,39 @@ export async function auditOne(file, wall, climber = null) {
 // a fresh object. Trace of the used object = row (b) seed 7 (it played seed 1 first).
 async function resetOne(file, wall, usedH30) {
   const fresh = new RigClimber(scene, file);
-  await fresh.loading;
-  const used = await RG.rig(file), start = wall.startFor(file);
-  used.obstacles = fresh.obstacles = wall.holds;
-  used.reset(start); fresh.reset(start);
-  const bonesOf = (c) => { const out = []; c.character.traverse((o) => { if (o.isBone) out.push(o); }); return out; };
-  const A = bonesOf(used), B = bonesOf(fresh);
-  let n = 0, ulp = 0, maxDeg = 0, maxPos = 0, maxQ = 0;
-  const names = [];
-  // the character itself (position and rotation): that was the cause of T1
-  const ca = used.character, cb = fresh.character;
-  if (!ca.position.equals(cb.position) || !ca.quaternion.equals(cb.quaternion)) { ulp++; names.push('character'); }
-  for (let i = 0; i < A.length; i++) {
-    const qa = A[i].quaternion, qb = B[i].quaternion;
-    const dq = Math.max(Math.abs(qa.x - qb.x), Math.abs(qa.y - qb.y), Math.abs(qa.z - qb.z), Math.abs(qa.w - qb.w));
-    const dp = A[i].position.distanceTo(B[i].position);
-    // Exact (ulp) vs. really different (> 1e-12). Until audit 2 step 2, after reset 12–14 bones (neck,
-    // head, arms) differed in the last decimal (±1e-15) for ALL characters and for Sophie that grew into another trace (T1). Cause: the position
-    // of the character (pose() adjusts it); reset now puts it back → the test is exact (ulp = 0).
-    if (dq > 0 || dp > 0) { ulp++; maxQ = Math.max(maxQ, dq, dp); }
-    if (dq > 1e-12 || dp > 1e-12) {
-      n++;
-      maxDeg = Math.max(maxDeg, 2 * Math.acos(Math.min(1, Math.abs(qa.dot(qb)))) * 180 / Math.PI);
-      maxPos = Math.max(maxPos, dp);
-      if (names.length < 6) names.push(A[i].name.replace(/^mixamorig\d*:?/, ''));
+  try {
+    await fresh.loading;
+    const used = await RG.rig(file), start = wall.startFor(file);
+    used.obstacles = fresh.obstacles = wall.holds;
+    used.reset(start); fresh.reset(start);
+    const bonesOf = (c) => { const out = []; c.character.traverse((o) => { if (o.isBone) out.push(o); }); return out; };
+    const A = bonesOf(used), B = bonesOf(fresh);
+    let n = 0, ulp = 0, maxDeg = 0, maxPos = 0, maxQ = 0;
+    const names = [];
+    // the character itself (position and rotation): that was the cause of T1
+    const ca = used.character, cb = fresh.character;
+    if (!ca.position.equals(cb.position) || !ca.quaternion.equals(cb.quaternion)) { ulp++; names.push('character'); }
+    for (let i = 0; i < A.length; i++) {
+      const qa = A[i].quaternion, qb = B[i].quaternion;
+      const dq = Math.max(Math.abs(qa.x - qb.x), Math.abs(qa.y - qb.y), Math.abs(qa.z - qb.z), Math.abs(qa.w - qb.w));
+      const dp = A[i].position.distanceTo(B[i].position);
+      // Exact (ulp) vs. really different (> 1e-12). Until audit 2 step 2, after reset 12–14 bones (neck,
+      // head, arms) differed in the last decimal (±1e-15) for ALL characters and for Sophie that grew into another trace (T1). Cause: the position
+      // of the character (pose() adjusts it); reset now puts it back → the test is exact (ulp = 0).
+      if (dq > 0 || dp > 0) { ulp++; maxQ = Math.max(maxQ, dq, dp); }
+      if (dq > 1e-12 || dp > 1e-12) {
+        n++;
+        maxDeg = Math.max(maxDeg, 2 * Math.acos(Math.min(1, Math.abs(qa.dot(qb)))) * 180 / Math.PI);
+        maxPos = Math.max(maxPos, dp);
+        if (names.length < 6) names.push(A[i].name.replace(/^mixamorig\d*:?/, ''));
+      }
     }
+    const p = await playOne(file, wall, { maxMoves: N30, self: false, climber: fresh });
+    return { nBones: A.length, differing: n, ulp, maxGraden: +maxDeg.toPrecision(3), maxQ: +maxQ.toPrecision(3), maxPosM: +maxPos.toPrecision(3), whichBones: names,
+      freshH30: p.h30, reusedH30: usedH30, sameTrace: p.h30 === usedH30 };
+  } finally {
+    fresh.dispose();
   }
-  const p = await playOne(file, wall, { maxMoves: N30, self: false, climber: fresh });
-  scene.remove(fresh.root || fresh.character);
-  return { nBones: A.length, differing: n, ulp, maxGraden: +maxDeg.toPrecision(3), maxQ: +maxQ.toPrecision(3), maxPosM: +maxPos.toPrecision(3), whichBones: names,
-    freshH30: p.h30, reusedH30: usedH30, sameTrace: p.h30 === usedH30 };
 }
 
 // ---------- (h) arrows during a move (audit 2, T2) ----------
@@ -421,12 +429,22 @@ async function arrowsOne(wall) {
     g.wall = wall;
     const p = await playOne(P.file, wall, { maxMoves: P.move + 1 + P.after, self: false, climber: c, push: P, onFrame });
     return { ...m, trace: p.hAll, played: p.played, refusals: p.refusals };
-  } finally { Object.assign(g, keep); scene.remove(c.root || c.character); }
+  } finally { Object.assign(g, keep); c.dispose(); }
+}
+
+function assertNotHall(fnName) {
+  const wallParam = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('wall') : null;
+  if (wallParam === 'hall' || (typeof window !== 'undefined' && window.game?.isHall)) {
+    const msg = `${fnName}() refused: this page is loaded with ?wall=hall (global wallShape is set to the hall blocks, which corrupts natural-wall tests). Open http://localhost:8123/ without ?wall=hall and run it there.`;
+    say(msg);
+    throw new Error(msg);
+  }
 }
 
 // ---------- Full run ----------
 export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit = AUDIT_CHARS, selfSeeds = [7], compareTo = 'saved',
   resetCheck = true, arrows = true, tilt = true, hall = true, auditSeeds = AUDIT_SEEDS } = {}) {
+  assertNotHall('R.run');
   const T0 = performance.now();
   const res = { version: VERSION, ua: navigator.userAgent, date: new Date().toISOString(), seeds };
   // (a)
@@ -439,57 +457,62 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
     res.s = r2((performance.now() - T0) / 1000);
     return finish(res, compareTo);
   }
-  const W = await walls(seeds);
-  res.wallBuildMs = Object.fromEntries(seeds.map((s) => [s, W[s].info.ms]));
-  res.wallAt = Object.fromEntries(seeds.map((s) => [s, W[s].info.fillers]));
-  // repeatability: first Erika seed 7, 30 moves, separately; later again in the full series
-  if (W[7] && files.includes('ErikaArcher.glb')) {
-    say('repeatable? Erika seed 7, 30 moves');
-    const q = await playOne('ErikaArcher.glb', W[7], { maxMoves: N30, self: false });
-    res.repeatRun = { firstRun: q.h30 };
-  }
-  // (b) (d) (e) (f)
-  res.gameRuns = {};
-  const allFirst = {};
-  for (const seed of seeds) for (const f of files) {
-    say(`playback ${short(f)} seed ${seed}`);
-    const p = await playOne(f, W[seed], { self: selfSeeds.includes(seed) });
-    (allFirst[f] ||= []).push(...(p._firstMs || []));
-    delete p._firstMs;
-    res.gameRuns[`${f}|${seed}`] = p;
-  }
-  if (res.repeatRun) res.repeatRun.later = res.gameRuns['ErikaArcher.glb|7'].h30;
-  res.firstFrame = Object.fromEntries(Object.entries(allFirst).filter(([, xs]) => xs.length)
-    .map(([f, xs]) => [f, { p50: r2(quant(xs, 0.5)), p90: r2(quant(xs, 0.9)), max: r2(Math.max(...xs)), n: xs.length }]));
-  // (c)
-  const TM = performance.now();
-  // (key: character for seed 7 – like the baseline –, `character|seed` for the other seeds; walls that (b) did not build,
-  // added here)
-  res.poseAuditRes = {};
-  res.poseAuditSeeds = auditSeeds;
-  Object.assign(W, await walls(auditSeeds.filter((s) => !W[s])));
-  for (const seed of [...auditSeeds].sort((a, b) => (b === 7) - (a === 7) || a - b)) for (const f of audit) {
-    say(`audit ${short(f)} seed ${seed}`);
-    await pause();
-    res.poseAuditRes[seed === 7 ? f : `${f}|${seed}`] = await auditOne(f, W[seed]);
-  }
-  res.poseAuditS = Math.round((performance.now() - TM) / 1000);
-  // (g)
-  if (W[7] && resetCheck) {
-    res.reset = {};
-    for (const f of files.filter((x) => x !== 'stick')) {
-      const used = res.gameRuns[`${f}|7`];
-      if (!used) continue;
-      say(`reset = fresh? ${short(f)}`);
-      await pause();
-      res.reset[f] = await resetOne(f, W[7], used.h30);
+  const W = {};
+  try {
+    Object.assign(W, await walls(seeds));
+    res.wallBuildMs = Object.fromEntries(seeds.map((s) => [s, W[s].info.ms]));
+    res.wallAt = Object.fromEntries(seeds.map((s) => [s, W[s].info.fillers]));
+    // repeatability: first Erika seed 7, 30 moves, separately; later again in the full series
+    if (W[7] && files.includes('ErikaArcher.glb')) {
+      say('repeatable? Erika seed 7, 30 moves');
+      const q = await playOne('ErikaArcher.glb', W[7], { maxMoves: N30, self: false });
+      res.repeatRun = { firstRun: q.h30 };
     }
-  }
-  // (h)
-  if (W[ARROW.seed] && arrows) {
-    say(`arrows during move ${ARROW.move} (${short(ARROW.file)} seed ${ARROW.seed})`);
-    await pause();
-    res.arrow = await arrowsOne(W[ARROW.seed]);
+    // (b) (d) (e) (f)
+    res.gameRuns = {};
+    const allFirst = {};
+    for (const seed of seeds) for (const f of files) {
+      say(`playback ${short(f)} seed ${seed}`);
+      const p = await playOne(f, W[seed], { self: selfSeeds.includes(seed) });
+      (allFirst[f] ||= []).push(...(p._firstMs || []));
+      delete p._firstMs;
+      res.gameRuns[`${f}|${seed}`] = p;
+    }
+    if (res.repeatRun) res.repeatRun.later = res.gameRuns['ErikaArcher.glb|7'].h30;
+    res.firstFrame = Object.fromEntries(Object.entries(allFirst).filter(([, xs]) => xs.length)
+      .map(([f, xs]) => [f, { p50: r2(quant(xs, 0.5)), p90: r2(quant(xs, 0.9)), max: r2(Math.max(...xs)), n: xs.length }]));
+    // (c)
+    const TM = performance.now();
+    // (key: character for seed 7 – like the baseline –, `character|seed` for the other seeds; walls that (b) did not build,
+    // added here)
+    res.poseAuditRes = {};
+    res.poseAuditSeeds = auditSeeds;
+    Object.assign(W, await walls(auditSeeds.filter((s) => !W[s])));
+    for (const seed of [...auditSeeds].sort((a, b) => (b === 7) - (a === 7) || a - b)) for (const f of audit) {
+      say(`audit ${short(f)} seed ${seed}`);
+      await pause();
+      res.poseAuditRes[seed === 7 ? f : `${f}|${seed}`] = await auditOne(f, W[seed]);
+    }
+    res.poseAuditS = Math.round((performance.now() - TM) / 1000);
+    // (g)
+    if (W[7] && resetCheck) {
+      res.reset = {};
+      for (const f of files.filter((x) => x !== 'stick')) {
+        const used = res.gameRuns[`${f}|7`];
+        if (!used) continue;
+        say(`reset = fresh? ${short(f)}`);
+        await pause();
+        res.reset[f] = await resetOne(f, W[7], used.h30);
+      }
+    }
+    // (h)
+    if (W[ARROW.seed] && arrows) {
+      say(`arrows during move ${ARROW.move} (${short(ARROW.file)} seed ${ARROW.seed})`);
+      await pause();
+      res.arrow = await arrowsOne(W[ARROW.seed]);
+    }
+  } finally {
+    for (const w of Object.values(W)) w.dispose();
   }
   // (i)
   if (tilt) {
@@ -511,6 +534,7 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
 
 // Quick: golden poses + trace Erika seed 7 (30 moves), compared with the baseline
 export async function quick() {
+  assertNotHall('R.quick');
   const T0 = performance.now();
   const res = { version: VERSION, ua: navigator.userAgent, date: new Date().toISOString(), quickRun: true };
   say('golden poses');
@@ -518,9 +542,13 @@ export async function quick() {
   res.golden = { ok: g.ok, perCharacter: g.perCharacter };
   if (g.ok) {
     const W = await walls([7]);
-    say('trace Erika seed 7, 30 moves');
-    const p = await playOne('ErikaArcher.glb', W[7], { maxMoves: N30, self: false });
-    res.quickTrace = { file: 'ErikaArcher.glb', seed: 7, h30: p.h30 };
+    try {
+      say('trace Erika seed 7, 30 moves');
+      const p = await playOne('ErikaArcher.glb', W[7], { maxMoves: N30, self: false });
+      res.quickTrace = { file: 'ErikaArcher.glb', seed: 7, h30: p.h30 };
+    } finally {
+      for (const w of Object.values(W)) w.dispose();
+    }
   } else res.stop = 'golden poses';
   res.s = r2((performance.now() - T0) / 1000);
   say(`quick done in ${res.s} s`);

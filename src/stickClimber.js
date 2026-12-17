@@ -413,4 +413,22 @@ export class StickClimber extends Climber {
       this.marker.position.copy(p[LIMB_P[this.selected].end].pos).add(V(0, 0, 0.06));
     } else this.marker.visible = false;
   }
+
+  // All geometries/materials in this.root are created per StickClimber instance in buildMesh()
+  dispose() {
+    super.dispose();
+    if (this.root) {
+      this.root.parent?.remove(this.root);
+      const geos = new Set(), mats = new Set();
+      this.root.traverse((o) => {
+        if (!o.isMesh) return;
+        if (o.geometry) geos.add(o.geometry);
+        const ms = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of ms) if (m) mats.add(m);
+      });
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+      this.root = null;
+    }
+  }
 }

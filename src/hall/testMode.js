@@ -16,8 +16,13 @@ import { LIMBS, isHand } from '../rules.js';
 const SANITY = /already moving|Already on that hold|Your foot is there|Your hand is there/;
 
 export function enableTestMode(c) {
-  const check = c.check.bind(c), startMove = c.startMove.bind(c), updateStamina = c.updateStamina.bind(c);
+  const check = c.check.bind(c), startMove = c.startMove.bind(c), updateStamina = c.updateStamina.bind(c), reset = c.reset.bind(c);
   const T = (c.testMode = { notes: [], falls: [] });
+  c.reset = (start) => {
+    T.notes.length = 0;
+    T.falls.length = 0;
+    return reset(start);
+  };
   c.check = (name, hold) => {
     if (c.state !== 'climbing') return { ok: false, reason: '' };
     let rule;

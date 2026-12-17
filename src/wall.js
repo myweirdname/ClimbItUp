@@ -111,14 +111,14 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
-  scene.add(ground);
+  group.add(ground);
   const pad = new THREE.Mesh(
     new THREE.BoxGeometry(3, 0.12, 1.2),
     new THREE.MeshStandardMaterial({ color: 0x2b3a55, roughness: 0.8 })
   );
   pad.position.set(0, 0.06, 0.75);
   pad.receiveShadow = true;
-  scene.add(pad);
+  group.add(pad);
 
   // Some loose boulders as scenery
   const rockMat = new THREE.MeshStandardMaterial({ color: 0x81776f, roughness: 1, flatShading: true });
@@ -129,7 +129,7 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     rock.position.set(side * (W / 2 + r * 0.6 + rand() * 2), r * 0.6 + rand() * (H * 0.7), -0.5 - rand() * 2);
     rock.rotation.set(rand() * 3, rand() * 3, rand() * 3);
     rock.castShadow = rock.receiveShadow = true;
-    scene.add(rock);
+    group.add(rock);
   }
 
   // --- Holds: one colour per route (like in a climbing gym); the shape shows the hold type ---
@@ -147,6 +147,20 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     holds.push(hold);
     return hold;
   }
+
+  // All geometries and materials in `group` are created per createWall() call (only rockMat is shared across the 14 rocks of this wall).
+  const dispose = () => {
+    group.parent?.remove(group);
+    const geos = new Set(), mats = new Set();
+    group.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.geometry) geos.add(o.geometry);
+      const ms = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of ms) if (m) mats.add(m);
+    });
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
+  };
 
   if (mode === 'natural') {
     // The very first wall (seed 7) or another seed; then checked and filled in where needed,
@@ -177,6 +191,7 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
       resultFor: (key) => { fix.measure(key); return fix.report.find((r) => r.keys.includes(key)); },
       // ms = making the wall + reference body (without measuring the other characters); report fills up as measuring happens
       info: { fillers: fix.fillers, ms, report: fix.report, measureAll: () => { fix.measureAll(); return fix.report; } },
+      dispose,
     };
   }
 
@@ -199,5 +214,6 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
   return {
     mode, seed, group, holds, routes, start: routes[0].start, top: routes[0].top,
     startFor: () => routes[0].start, betaFor: () => null, info: {},
+    dispose,
   };
 }
