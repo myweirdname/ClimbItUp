@@ -31,7 +31,9 @@ const DT = 1 / 30, SETTLE = 0.8, FIRST_REST = 1;
 const scene = new THREE.Scene();
 export let progress = '';
 const say = (s) => { progress = s; console.log('[tilt]', s); };
-const pause = () => new Promise((r) => setTimeout(r, 0));
+// Let the page breathe without a timer: setTimeout in a hidden tab is throttled to ≥ 1 s and later to once a minute (Chrome
+// "intensive throttling"); a MessageChannel message is not (step 0a: the regression test stood still for 1.5 h with a hidden window).
+const pause = () => new Promise((r) => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(); ch.port2.postMessage(0); });
 
 // The wall rotated by Q: holds (position, mesh, hold frame, rotation about the normal), beta and start on the new holds
 export function tiltWall(w, Q) {

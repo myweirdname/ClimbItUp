@@ -69,10 +69,12 @@ export class RigClimber extends Climber {
     this.safetyNow = 0;    // how many limbs the safety net corrected this frame (pose audit)
     this.safetyFallback = 0; // of which without a pose that is both free and within the human range (wallSafe)
     this.keyPlan = null;   // planned transition (planKeys)
-    // At most this much time (ms, clock) for the extra wall attempts of one new stance (solveStanceNowGen); after that the best
-    // so far wins and the per-frame safety net catches the rest. Generous by default (10 s = practically no limit), can be set with ?tries=
-    // (seconds) to try on a phone. Never reaches the limit in the tests → trace unchanged.
-    this.wallTryLimit = 10000;
+    // At most this many extra wall attempts for one new stance (solveStanceNowGen); after that the best so far wins and the
+    // per-frame safety net catches the rest. A NUMBER OF ATTEMPTS, not a clock time: with a clock the choice depended on the speed of
+    // the computer and on a hidden/throttled tab (Gemini review §1.4). 60 ≈ the former 10 s on the development PC (step 0a, 2026-12-18:
+    // one attempt p50 84 ms / p90 163 ms / max 248 ms → 10 s / p90 ≈ 60); the list holds at most 9 attempts, so 60 is a guard only.
+    // Can be set with ?tries= (number) to try on a phone.
+    this.wallTryLimit = 60;
     // Evaluations per technique for the stance search (stance.js solveStanceGen). Default 45; Infinity = until converged
     // (hall step b0: moves every stance, not yet the default). Can be set in the debug screen or with ?search= (0 = until done).
     this.stanceBudget = 45;
@@ -627,7 +629,7 @@ export class RigClimber extends Climber {
       let done = 0, stopped = false;
       for (const t of tries) {
         if (best.kp.wallMiss <= 0 && over(best.kp) <= 0 && !(best.kp.jam > 0)) break;
-        if (performance.now() - tStart >= this.wallTryLimit) { stopped = true; break; }
+        if (done >= this.wallTryLimit) { stopped = true; break; }
         done++;
         // (slower: same stance, the weight shift takes t.slow times as long; the clock of the move just keeps running)
         // (without A': there is no intermediate pose to go to, so no waiting phase either – the free limb departs now and reaches

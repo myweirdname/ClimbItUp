@@ -145,8 +145,12 @@ export function speed({ n = 20000 } = {}) {
   return out;
 }
 
-// Row (j): all problems (or `ids`), per character in FILES; anchor; speed
-export async function run({ files = FILES, ids = null, audit = true, say = () => {} } = {}) {
+// The 18 problems of the row (fixed list, step 0a): problems added to the hall later (e.g. for the stance catalogue, step 0b)
+// do not shift the row of the regression test. ids = null → every problem of the hall.
+export const ROW_IDS = ['slab-1', 'slab-2', 'vert-1', 'vert-2', 'over20-1', 'over20-2', 'over40-1', 'over40-2', 'roof-1', 'roof-2',
+  'kink-1', 'kink-2', 'corner-1', 'corner-2', 'vol-1', 'vol-2', 'arete-1', 'arete-2'];
+// Row (j): the problems of ROW_IDS (or `ids`), per character in FILES; anchor; speed
+export async function run({ files = FILES, ids = ROW_IDS, audit = true, say = () => {} } = {}) {
   const H = getHall(), out = { problems: {}, anchor: null, speed: null };
   for (const file of files) for (const p of H.problems) {
     if (ids && !ids.includes(p.id)) continue;

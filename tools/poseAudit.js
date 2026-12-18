@@ -74,13 +74,18 @@ export function measure(c, prevQ, prevHip) {
   // Collisions: which body part sticks deepest into a hold or the wall (cm)
   const holds = game.wall.holds;
   let thruHold = 0, thruWall = 0, holdPart = '', wallPart = '';
+  const partWall = {}, partHold = {}; // per body part (bodySegments name): deepest wall / hold depth this frame (m) – trend (step 0a)
   for (const [name, a, b, r, limb] of bodySegments(B)) {
     const l = limb && c.limbs[limb];
     const skip = l ? [l.hold, l.move && l.move.hold, l.move && l.move.fromHold].filter(Boolean) : null;
     const p = penetration(a, b, r, holds, skip);
     if (p.hold > thruHold) { thruHold = p.hold; holdPart = name; }
     if (p.wall > thruWall) { thruWall = p.wall; wallPart = name; }
+    if (p.wall > (partWall[name] || 0)) partWall[name] = p.wall;
+    if (p.hold > (partHold[name] || 0)) partHold[name] = p.hold;
   }
+  out.partWall = partWall;
+  out.partHold = partHold;
   out.thruHold = thruHold;
   out.thruWall = thruWall;
   out.holdPart = holdPart;
@@ -107,6 +112,15 @@ export function measure(c, prevQ, prevHip) {
     out.feetShared = !!c.limbs.lf.hold && c.limbs.lf.hold === c.limbs.rf.hold;
     out.armLegAx = armLeg;
     out.armArmAx = segSeg(fa[0][0], fa[0][1], fa[1][0], fa[1][1]);
+    // own body through itself, per pair of segment names (trend, step 0a): SELF_AX − axis distance (m) when the axes come closer than
+    // SELF_AX – the same measure as the severity below and the counts legThroughLeg/forearmThroughThigh/forearms. (Not the overlap of
+    // the sausages: the two thigh sausages always overlap near the pelvis, that is anatomy, not an error.)
+    const LN = ['thigh', 'shin', 'foot'], selfPen = {};
+    const add = (k, d) => { const p = SELF_AX - d; if (p > (selfPen[k] || 0)) selfPen[k] = p; };
+    if (!out.feetShared) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) add([LN[i], LN[j]].sort().join('|'), segSeg(ls[i][0], ls[i][1], rs[j][0], rs[j][1]));
+    for (const a of fa) for (const t of [[L[0], L[1]], [Rr[0], Rr[1]]]) add('forearm|thigh', segSeg(a[0], a[1], t[0], t[1]));
+    add('forearm|forearm', out.armArmAx);
+    out.selfPen = selfPen;
   }
   // Torso backward: angle of hip→chest relative to vertical, backward (away from the wall) positive
   // (away from the wall = stance frame n, vertical = gravity; natural wall: z and y)
@@ -216,7 +230,9 @@ const charKey = () => game.charFile;
 
 // Play the beta as in the game (same steps as replayBeta), without rendering. onFrame(phase, move, frameNo) after
 // every frame; onStance(move) at the end of every rest phase (= a stance of the beta).
-function play(c, beta, { dt, settle, maxMoves }, onFrame, onStance) {
+// timing (optional object): the longest move in clock time (ms, move + rest after it, incl. the measurements) – hard row of the
+// regression test (step 0a: a move that takes far too long = a loop that hardly ends).
+function play(c, beta, { dt, settle, maxMoves }, onFrame, onStance, timing = null) {
   const still = { x: 0, y: 0 };
   let f = 0;
   const step = (phase, i) => { c.update(dt, still); onFrame(phase, i, f++); };
@@ -225,9 +241,11 @@ function play(c, beta, { dt, settle, maxMoves }, onFrame, onStance) {
   const n = Math.min(beta.length, maxMoves);
   for (let i = 0; i < n; i++) {
     const [limb, hold, wait] = beta[i];
+    const t0 = performance.now();
     if (!c.startMove(limb, hold).ok) break;
     for (let t = 0; c.limbs[limb].move && t < 5; t += dt) step('move', i);
     for (let t = 0; t < Math.max(wait ?? settle, settle); t += dt) step('rest', i);
+    if (timing) { const ms = performance.now() - t0; if (ms > timing.moveMsMax) Object.assign(timing, { moveMsMax: Math.round(ms), moveMsAt: i }); }
     if (onStance) onStance(i);
     if (c.state !== 'climbing') break;
   }
@@ -282,8 +300,42 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   const sw = {}; // per limb: previous direction, accumulated rotation (+/−), largest excursion per side
   let rot2 = null, rot1 = null, jumps = 0, jumpMax = 0;
   const jumpAt = [];
+  // Raw numbers for the trend of the regression test (step 0a, tools/regressTrend.js weights them with the mass fraction of the
+  // segment, de Leva 1996): per joint degrees beyond the norm × duration (°·s, left and right together), per body part depth beyond
+  // TOUCH into the wall / beyond 1 cm into a hold × duration (cm·s), per pair of own segments overlap × duration (cm·s), per bone the
+  // degrees of real jumps; frame counts for the hard rows (impossible, wall/hold > TOUCH); safety nets per new transition plan.
+  const trend = { degS: {}, wallCmS: {}, holdCmS: {}, selfCmS: {}, jumpDeg: {},
+    frames: { rest: 0, move: 0 }, impossible: { rest: 0, move: 0 }, wallFrames: { rest: 0, move: 0 }, holdFrames: { rest: 0, move: 0 },
+    holdDeep: { cm: 0, move: null, part: '' }, wallDeep: { cm: 0, move: null, part: '' }, impAt: [],
+    nets: { safety: 0, fallback: 0, push: 0, clavicle: 0, steeper: 0, plans: 0, triesDone: 0, tryStop: 0, jam: 0 } };
+  let lastKp = null;
+  const addTo = (o, k, x) => { if (x > 0) o[k] = (o[k] || 0) + x; };
   const onFrame = (phase, i, fno) => {
     const { m, q } = measure(c, prev, prevHip);
+    {
+      const T = trend;
+      T.frames[phase]++;
+      for (const [name, over] of m.rom) addTo(T.degS, name.replace(/^(lh|rh|lf|rf)\./, ''), over * dt);
+      if (m.rom.some((x) => x[2] === 2)) { T.impossible[phase]++; if (T.impAt.length < 12 && !T.impAt.includes(i)) T.impAt.push(i); }
+      for (const [k, d] of Object.entries(m.partWall)) addTo(T.wallCmS, k, (d - TOUCH) * 100 * dt);
+      for (const [k, d] of Object.entries(m.partHold)) addTo(T.holdCmS, k, (d - TOUCH) * 100 * dt);
+      for (const [k, d] of Object.entries(m.selfPen)) addTo(T.selfCmS, k, d * 100 * dt);
+      if (m.thruWall > TOUCH) { T.wallFrames[phase]++; if (100 * (m.thruWall - TOUCH) > T.wallDeep.cm) T.wallDeep = { cm: +(100 * (m.thruWall - TOUCH)).toFixed(2), move: i, part: m.wallPart }; }
+      if (m.thruHold > TOUCH) { T.holdFrames[phase]++; if (100 * (m.thruHold - TOUCH) > T.holdDeep.cm) T.holdDeep = { cm: +(100 * (m.thruHold - TOUCH)).toFixed(2), move: i, part: m.holdPart }; }
+      const N = T.nets;
+      if (m.safety) N.safety++;
+      if (m.safetyFb) N.fallback++;
+      if (m.push > 0) N.push++;
+      if (m.clav > 0.01) N.clavicle++;
+      if (m.steep > 0) N.steeper++;
+      const kp = c.keyPlan;
+      if (kp && kp !== lastKp) { // a new transition plan (planKeys) – extra wall attempts and jams are counted once per plan
+        lastKp = kp; N.plans++;
+        N.triesDone += kp.wallTriesDone || 0;
+        if (kp.wallTryStop) N.tryStop++;
+        if (kp.jam > 0) N.jam++;
+      }
+    }
     lastF = fno;
     prev = q;
     prevHip = { pos: m.hipPos, vel: m.hipVel };
@@ -318,7 +370,10 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
     pelPrev = m.pelYaw;
     const r0 = m.boneRot;
     if (rot2 && rot1 && r0) rot1.forEach((x, b) => {
-      if (x > 15 && x > 2 * Math.max(rot2[b], r0[b])) { jumps++; jumpMax = Math.max(jumpMax, x); if (jumpAt.length < 12) jumpAt.push(`${i}:${Math.round(x)}:${BONE_NAMES[b]}`); }
+      if (x > 15 && x > 2 * Math.max(rot2[b], r0[b])) {
+        jumps++; jumpMax = Math.max(jumpMax, x); if (jumpAt.length < 12) jumpAt.push(`${i}:${Math.round(x)}:${BONE_NAMES[b]}`);
+        addTo(trend.jumpDeg, BONE_NAMES[b].replace(/^(lh|rh|lf|rf)\./, ''), x);
+      }
     });
     rot2 = rot1; rot1 = r0;
     const t = tally[phase];
@@ -423,7 +478,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       if (miss > 30) foot.deviationOver30[v]++;
     }
   };
-  const frames = play(c, beta, { dt, settle, maxMoves }, onFrame, onStance);
+  const timing = { moveMsMax: 0, moveMsAt: null };
+  const frames = play(c, beta, { dt, settle, maxMoves }, onFrame, onStance, timing);
+  Object.assign(trend, timing);
   for (const v of Object.keys(foot.overall)) foot.deviationAvg[v] = Math.round(foot.deviationAvg[v] / Math.max(foot.overall[v], 1));
   const pct = (t) => Object.fromEntries(Object.keys(CHECKS).map((k) => [k, +(100 * t[k] / Math.max(t.frames, 1)).toFixed(1)]));
   // per joint: % of frames beyond the norm (rest/move), of which beyond extreme, worst degrees, example moves
@@ -457,8 +514,9 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       .map((z) => `move ${z.move} ${z.limbName} ${z.techBefore}→${z.techAfter}: impossible ${z.moveImp}/${z.moveFrames} move, ${z.restImp} rest; flip ${z.flipCount}, back ${z.turnBack}`),
   };
   for (const e of Object.values(penetrations)) { e.cms = +e.cms.toFixed(2); e.deepestCm = +e.deepestCm.toFixed(2); }
+  for (const k of ['degS', 'wallCmS', 'holdCmS', 'selfCmS', 'jumpDeg']) for (const [n, x] of Object.entries(trend[k])) trend[k][n] = +x.toFixed(3);
   return {
-    characterName: key, golden, frameCount: frames, rest: pct(tally.rest), move: pct(tally.move), severity, penetrations,
+    characterName: key, golden, frameCount: frames, trend, rest: pct(tally.rest), move: pct(tally.move), severity, penetrations,
     stanceStats: { nTotal: stances.n, impossiblePct: +(100 * stances.impossible / Math.max(stances.n, 1)).toFixed(1),
       extremePct: +(100 * stances.extreme / Math.max(stances.n, 1)).toFixed(1), flexibility: L,
       beyondOwnPct: +(100 * stances.ownRange / Math.max(stances.n, 1)).toFixed(1),

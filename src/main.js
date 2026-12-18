@@ -99,17 +99,17 @@ let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.r
 let routeOnly = hasRoutes; // like bouldering: only holds of your own route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
 const climber = charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
-// Limit on the extra wall attempts per stance (RigClimber.wallTryLimit, default 10 s): choice in the debug screen, remembered via
-// ?tries= (seconds)
-if (params.get('tries') && climber.wallTryLimit != null) climber.wallTryLimit = 1000 * +params.get('tries');
+// Limit on the extra wall attempts per stance (RigClimber.wallTryLimit, a number of attempts, default 60): choice in the debug
+// screen, remembered via ?tries= (number of attempts)
+if (params.get('tries') && climber.wallTryLimit != null) climber.wallTryLimit = Math.max(0, Math.round(+params.get('tries')) || 0);
 const tryLimitSel = document.getElementById('tryLimit');
 if (tryLimitSel && climber.wallTryLimit != null) {
-  const cur = climber.wallTryLimit / 1000;
-  const opts = [0, 0.1, 0.25, 0.5, 1, 2, 5, 10];
+  const cur = climber.wallTryLimit;
+  const opts = [0, 1, 2, 3, 5, 10, 20, 60];
   if (!opts.includes(cur)) opts.push(cur), opts.sort((a, b) => a - b);
-  for (const s of opts) tryLimitSel.add(new Option(s === 0 ? '0 (none)' : `${s} s`, s, false, s === cur));
+  for (const s of opts) tryLimitSel.add(new Option(s === 0 ? '0 (none)' : `${s} ${s === 1 ? 'try' : 'tries'}`, s, false, s === cur));
   tryLimitSel.onchange = () => {
-    climber.wallTryLimit = 1000 * +tryLimitSel.value;
+    climber.wallTryLimit = +tryLimitSel.value;
     params.set('tries', tryLimitSel.value);
     history.replaceState(null, '', '?' + params);
   };

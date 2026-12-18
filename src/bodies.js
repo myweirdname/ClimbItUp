@@ -25,6 +25,21 @@ export const BODIES = {
 // key (file) per body: the game rules use it to look up the reachability map (reach.js)
 for (const [key, b] of Object.entries(BODIES)) b.key = key;
 
+// Mass (kg), height (m) and sex per body – for body/mass.js and body/strength.js (step 0c: a measure only, the game does not use
+// them yet). Height = measured on the model (T-pose, bone HeadTop_End × 0.01 as in rigClimber; Ninja has no such bone → height of
+// the mesh box). X Bot = test dummy with Erika's skeleton → Erika's values. Stick figure: 1.80 m (ASSUMPTION).
+// Mass = BMI × height², BMI of climbers: women 21.1 (Baláš 2014, J Hum Kinet 44:75: intermediate female climbers 57.4 kg / 1.65 m),
+// men 22.4 (Vereide 2022, Front Sports Act Living 4:888061: advanced male climbers 72.5 kg / 1.801 m), child 16.5 (ASSUMPTION:
+// ~median at 10 years). Sex from the character's appearance (ASSUMPTION for the stick figure: male).
+const BMI = { female: 21.1, male: 22.4, child: 16.5 };
+const PHYS = {
+  'Megan.glb': [1.746, 'female'], 'Sophie.glb': [1.763, 'female'], 'ErikaArcher.glb': [1.777, 'female'], 'Ninja.glb': [1.752, 'male'],
+  'Amy.glb': [1.429, 'female', 'child'], 'XBot.glb': [1.777, 'female'], stick: [1.80, 'male'],
+};
+for (const [key, [height, sex, group]] of Object.entries(PHYS)) {
+  Object.assign(BODIES[key], { height, sex, mass: +(BMI[group || sex] * height * height).toFixed(1) });
+}
+
 // Reference body of the natural wall (decision B4, 2026-12-05): holds are added to the wall until THIS
 // body reaches the top; the characters themselves are only measured and reported (RPG: one fixed wall, characters differ
 // in whether and how they climb it). Average measurements of the adult bodies: Megan, Sophie, Erika Archer, Ninja
@@ -35,6 +50,8 @@ const mean = (f) => ADULTS.reduce((s, k) => s + f(BODIES[k]), 0) / ADULTS.length
 export const REFERENCE = body(mean((b) => b.off.rh.x), mean((b) => b.off.rh.y), mean((b) => b.off.rf.x), mean((b) => b.off.rf.y),
   mean((b) => b.len.lh), mean((b) => b.len.lf));
 REFERENCE.key = 'average';
+// (mass/height: mean of the adults; sex: 3 of the 4 adults are women – ASSUMPTION)
+Object.assign(REFERENCE, { height: mean((b) => b.height), mass: +mean((b) => b.mass).toFixed(1), sex: 'female' });
 REFERENCE.like = ADULTS.slice().sort((a, b) => {
   const d = (k) => Math.hypot(BODIES[k].len.lh - REFERENCE.len.lh, BODIES[k].len.lf - REFERENCE.len.lf);
   return d(a) - d(b);

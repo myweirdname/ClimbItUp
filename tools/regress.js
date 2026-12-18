@@ -1,11 +1,24 @@
-// Fixed regression test (step 0 of the code audit, .claude/audit-code-2026-12-07.md §3). One call in the console of the
-// game (http://localhost:8123/), output = one table GREEN/RED per row against a saved baseline:
+// Fixed regression test (step 0 of the code audit, .claude/audit-code-2026-12-07.md §3; HARD / TREND since step 0a of the
+// redesign, .claude/aanpak-klaar.md §5). One call in the console of the game (http://localhost:8123/):
 //
 //   const R = await import('/tools/regress.js');
-//   R.run().then((r) => window._r = r)      // ±2–3 min: do not wait; progress in R.progress, then R.table(_r)
+//   R.run().then((r) => window._r = r)      // ±7 min: do not wait; progress in R.progress, then R.table(_r)
 //   R.saveBaseline(_r)                       // this measurement becomes the baseline (localStorage + .claude/regress-baseline.json)
 //   R.quick().then((r) => window._q = r)     // quick (±15 s): golden poses + trace Erika seed 7 (30 moves)
+//   R.run({ identical: true })               // pure cleanup: the traces must also stay bit-identical (otherwise they are info)
 //
+// HARD rows (RED = stop; only what must never happen): golden poses 70/70 per character; repeatable (same seed twice = identical,
+// reset = fresh, tilt test, hall anchor); crash / exception / a move that takes far too long (MOVE_LIMIT_MS); Erika on the natural wall
+// seeds 1/7/9 and the stick figure reach the top; Erika (natural 1/7/9, arrows, hall row) never with a body part > TOUCH into the
+// wall or a hold and never a joint beyond "extreme" (anatomy.js, pose audit level 2).
+// TREND rows (an arrow, never red): one score per category before (baseline) → now, weighted with the mass fraction of the segment
+// (de Leva 1996, tools/regressTrend.js): joints beyond the norm (°·s), collisions (cm·s), real jumps (°), safety nets (frames,
+// extra attempts, jams), contact (cm), compute time (ms p50/p90); other characters and the hall = info lines. R.table(_r) shows
+// the hard RED rows + the trend rows; R.table(_r, { all: true }) also the details (INFO).
+// Hooks for later (no dependency now): run({ extra: [async () => ({ hard: [...], trend: [...] })] }) – the stance catalogue (0b)
+// and "rest stance without equilibrium" (0c) plug in there once they exist.
+//
+// Old description of the parts (the measurements are still the same; what is hard or trend is decided in compare()):
 // Parts:
 //   (a) golden poses (anatomyTest.runAll, 5 adults): all ok, otherwise STOP.
 //   (b) trace: checksum (FNV-1a) over Math.round(1e5 · world position) of all bones of the character (stick figure:
@@ -31,9 +44,9 @@
 //       measurement for the steps b–g; ANCHOR: the vertical problems (S2) with the plane z = 0 and with the blocks of the
 //       hall give the same trace. R.run({ hall: false }) skips it.
 //
-// Traces are ALWAYS compared; a baseline from another browser only gives a warning (INFO).
-// Explained and accepted exceedances are in KNOWN: as long as the value does not get worse, the row shows "KNOWN"
-// instead of RED (the run then counts as green).
+// Traces are compared as info (hard only with { identical: true }); a baseline from another browser only gives a warning (INFO).
+// Explained and accepted exceptions to a HARD row can be put in KNOWN (with the user's approval): as long as the value does not get
+// worse, the row shows "KNOWN" instead of RED (the run then counts as green).
 //
 // The characters are loaded independently of the game (rulesGap.rig), each with its own wall per seed: reloading with ?char= is
 // not needed. The character of the game itself (game.climber) is not used; during (c) game.climber /
@@ -51,13 +64,15 @@ import * as AT from './anatomyTest.js';
 import * as PA from './poseAudit.js';
 import * as TT from './tiltTest.js';
 import * as HR from './hallRow.js';
+import * as TR from './regressTrend.js';
 export const TILT_MOVES = 30;
 
 export const SEEDS = [1, 7, 9];
 export const ADULTS = ['ErikaArcher.glb', 'Megan.glb', 'Ninja.glb', 'Sophie.glb', 'XBot.glb'];
 export const AUDIT_CHARS = ['ErikaArcher.glb', 'Megan.glb', 'Ninja.glb'];
 export const AUDIT_SEEDS = [1, 7, 9]; // pose audit (c): R.run({ auditSeeds: [1, …, 10] })
-export const MUST_TOP = ['ErikaArcher.glb', 'XBot.glb', 'stick'];
+export const MUST_TOP = ['ErikaArcher.glb', 'stick']; // hard; the other characters: info until step 3 of the redesign
+export const MAIN = 'ErikaArcher.glb';                // the character of the hard body rows and of the main trend ("Erika first")
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 const DT = 1 / 30, SETTLE = 0.8, FIRST_REST = 1, N30 = 30;
 // Compute time per call as in the game (main.js FRAME_BUDGET, audit step 6): a new stance is spread over a few calls;
@@ -69,38 +84,28 @@ const scene = new THREE.Scene();
 const short = (f) => (f === 'stick' ? 'stick' : f.replace('.glb', '').replace('Archer', ''));
 const r2 = (x) => Math.round(x * 100) / 100;
 const r3 = (x) => Math.round(x * 1000) / 1000;
-const pause = () => new Promise((res) => setTimeout(res, 0));
+// Let the page breathe between parts WITHOUT a timer: in a hidden tab setTimeout is throttled to ≥ 1 s and, after a few minutes,
+// to once a minute (Chrome "intensive throttling" of chained timers) – that is why R.run stood still with a hidden window (12-17:
+// 1.5 h). A MessageChannel message is not throttled; the test itself runs synchronously, so the result does not change.
+export const pause = () => new Promise((res) => { const ch = new MessageChannel(); ch.port1.onmessage = () => res(); ch.port2.postMessage(0); });
 export let progress = '';
 const say = (s) => { progress = s; console.log('[regress]', s); };
 
-// Limits (c, e) relative to the baseline. d and f = info only.
+// Hard limits (absolute, not relative to the baseline: what must never happen).
 export const THRESHOLDS = {
-  impossible: 0.2,      // % of frames with something impossible, rest and move separately: at most +0.2 points
-  severityLimit: 0.1,    // severity beyond extreme (degrees per frame), rest and move: +0.1
-  stancesImp: 1,        // number of stances with something impossible: +1
-  jumps: 2,          // real jumps: +2
-  jumpMax: 30,        // and the largest ≤ 30° (absolute)
-  flipCount: 0,            // moves with a flipping knee/elbow: 0 (absolute)
-  pelvis: 100,          // pelvis at most 100°/s (absolute)
-  collision: 0.3,         // through wall / knee in wall / through hold, rest and move: +0.3 points
-  contactCm: 0.2,       // hand/foot ↔ hold (cm), absolute
-  penetrations: 0,            // frames with a body part > TOUCH (1 cm) into the wall, rest and move: 0 (absolute, "nothing through the wall")
-  safetyNet: 10,          // frames in which the safety net (wallSafe) stepped in, rest and move separately: at most baseline + 10 frames
-  arrowImp: 2,           // (h) frames with something impossible: at most baseline + 2
-  holdKey: 0.5,           // (d) body > 1 cm into a hold × duration (cm·s), seed 7: at most baseline + 0.5 (audit 2 step 1: since makeSpace is gone
-                        //     the thigh rubs against a hand hold at rest, Erika/X Bot ±4.8 cm·s; do not let it get worse until the plan solves it)
+  penetrations: 0,   // frames with a body part > TOUCH (1 cm indentation) into the wall or a hold (decision 8 "nothing through the wall")
+  impossible: 0,     // frames with a joint beyond extreme + TOL (anatomy.js violations level 2: no human can do this)
+  // longest move in clock time (ms: move + rest after it, incl. the measurements of the audit) [assumption: on the development PC the
+  // longest move took 4.2 s (X Bot s1 move 2, page hidden; step 0a, 2026-12-18); 30 s = a loop that hardly ends, not a slow computer]
+  moveMs: 30000,
+  frameCalls: 100000, // update() calls for one frame (frameJob not finished) → stop with an error instead of hanging forever
+  timeWarn: 1.5,     // compute time p90 > 1.5 × baseline: warning in the trend line (aanpak §1.2: desktop ≤ now × 1.5 per stance [assumption])
 };
 
-// Known exceptions: explained and accepted (CLAUDE.md). `rowName` = exactly the text of the row, `acceptedValue` = the accepted
-// value: as long as the row is not worse (now ≤ acceptedValue) it shows KNOWN instead of RED; worse → RED again.
-export const BEKEND = [
-  { rowName: 'Ninja: largest jump °', acceptedValue: 84, date: '2026-12-09',
-    reasonText: 'Ninja s7 move 11: jam move (knee between wall and extreme range), safety net jumps over it; user decision A (leave it), to be solved with the refusal rule' },
-  { rowName: 'Ninja: moves with flips', acceptedValue: 1, date: '2026-12-09',
-    reasonText: 'same move as the 84° jump (Ninja s7 move 11), decision A' },
-  { rowName: 'Erika: severity beyond extreme move', acceptedValue: 0.3, date: '2026-12-09',
-    reasonText: '"never impossible": 0.1 → 0.3 accepted (CLAUDE.md "Nothing through the wall"); with the baseline of 2026-12-09, 0.3 is the baseline itself' },
-];
+// Known exceptions to a HARD row (explained and accepted by the user). `rowName` = exactly the text of the row, `acceptedValue` =
+// the accepted value: as long as the row is not worse (now ≤ acceptedValue) it shows KNOWN instead of RED; worse → RED again.
+// The old KNOWN list (Ninja jump/flip, Erika severity beyond extreme) was about rows that are now trend / info (step 0a).
+export const BEKEND = [];
 const known = (rowName) => BEKEND.find((b) => b.rowName === rowName);
 
 // ---------- Small math helpers ----------
@@ -273,7 +278,10 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
       let k = 0;
       const input = pushLeft > 0 ? push.input : still;
       if (pushLeft > 0) pushLeft--;
-      do { const t0 = performance.now(); c.update(DT, input, BUDGET); calls.push(performance.now() - t0); k++; } while (c.frameJob);
+      do {
+        const t0 = performance.now(); c.update(DT, input, BUDGET); calls.push(performance.now() - t0); k++;
+        if (k > THRESHOLDS.frameCalls) throw new Error(`frame job not finished after ${k} calls (move ${i})`);
+      } while (c.frameJob);
       if (k > 1) waits.push(k - 1); // (calls in which the body stood still because it was still computing)
       frames++;
       for (const b of bones) { b.getWorldPosition(v); H.mix(v.x); H.mix(v.y); H.mix(v.z); }
@@ -284,9 +292,10 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
     c.reset(wall.startFor(file));
     for (let t = 0; t < FIRST_REST; t += DT) step('rest', -1);
     const n = Math.min(beta.length, maxMoves), firstMs = [];
-    let refused = null, done = 0;
+    let refused = null, done = 0, moveMsMax = 0, moveMsAt = null;
     for (let i = 0; i < n; i++) {
       const [limb, hold, wait] = beta[i];
+      const tm = performance.now();
       const r = c.startMove(limb, hold);
       if (!r.ok) { refused = { move: i, limbName: limb, reasonText: r.reason }; break; }
       if (push && push.move === i) pushLeft = push.frames;
@@ -302,6 +311,7 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
         if (++k === 12) contact(landed, landAt, i); // 0.4 s after setting down
       }
       contact(err, errAt, i); // end of the rest
+      { const ms = performance.now() - tm; if (ms > moveMsMax) { moveMsMax = Math.round(ms); moveMsAt = i; } }
       done = i + 1;
       if (i === N30 - 1) h30 = H.hex;
       if (c.state !== 'climbing') break;
@@ -310,7 +320,7 @@ export async function playOne(file, wall, { maxMoves = Infinity, self = true, cl
     const top = c.state === 'top';
     return {
       file, ms: Math.round(performance.now() - T0), partial: !full, moveList: beta.length, played: done, frameCount: frames, h30, hAll: H.hex,
-      top, endState: c.state, refusals: refused, staminaLeft: r2(c.stamina),
+      top, endState: c.state, refusals: refused, staminaLeft: r2(c.stamina), moveMs: { max: moveMsMax, at: moveMsAt },
       contactCm: { hand: r3(err.hand), foot: r3(err.foot), atWhere: errAt }, landCm: { hand: r3(landed.hand), foot: r3(landed.foot), atWhere: landAt },
       firstFrameMs: firstMs.length ? { p50: r2(quant(firstMs, 0.5)), max: r2(Math.max(...firstMs)), n: firstMs.length } : null,
       perCallMs: { p50: r2(quant(calls, 0.5)), p99: r2(quant(calls, 0.99)), max: r2(Math.max(...calls)), n: calls.length, budget: BUDGET },
@@ -349,6 +359,8 @@ export async function auditOne(file, wall, climber = null) {
       penetrationRest: r.penetrations.rest.frameCount, penetrationMove: r.penetrations.move.frameCount, penetrationCms: r2(r.penetrations.rest.cms + r.penetrations.move.cms),
       penetrationDeepCm: Math.max(r.penetrations.rest.deepestCm, r.penetrations.move.deepestCm), safetyNetRest: r.penetrations.rest.safetyNet, safetyNetMove: r.penetrations.move.safetyNet,
       safetyNetLimitRest: r.penetrations.rest.safetyNetLimit, safetyNetLimitMove: r.penetrations.move.safetyNetLimit,
+      // step 0a: raw numbers for the hard rows and the trend (poseAudit.audit().trend)
+      trend: r.trend,
       brief: PA.brief(r),
     };
   } finally { Object.assign(g, keep); }
@@ -443,15 +455,19 @@ function assertNotHall(fnName) {
 
 // ---------- Full run ----------
 export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit = AUDIT_CHARS, selfSeeds = [7], compareTo = 'saved',
-  resetCheck = true, arrows = true, tilt = true, hall = true, auditSeeds = AUDIT_SEEDS } = {}) {
+  resetCheck = true, arrows = true, tilt = true, hall = true, auditSeeds = AUDIT_SEEDS, identical = false, extra = [] } = {}) {
   assertNotHall('R.run');
   const T0 = performance.now();
-  const res = { version: VERSION, ua: navigator.userAgent, date: new Date().toISOString(), seeds };
+  const res = { version: VERSION, ua: navigator.userAgent, date: new Date().toISOString(), seeds, identical, crashes: [] };
+  // crash / exception in one part = a hard RED row (the rest of the run goes on); returns null
+  const guard = async (where, fn) => {
+    try { return await fn(); } catch (e) { res.crashes.push({ where, msg: String(e && e.message || e).slice(0, 200) }); console.error('[regress]', where, e); return null; }
+  };
   // (a)
   say('golden poses');
-  const g = await AT.runAll();
-  res.golden = { ok: g.ok, perCharacter: g.perCharacter };
-  if (!g.ok) {
+  const g = await guard('golden poses', () => AT.runAll());
+  res.golden = g ? { ok: g.ok, perCharacter: g.perCharacter } : { ok: false, perCharacter: {} };
+  if (!res.golden.ok) {
     say('STOP: golden poses not all ok');
     res.stop = 'golden poses';
     res.s = r2((performance.now() - T0) / 1000);
@@ -465,20 +481,21 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
     // repeatability: first Erika seed 7, 30 moves, separately; later again in the full series
     if (W[7] && files.includes('ErikaArcher.glb')) {
       say('repeatable? Erika seed 7, 30 moves');
-      const q = await playOne('ErikaArcher.glb', W[7], { maxMoves: N30, self: false });
-      res.repeatRun = { firstRun: q.h30 };
+      const q = await guard('repeat Erika s7', () => playOne('ErikaArcher.glb', W[7], { maxMoves: N30, self: false }));
+      if (q) res.repeatRun = { firstRun: q.h30 };
     }
     // (b) (d) (e) (f)
     res.gameRuns = {};
-    const allFirst = {};
+    const allFirst = {}, allCalls = {};
     for (const seed of seeds) for (const f of files) {
       say(`playback ${short(f)} seed ${seed}`);
-      const p = await playOne(f, W[seed], { self: selfSeeds.includes(seed) });
+      const p = await guard(`playback ${short(f)} s${seed}`, () => playOne(f, W[seed], { self: selfSeeds.includes(seed) }));
+      if (!p) continue;
       (allFirst[f] ||= []).push(...(p._firstMs || []));
       delete p._firstMs;
       res.gameRuns[`${f}|${seed}`] = p;
     }
-    if (res.repeatRun) res.repeatRun.later = res.gameRuns['ErikaArcher.glb|7'].h30;
+    if (res.repeatRun) res.repeatRun.later = res.gameRuns['ErikaArcher.glb|7']?.h30;
     res.firstFrame = Object.fromEntries(Object.entries(allFirst).filter(([, xs]) => xs.length)
       .map(([f, xs]) => [f, { p50: r2(quant(xs, 0.5)), p90: r2(quant(xs, 0.9)), max: r2(Math.max(...xs)), n: xs.length }]));
     // (c)
@@ -491,7 +508,8 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
     for (const seed of [...auditSeeds].sort((a, b) => (b === 7) - (a === 7) || a - b)) for (const f of audit) {
       say(`audit ${short(f)} seed ${seed}`);
       await pause();
-      res.poseAuditRes[seed === 7 ? f : `${f}|${seed}`] = await auditOne(f, W[seed]);
+      const a = await guard(`audit ${short(f)} s${seed}`, () => auditOne(f, W[seed]));
+      if (a) res.poseAuditRes[seed === 7 ? f : `${f}|${seed}`] = a;
     }
     res.poseAuditS = Math.round((performance.now() - TM) / 1000);
     // (g)
@@ -502,14 +520,15 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
         if (!used) continue;
         say(`reset = fresh? ${short(f)}`);
         await pause();
-        res.reset[f] = await resetOne(f, W[7], used.h30);
+        const r = await guard(`reset ${short(f)}`, () => resetOne(f, W[7], used.h30));
+        if (r) res.reset[f] = r;
       }
     }
     // (h)
     if (W[ARROW.seed] && arrows) {
       say(`arrows during move ${ARROW.move} (${short(ARROW.file)} seed ${ARROW.seed})`);
       await pause();
-      res.arrow = await arrowsOne(W[ARROW.seed]);
+      res.arrow = await guard('arrows', () => arrowsOne(W[ARROW.seed]));
     }
   } finally {
     for (const w of Object.values(W)) w.dispose();
@@ -518,14 +537,21 @@ export async function run({ seeds = SEEDS, files = [...ADULTS, 'stick'], audit =
   if (tilt) {
     say('tilt test');
     await pause();
-    const t = await TT.run({ maxMoves: TILT_MOVES });
-    res.tiltRow = t.rows.map((r) => ({ ...r, maxM: +r.maxM.toExponential(2) }));
+    const t = await guard('tilt test', () => TT.run({ maxMoves: TILT_MOVES }));
+    if (t) res.tiltRow = t.rows.map((r) => ({ ...r, maxM: +r.maxM.toExponential(2) }));
   }
   // (j)
   if (hall) {
     const TJ = performance.now();
-    res.hall = await HR.run({ say });
-    res.hall.s = Math.round((performance.now() - TJ) / 1000);
+    res.hall = await guard('hall row', () => HR.run({ say }));
+    if (res.hall) res.hall.s = Math.round((performance.now() - TJ) / 1000);
+  }
+  // hooks (catalogue 0b, statics 0c – later): each returns { hard: [{ rowName, curVal, ok }], trend: [{ rowName, value, detail }] }
+  res.extra = [];
+  for (const [i, fn] of extra.entries()) {
+    say(`extra ${i + 1}/${extra.length}`);
+    const x = await guard(`extra ${i + 1}`, () => fn());
+    if (x) res.extra.push(x);
   }
   res.s = r2((performance.now() - T0) / 1000);
   say(`done in ${res.s} s`);
@@ -566,8 +592,8 @@ function finish(res, compareTo) {
 export let lastResult = null;
 
 // ---------- Baseline ----------
-export function baseline() {
-  try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; }
+export function baseline(key = KEY) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
 }
 // Save a full run as baseline: localStorage, and a copy as .claude/regress-baseline.json via the helper
 // `python .claude/pngsink.py .claude 8137` (if it is running; otherwise copy the JSON itself: R.baselineJSON()).
@@ -593,9 +619,11 @@ export async function loadBaseline(url = '/.claude/regress-baseline.json') {
   return 'baseline loaded from ' + url;
 }
 
-// ---------- Compare: one line per row ----------
-// status: GREEN / RED (limit exceeded) / KNOWN (red, but explained and not worse than in KNOWN) / INFO (measuring
-// only) / NEW (no baseline). `val` = number that KNOWN compares with (default `curVal`).
+// ---------- Compare: hard rows + trend rows ----------
+// status: RED (hard limit exceeded) / GREEN (hard limit kept) / KNOWN (red, but explained and not worse than in KNOWN) /
+// TREND (score before → now with an arrow, never red) / INFO (details, measuring only) / NEW (hard row without baseline value
+// where one is needed). `val` = number that KNOWN compares with (default `curVal`).
+const HARD = 'HARD', TRD = 'TREND';
 export function compare(cur, base) {
   const rows = [];
   const row = (rowGroup, rowName, baseVal, curVal, threshold, status, val = curVal) => {
@@ -604,190 +632,193 @@ export function compare(cur, base) {
     if (k && typeof val === 'number' && val <= k.acceptedValue + 1e-9) Object.assign(r, { status: 'KNOWN', reasonText: `${k.reasonText} (${k.date}, accepted ≤ ${k.acceptedValue})` });
     rows.push(r);
   };
+  const hard = (rowName, curVal, threshold, ok, baseVal, val) => row(HARD, rowName, baseVal, curVal, threshold, ok ? 'GREEN' : 'RED', val);
+  const info = (group, rowName, baseVal, curVal) => row(group, rowName, baseVal, curVal, 'info', 'INFO');
   const sameUA = base && base.ua === cur.ua;
-  const uaWarn = base && !sameUA ? 'baseline from another browser (version): traces compared anyway – RED may then be caused by the browser' : null;
-  // (a)
-  row('a golden', 'golden poses 5 adults', base?.golden && Object.values(base.golden.perCharacter).join(' '),
-    Object.values(cur.golden.perCharacter).join(' '), 'all ok', cur.golden.ok ? 'GREEN' : 'RED');
-  if (cur.stop) { row('a golden', 'STOP', '', 'rest not measured', '', 'RED'); return rows; }
-  // quick variant
+  const uaWarn = base && !sameUA ? 'baseline from another browser (version): traces compared anyway – differences may then be caused by the browser' : null;
+  // ===== HARD =====
+  // (a) golden poses (fundament)
+  hard('golden poses 5 adults', Object.values(cur.golden.perCharacter).join(' '), 'all ok', cur.golden.ok,
+    base?.golden && Object.values(base.golden.perCharacter).join(' '));
+  for (const c of cur.crashes || []) hard(`crash / exception: ${c.where}`, c.msg, 'none', false);
+  if (cur.stop) { hard('STOP', 'rest not measured', '', false); return rows; }
   if (cur.quickRun) {
     const b = base?.gameRuns?.['ErikaArcher.glb|7'];
-    const st = !b ? 'NEW' : b.h30 === cur.quickTrace.h30 ? 'GREEN' : 'RED';
-    if (uaWarn) row('b trace', 'note', '', uaWarn, '', 'INFO');
-    row('b trace', 'Erika seed 7, 30 moves', b?.h30, cur.quickTrace.h30, 'identical', st);
+    if (uaWarn) info('trace', 'note', '', uaWarn);
+    row('trace', 'Erika seed 7, 30 moves', b?.h30, cur.quickTrace.h30, 'identical', !b ? 'NEW' : b.h30 === cur.quickTrace.h30 ? 'GREEN' : 'RED');
     return rows;
   }
-  // repeatable
-  if (cur.repeatRun) row('b trace', 'repeatable (Erika s7, played 2×)', cur.repeatRun.firstRun, cur.repeatRun.later, 'identical',
-    cur.repeatRun.firstRun === cur.repeatRun.later ? 'GREEN' : 'RED');
-  // (b)
-  if (uaWarn) row('b trace', 'note', base.ua, uaWarn, '', 'INFO');
-  for (const [k, p] of Object.entries(cur.gameRuns)) {
-    if (!p.h30) continue;
-    const [f, seed] = k.split('|'), b = base?.gameRuns?.[k];
-    const st = !b ? 'NEW' : b.h30 === p.h30 && b.hAll === p.hAll ? 'GREEN' : 'RED';
-    row('b trace', `${short(f)} seed ${seed} (30 moves / whole way, ${p.played} z.)`, b && `${b.h30} / ${b.hAll}`, `${p.h30} / ${p.hAll}`, 'identical', st);
+  if (!(cur.crashes || []).length) hard('crash / exception', 0, 'none', true);
+  // repeatable (fundament): same seed twice, reset = fresh, tilt test, hall anchor
+  if (cur.repeatRun) hard('repeatable (Erika s7, played 2×)', `${cur.repeatRun.firstRun} / ${cur.repeatRun.later}`, 'identical',
+    cur.repeatRun.firstRun === cur.repeatRun.later);
+  for (const [f, r] of Object.entries(cur.reset || {})) {
+    const ok = r.differing === 0 && r.ulp === 0 && r.sameTrace;
+    hard(`${short(f)}: reset = fresh`, `${r.differing} bones > 1e-12, ${r.ulp} in the last decimal, trace ${r.sameTrace ? 'same' : 'different'}`,
+      'everything exactly equal', ok, null, (r.sameTrace ? 0 : 1) + r.ulp);
   }
-  // (c)
-  for (const [key, m] of Object.entries(cur.poseAuditRes || {})) {
-    const [f, seed] = key.split('|'), b = base?.poseAuditRes?.[key], who = short(f) + (seed ? ` s${seed}` : '');
-    const rel = (rowName, k, d) => {
-      const isNew = b?.[k] == null; // (check that did not exist yet at the time of the baseline)
-      const ok = isNew || m[k] <= b[k] + d + 1e-9;
-      row('c audit', `${who}: ${rowName}`, b?.[k], m[k], `≤ base + ${d}`, isNew ? 'NEW' : ok ? 'GREEN' : 'RED');
-    };
-    const abs = (rowName, k, lim, cmp = (x) => x <= lim) => row('c audit', `${who}: ${rowName}`, b?.[k], m[k], `≤ ${lim}`, cmp(m[k]) ? 'GREEN' : 'RED');
-    row('c audit', `${who}: golden in audit`, b?.golden, m.golden, 'all ok', /^(\d+)\/\1$/.test(m.golden) ? 'GREEN' : 'RED');
-    rel('impossible rest %', 'impRest', THRESHOLDS.impossible);
-    rel('impossible move %', 'impMove', THRESHOLDS.impossible);
-    rel('severity beyond extreme rest', 'beyondLimitRest', THRESHOLDS.severityLimit);
-    rel('severity beyond extreme move', 'beyondLimitMove', THRESHOLDS.severityLimit);
-    rel(`stances impossible (of ${m.stanceStats})`, 'stancesImp', THRESHOLDS.stancesImp);
-    rel('real jumps', 'jumps', THRESHOLDS.jumps);
-    abs('largest jump °', 'jumpMax', THRESHOLDS.jumpMax);
-    abs('moves with flips', 'flipCount', THRESHOLDS.flipCount);
-    abs('pelvis max °/s', 'pelvisMax', THRESHOLDS.pelvis);
-    for (const [rowName, k] of [['through wall', 'throughWall'], ['knee in wall', 'kneeInWall'], ['through hold', 'throughHold'],
-      ['leg through leg', 'legThroughLeg'], ['forearm through thigh', 'forearmThroughThigh']]) {
-      rel(`${rowName} rest %`, k + 'Rest', THRESHOLDS.collision);
-      rel(`${rowName} move %`, k + 'Move', THRESHOLDS.collision);
-    }
-    abs('wall penetration rest (frames > 1 cm)', 'penetrationRest', THRESHOLDS.penetrations);
-    abs('wall penetration move (frames > 1 cm)', 'penetrationMove', THRESHOLDS.penetrations);
-    row('c audit', `${who}: penetration cm·s / deepest cm`, b && `${b.penetrationCms} / ${b.penetrationDeepCm}`, `${m.penetrationCms} / ${m.penetrationDeepCm}`, 'measure', 'INFO');
-    rel('safety net rest (frames)', 'safetyNetRest', THRESHOLDS.safetyNet);
-    rel('safety net move (frames)', 'safetyNetMove', THRESHOLDS.safetyNet);
-    row('c audit', `${who}: safety net without free stance within range`, b && b.safetyNetLimitRest != null ? `${b.safetyNetLimitRest}/${b.safetyNetLimitMove}` : null, `${m.safetyNetLimitRest}/${m.safetyNetLimitMove}`, 'measure', 'INFO');
+  const tiltBad = (cur.tiltRow || []).filter((r) => !r.ok);
+  if (cur.tiltRow) hard(`tilt test (${cur.tiltRow.length} rows: bones rotated back ≤ ${TT.TOL} m, same choices)`,
+    tiltBad.length ? tiltBad.map((r) => `${r.characterName} ${r.tiltName}: ${r.maxM} m, ${r.choicesDiffering} choices`).join('; ') : 'all ok', 'all ok', !tiltBad.length);
+  for (const a of cur.hall?.anchor || []) hard(`hall ANCHOR ${a.problemId}: plane z = 0 vs blocks`, `${a.plane} / ${a.blocks}`, 'same trace', a.same);
+  // a move that takes far too long (clock): playbacks and audits
+  {
+    let w = { ms: 0, where: '' };
+    for (const [k, p] of Object.entries(cur.gameRuns || {})) if (p.moveMs?.max > w.ms) w = { ms: p.moveMs.max, where: `${short(p.file)} s${k.split('|')[1]} move ${p.moveMs.at}` };
+    for (const [k, a] of Object.entries(cur.poseAuditRes || {})) if (a.trend?.moveMsMax > w.ms) w = { ms: a.trend.moveMsMax, where: `audit ${short(k.split('|')[0])} ${k.split('|')[1] ? 's' + k.split('|')[1] : 's7'} move ${a.trend.moveMsAt}` };
+    hard('longest move (clock ms)', `${w.ms} (${w.where})`, `≤ ${THRESHOLDS.moveMs}`, w.ms <= THRESHOLDS.moveMs, null, w.ms);
   }
-  // (e)
-  const sp = Object.values(cur.gameRuns);
+  // top: Erika natural 1/7/9 + stick figure
   for (const f of MUST_TOP) {
-    const mine = SEEDS.map((s) => cur.gameRuns[`${f}|${s}`]).filter(Boolean);
-    if (!mine.length) continue;
-    const miss = mine.filter((p) => !p.top);
-    row('e playback', `${short(f)} reaches the top (seeds ${cur.seeds.join('/')})`, '', miss.length ? `NOT: ${miss.map((p) => `${p.endState} after move ${p.played}`).join('; ')}` : `${mine.length}/${mine.length}`,
-      'overall', miss.length ? 'RED' : 'GREEN');
+    const mine = cur.seeds.map((s) => [s, cur.gameRuns[`${f}|${s}`]]);
+    const miss = mine.filter(([, p]) => !p || !p.top);
+    hard(`${short(f)} reaches the top (seeds ${cur.seeds.join('/')})`,
+      miss.length ? `NOT: ${miss.map(([s, p]) => (p ? `s${s} ${p.endState} after move ${p.played}${p.refusals ? ` (refused ${p.refusals.limbName}: ${p.refusals.reasonText})` : ''}` : `s${s} not played`)).join('; ')}` : `${mine.length}/${mine.length}`,
+      'all', !miss.length);
   }
-  const ref = sp.filter((p) => p.refusals);
-  row('e playback', 'refused moves (everyone)', '', ref.length ? ref.map((p) => `${short(p.file)} move ${p.refusals.move} ${p.refusals.limbName}: ${p.refusals.reasonText}`).join('; ') : 0,
-    '0', ref.length ? 'RED' : 'GREEN');
-  // contact: end of the rest absolute ≤ 0.2 cm; 0.4 s after setting down ≤ 0.2 cm, or – where the baseline was already above that
-  // (known: X Bot seed 7 ±1.2 cm, the pelvis is still turning then; Ninja ±0.3 cm) – not worse than the baseline + 0.05 cm
-  for (const f of ADULTS) {
-    const mine = Object.entries(cur.gameRuns).filter(([k]) => k.startsWith(f + '|'));
-    if (!mine.length) continue;
-    const worst = (list, key) => {
-      let w = { cm: 0, whereList: '' };
-      for (const [k, p] of list) for (const h of ['hand', 'foot']) if (p[key][h] > w.cm) w = { cm: p[key][h], whereList: `${h} s${k.split('|')[1]} move ${p[key].atWhere[h]}` };
+  // body > TOUCH into the wall / a hold, joints beyond extreme: Erika natural (audit seeds), arrows, hall row
+  const erikaAudits = Object.entries(cur.poseAuditRes || {}).filter(([k]) => k.split('|')[0] === MAIN).map(([k, a]) => [`s${k.split('|')[1] || 7}`, a.trend]);
+  const hallAudits = Object.entries(cur.hall?.problems || {}).filter(([k]) => k.split('|')[0] === MAIN).map(([k, r]) => [k.split('|')[1], r.audit?.trend]);
+  const bodyHard = (label, list, key, deepKey, what) => {
+    const bad = list.filter(([, t]) => t && t[key].rest + t[key].move > THRESHOLDS[what]);
+    const missing = list.filter(([, t]) => !t).length;
+    const txt = (n, t) => `${n} ${t[key].rest}/${t[key].move} fr` + (deepKey ? ` (${t[deepKey].cm} cm ${t[deepKey].part} move ${t[deepKey].move})` : ` (moves ${t.impAt.join(',')})`);
+    const total = list.reduce((s, [, t]) => s + (t ? t[key].rest + t[key].move : 0), 0);
+    hard(label, bad.length ? bad.map(([n, t]) => txt(n, t)).join('; ') : `0 frames in ${list.length}${missing ? ` (${missing} without measurement)` : ''}`,
+      `${THRESHOLDS[what]} frames (rest/move)`, !bad.length && !missing, null, total);
+  };
+  if (erikaAudits.length) {
+    const seedsTxt = erikaAudits.map(([n]) => n).join('/');
+    bodyHard(`Erika natural ${seedsTxt}: body > TOUCH into the wall`, erikaAudits, 'wallFrames', 'wallDeep', 'penetrations');
+    bodyHard(`Erika natural ${seedsTxt}: body > TOUCH into a hold`, erikaAudits, 'holdFrames', 'holdDeep', 'penetrations');
+    bodyHard(`Erika natural ${seedsTxt}: joint beyond extreme`, erikaAudits, 'impossible', null, 'impossible');
+  }
+  if (cur.arrow) {
+    const p = cur.arrow, who = `${short(ARROW.file)} s${ARROW.seed} arrows during move ${ARROW.move}`;
+    hard(`${who}: replanned (otherwise it tests nothing)`, `${p.replanned}× (hip target ${p.hipShiftCm} cm)`, '≥ 1, not refused', p.replanned >= 1 && !p.refusals);
+    hard(`${who}: body > TOUCH into the wall`, p.penetrations, `${THRESHOLDS.penetrations} frames`, p.penetrations <= THRESHOLDS.penetrations);
+    hard(`${who}: joint beyond extreme`, p.impossible, `${THRESHOLDS.impossible} frames`, p.impossible <= THRESHOLDS.impossible);
+  }
+  if (hallAudits.length) {
+    bodyHard(`hall (${hallAudits.length} problems, Erika): body > TOUCH into the wall`, hallAudits, 'wallFrames', 'wallDeep', 'penetrations');
+    bodyHard(`hall (${hallAudits.length} problems, Erika): body > TOUCH into a hold`, hallAudits, 'holdFrames', 'holdDeep', 'penetrations');
+    bodyHard(`hall (${hallAudits.length} problems, Erika): joint beyond extreme`, hallAudits, 'impossible', null, 'impossible');
+  }
+  // traces: hard only for pure cleanup (identical: true), otherwise one info line
+  {
+    const list = Object.entries(cur.gameRuns || {}).filter(([, p]) => p.h30);
+    const diff = list.filter(([k, p]) => { const b = base?.gameRuns?.[k]; return !b || b.h30 !== p.h30 || b.hAll !== p.hAll; });
+    const txt = diff.length ? `${list.length - diff.length}/${list.length} identical; different: ${diff.map(([k]) => `${short(k.split('|')[0])} s${k.split('|')[1]}`).join(', ')}` : `${list.length}/${list.length} identical`;
+    const arrowSame = !cur.arrow || !base?.arrow || cur.arrow.trace === base.arrow.trace;
+    if (cur.identical) hard('traces bit-identical to the baseline (identical: true)', txt + (arrowSame ? '' : '; arrows trace different'), 'identical', !diff.length && arrowSame && !!base);
+    else info('trace', 'traces vs baseline (hard only with { identical: true })', '', txt + (arrowSame ? '' : '; arrows trace different'));
+    if (uaWarn) info('trace', 'note', base.ua, uaWarn);
+  }
+  for (const x of cur.extra || []) for (const h of x.hard || []) hard(h.rowName, h.curVal, h.threshold || '', h.ok);
+  // ===== TREND (main: Erika natural, audit seeds; weighted with de Leva) =====
+  const sumOf = (res, who) => TR.sumTrends(Object.entries(res?.poseAuditRes || {}).filter(([k]) => k.split('|')[0] === who).map(([, a]) => a.trend));
+  const trendRow = (rowName, b, n, unit, detail) => {
+    const a = TR.arrow(b, n);
+    row(TRD, rowName, b == null ? '–' : r2(b), `${r2(n)} ${unit}`, `${a.arrowSign} ${a.change}`, 'TREND');
+    if (detail) rows[rows.length - 1].detail = detail;
+  };
+  const trendBlock = (label, curT, baseT, file) => {
+    const sex = TR.sexOf(file), sc = TR.scores(curT, file), sb = baseT ? TR.scores(baseT, file) : null;
+    const hasBase = baseT && Object.keys(baseT.degS || {}).length;
+    trendRow(`${label}: joints beyond the norm (°·s × mass fraction)`, hasBase ? sb.joints : null, sc.joints, '°·s', TR.top(curT.degS, 'joint', sex));
+    trendRow(`${label}: collisions wall/hold/own body (cm·s × mass fraction)`, hasBase ? sb.collisions : null, sc.collisions, 'cm·s',
+      `wall ${TR.top(curT.wallCmS, 'part', sex, 2) || 0}; hold ${TR.top(curT.holdCmS, 'part', sex, 2) || 0}; own ${TR.top(curT.selfCmS, 'self', sex, 2) || 0}`);
+    trendRow(`${label}: real jumps (° × mass fraction)`, hasBase ? sb.jumps : null, sc.jumps, '°', TR.top(curT.jumpDeg, 'bone', sex));
+    const N = curT.nets;
+    trendRow(`${label}: safety nets (frames + extra attempts + jams, goal 0)`, hasBase ? sb.nets : null, sc.nets, '',
+      `wallSafe ${N.safety || 0} (fallback ${N.fallback || 0}), push ${N.push || 0}, clavicle ${N.clavicle || 0}, steeper ${N.steeper || 0}, extra attempts ${N.triesDone || 0} (stopped ${N.tryStop || 0}), jam ${N.jam || 0} of ${N.plans || 0} plans`);
+  };
+  const mainCur = sumOf(cur, MAIN), mainBase = base ? sumOf(base, MAIN) : null;
+  if (Object.keys(cur.poseAuditRes || {}).some((k) => k.split('|')[0] === MAIN)) trendBlock(`Erika natural s${(cur.poseAuditSeeds || []).join('/')}`, mainCur, mainBase, MAIN);
+  // contact (hover cm, max over Erika's playbacks): end of rest / 0.4 s after placing
+  {
+    const worst = (res, key) => {
+      let w = { cm: 0, where: '' };
+      for (const [k, p] of Object.entries(res?.gameRuns || {})) if (k.startsWith(MAIN + '|')) for (const h of ['hand', 'foot']) if (p[key][h] > w.cm) w = { cm: p[key][h], where: `${h} s${k.split('|')[1]} move ${p[key].atWhere[h]}` };
       return w;
     };
-    const bm = base && Object.entries(base.gameRuns || {}).filter(([k]) => k.startsWith(f + '|'));
-    for (const [rowName, key, rel] of [['end rest', 'contactCm', false], ['0.4 s after placing', 'landCm', true]]) {
-      const w = worst(mine, key), b = bm && bm.length ? worst(bm, key) : null;
-      const lim = rel && b ? Math.max(THRESHOLDS.contactCm, b.cm + 0.05) : THRESHOLDS.contactCm;
-      row('e playback', `${short(f)} contact cm, ${rowName}`, b && `${b.cm} (${b.whereList})`, `${w.cm} (${w.whereList})`,
-        rel ? `≤ ${THRESHOLDS.contactCm} or ≤ base + 0.05` : `≤ ${THRESHOLDS.contactCm}`, w.cm <= lim + 1e-9 ? 'GREEN' : 'RED');
-    }
+    const c1 = worst(cur, 'contactCm'), c2 = worst(cur, 'landCm'), b1 = base && worst(base, 'contactCm'), b2 = base && worst(base, 'landCm');
+    trendRow('Erika contact hand/foot ↔ hold, end of rest (cm, max)', b1?.cm, c1.cm, 'cm', c1.where);
+    trendRow('Erika contact 0.4 s after placing (cm, max)', b2?.cm, c2.cm, 'cm', c2.where);
   }
-  // (d) measuring only
-  for (const [k, p] of Object.entries(cur.gameRuns)) {
-    if (!p.ownRange || !k.endsWith('|7')) continue;
-    const e = p.ownRange, b = base?.gameRuns?.[k]?.ownRange, who = short(p.file);
-    const fmt = (x) => x && `legs axis<3 ${x.overall.legsAx3}% (<6 ${x.overall.legsAx6}%), pen>2 ${x.overall.legsPen}% | rest ${x.rest.legsAx3}/${x.rest.legsPen}, move ${x.move.legsAx3}/${x.move.legsPen}, feet together ${x.together.legsAx3}/${x.together.legsPen} (${x.together.frameCount} b.)`;
-    row('d new', `${who} s7: leg–leg`, fmt(b), fmt(e), 'measure', 'INFO');
-    const fa = (x) => x && `forearm–thigh axis<3 ${x.overall.armThighAx3}%, pen>2 ${x.overall.armThighPen}%; forearm–forearm axis<3 ${x.overall.armArmAx3}%, pen>2 ${x.overall.armArmPen}%`;
-    row('d new', `${who} s7: forearm`, fa(b), fa(e), 'measure', 'INFO');
-    const wb = (x) => x && `wall ${x.wallCms} cm·s, hold ${x.holdCms} cm·s, deepest knee ${x.kneeMinCm.cm} cm (move ${x.kneeMinCm.move}), knee behind wall ${x.kneeBehindWallFrames} b.`;
-    row('d new', `${who} s7: wall/hold`, wb(b), wb(e), 'measure', 'INFO');
-    row('d new', `${who} s7: body in hold cm·s`, b?.holdCms, e.holdCms, `≤ base + ${THRESHOLDS.holdKey}`,
-      b?.holdCms == null ? 'NEW' : e.holdCms <= b.holdCms + THRESHOLDS.holdKey + 1e-9 ? 'GREEN' : 'RED');
-    if (e.penetrations) {
-      const eb = (x) => x?.penetrations && `${x.penetrations.rest}/${x.penetrations.move} f. (deepest ${x.penetrationDeep.cm} cm ${x.penetrationDeep.bodyPart} move ${x.penetrationDeep.move}); safety net ${x.safetyNet.rest}/${x.safetyNet.move} (limit ${x.safetyNetLimit?.rest ?? '-'}/${x.safetyNetLimit?.move ?? '-'})`;
-      row('d new', `${who} s7: wall penetration rest/move`, eb(b), eb(e), '0 / 0', e.penetrations.rest + e.penetrations.move <= THRESHOLDS.penetrations ? 'GREEN' : 'RED');
-      for (const ph of ['rest', 'move']) {
-        const baseVal = b?.safetyNet?.[ph];
-        row('d new', `${who} s7: safety net ${ph} (frames)`, baseVal, e.safetyNet[ph], `≤ base + ${THRESHOLDS.safetyNet}`,
-          baseVal == null ? 'NEW' : e.safetyNet[ph] <= baseVal + THRESHOLDS.safetyNet ? 'GREEN' : 'RED');
-      }
-    }
+  // compute time (all playbacks): longest call p99 and first frame of a move p50/p90 – warning above timeWarn × baseline
+  {
+    const calls = (res) => { const xs = Object.values(res?.gameRuns || {}).filter((p) => p.perCallMs).map((p) => p.perCallMs); return xs.length ? { p50: Math.max(...xs.map((x) => x.p50)), p99: Math.max(...xs.map((x) => x.p99)) } : null; };
+    const ff = (res) => res?.firstFrame?.[MAIN];
+    const c = calls(cur), b = calls(base), f = ff(cur), fb = ff(base);
+    const warn = (n, o) => (o && n > THRESHOLDS.timeWarn * o ? ` – WARNING > ${THRESHOLDS.timeWarn}× baseline` : '');
+    if (c) row(TRD, 'compute time per update() call ms p50 / p99 (max over playbacks)', b ? `${b.p50} / ${b.p99}` : '–', `${c.p50} / ${c.p99}${warn(c.p99, b?.p99)}`, 'info', 'TREND');
+    if (f) row(TRD, 'Erika first frame of a move ms p50 / p90', fb ? `${fb.p50} / ${fb.p90}` : '–', `${f.p50} / ${f.p90}${warn(f.p90, fb?.p90)}`, 'info', 'TREND');
   }
-  // (d) other safety nets (step a1): measuring only
-  for (const [k, p] of Object.entries(cur.gameRuns || {})) {
-    const a = p.ownRange?.otherSafetyNets;
-    if (!a) continue;
-    const f = k.split('|')[0], b = base?.gameRuns?.[k]?.ownRange?.otherSafetyNets;
-    const txt = (x) => x && `push ${x.push.rest}/${x.push.move}, clavicle ${x.clavicleKey.rest}/${x.clavicleKey.move}, foot steeper ${x.steepened.rest}/${x.steepened.move}`;
-    row('d new', `${short(f)} s7: other safety nets rest/move (frames)`, txt(b), txt(a), 'measure', 'INFO');
-  }
-  // (i) tilt test
-  for (const r of cur.tiltRow || []) {
-    row('i tilt', `${r.characterName} ${r.tiltName}: ${r.moveList} moves, bones rotated back`, '–',
-      `max ${r.maxM} m, choices differing ${r.choicesDiffering}, frames ${r.frameCount.join('/')}`, `≤ ${TT.TOL} m, 0 choices`, r.ok ? 'GREEN' : 'RED');
-  }
-  // (j) test hall: INFO per problem (trace compared if the baseline has one), anchor = limit
+  // hall: same trend categories, summed over the problems of the row
   if (cur.hall) {
-    for (const [k, r] of Object.entries(cur.hall.problems)) {
-      const b = base?.hall?.problems?.[k];
-      row('j hall', `${k.split('|')[1]} (${short(k.split('|')[0])}): trace ${r.hAll}${b ? (b.hAll === r.hAll ? ' = base' : ' ≠ base') : ''}`, b && HR.line(b), HR.line(r), 'info (before b–g)', 'INFO');
-    }
-    for (const a of cur.hall.anchor || []) {
-      row('j hall', `ANCHOR ${a.problemId} (${short(a.file)}): plane z = 0 vs blocks of the hall`, '–',
-        `${a.plane} / ${a.blocks}, ${a.moves} moves, ms ${a.msPlane} / ${a.msBlocks}`, 'same trace', a.same ? 'GREEN' : 'RED');
-    }
-    const sp = cur.hall.speed;
-    if (sp) row('j hall', 'shape µs per call: dist / normal / segDist / depth (cone)', `plane ${Object.values(sp.plane).join(' / ')}`,
-      `hall ${Object.values(sp.hall).join(' / ')}`, 'info', 'INFO');
-    row('j hall', 'hall row s', base?.hall?.s, cur.hall.s, 'info', 'INFO');
+    const hs = (res) => TR.sumTrends(Object.entries(res?.hall?.problems || {}).filter(([k]) => k.split('|')[0] === MAIN).map(([, r]) => r.audit?.trend));
+    const bh = base?.hall ? hs(base) : null;
+    trendBlock(`hall ${Object.keys(cur.hall.problems).length} problems`, hs(cur), bh, MAIN);
+    const top = Object.values(cur.hall.problems).filter((r) => r.topInPicture).length;
+    const btop = base?.hall && Object.values(base.hall.problems).filter((r) => r.topInPicture).length;
+    row(TRD, 'hall: top in the picture (problems)', btop ?? '–', `${top}/${Object.keys(cur.hall.problems).length}`, 'info', 'TREND');
   }
-  // (g) reset = fresh
-  for (const [f, r] of Object.entries(cur.reset || {})) {
-    // value for KNOWN: 1 if the trace differs + number of bones that are not exactly equal (ulp)
-    const ok = r.differing === 0 && r.ulp === 0 && r.sameTrace, txt = (x) => x && `${x.differing} bones differ > 1e-12 (${x.ulp ?? '–'} in the last decimal, max ${x.maxQ ?? '–'}), trace ${x.sameTrace ? 'same' : 'different'}`;
-    row('g reset', `${short(f)}: reset = fresh`, txt(base?.reset?.[f]),
-      `${txt(r)}${r.differing ? ` (max ${r.maxGraden}°, ${r.maxPosM} m; ${r.whichBones.join(', ')}…)` : ''}; trace fresh ${r.freshH30}${r.sameTrace ? '' : ` ≠ used ${r.reusedH30}`}`,
-      'trace identical, everything exactly equal (ulp 0)', ok ? 'GREEN' : 'RED', (r.sameTrace ? 0 : 1) + r.ulp);
+  for (const x of cur.extra || []) for (const t of x.trend || []) row(TRD, t.rowName, t.base ?? '–', t.value, t.detail || '', 'TREND');
+  // other characters: info until step 3 (top, and the same weighted scores)
+  for (const f of [...ADULTS, 'stick'].filter((x) => x !== MAIN && !MUST_TOP.includes(x))) {
+    const mine = cur.seeds.map((s) => cur.gameRuns[`${f}|${s}`]).filter(Boolean);
+    if (!mine.length) continue;
+    const t = sumOf(cur, f), has = Object.keys(cur.poseAuditRes || {}).some((k) => k.split('|')[0] === f);
+    const sc = has ? TR.scores(t, f) : null, bt = base && has ? TR.scores(sumOf(base, f), f) : null;
+    const tops = mine.filter((p) => p.top).length;
+    const num = (s) => s && `joints ${r2(s.joints)}, collisions ${r2(s.collisions)}, jumps ${r2(s.jumps)}, nets ${s.nets}`;
+    info('other', `${short(f)}: top ${tops}/${mine.length}${has ? ', weighted scores' : ''}`, bt && num(bt), (has ? num(sc) + '; ' : '') +
+      mine.filter((p) => !p.top).map((p) => `${p.endState} after ${p.played}${p.refusals ? ' (refused)' : ''}`).join('; '));
   }
-  // (h) arrows during a move
-  if (cur.arrow) {
-    const p = cur.arrow, b = base?.arrow, who = `${short(ARROW.file)} s${ARROW.seed} move ${ARROW.move}`;
-    row('h arrows', `${who}: replanned during the move`, b && `${b.replanned}× (hip target ${b.hipShiftCm} cm)`, `${p.replanned}× (hip target ${p.hipShiftCm} cm)`,
-      '≥ 1 (otherwise it tests nothing)', p.replanned >= 1 && !p.refusals ? 'GREEN' : 'RED');
-    row('h arrows', `${who}: wall penetration (frames)`, b?.penetrations, p.penetrations, `≤ ${THRESHOLDS.penetrations}`, p.penetrations <= THRESHOLDS.penetrations ? 'GREEN' : 'RED');
-    const relP = (rowName, k, d) => row('h arrows', `${who}: ${rowName}`, b?.[k], p[k], `≤ base + ${d}`, b?.[k] == null ? 'NEW' : p[k] <= b[k] + d ? 'GREEN' : 'RED');
-    relP(`impossible (frames of ${p.frameCount})`, 'impossible', THRESHOLDS.arrowImp);
-    relP('real jumps', 'jumps', THRESHOLDS.jumps);
-    row('h arrows', `${who}: largest jump °`, b?.jumpMax, p.jumpMax, `≤ ${THRESHOLDS.jumpMax}`, p.jumpMax <= THRESHOLDS.jumpMax ? 'GREEN' : 'RED');
-    relP('safety net (frames)', 'safetyNet', THRESHOLDS.safetyNet);
-    row('h arrows', `${who}: trace`, b?.trace, p.trace, 'identical', !b ? 'NEW' : b.trace === p.trace ? 'GREEN' : 'RED');
+  // ===== details (INFO) =====
+  for (const [k, p] of Object.entries(cur.gameRuns)) {
+    if (!p.h30) continue;
+    const b = base?.gameRuns?.[k];
+    info('trace', `${short(p.file)} seed ${k.split('|')[1]} (30 moves / whole way, ${p.played} moves)${b ? (b.h30 === p.h30 && b.hAll === p.hAll ? ' = base' : ' ≠ base') : ''}`, b && `${b.h30} / ${b.hAll}`, `${p.h30} / ${p.hAll}`);
   }
-  // (f) for info only
-  for (const [f, t] of Object.entries(cur.firstFrame || {})) {
-    const b = base?.firstFrame?.[f];
-    row('f time', `${short(f)}: first frame of a move ms p50/p90/max`, b && `${b.p50}/${b.p90}/${b.max}`, `${t.p50}/${t.p90}/${t.max}`, 'info', 'INFO');
+  for (const [key, m] of Object.entries(cur.poseAuditRes || {})) {
+    const who = short(key.split('|')[0]) + ` s${key.split('|')[1] || 7}`, b = base?.poseAuditRes?.[key];
+    const txt = (x) => x && `golden ${x.golden}; imp % ${x.impRest}/${x.impMove}; beyond ${x.beyondLimitRest}/${x.beyondLimitMove}; jumps ${x.jumps} (max ${x.jumpMax}°); flips ${x.flipCount}; pelvis ${x.pelvisMax}°/s; wall pen ${x.penetrationRest}/${x.penetrationMove} fr; safety ${x.safetyNetRest}/${x.safetyNetMove}`;
+    info('audit', who, txt(b), txt(m));
   }
-  // longest call of update() (= longest frame for the body; target audit step 6: ≤ 33 ms) and how many frames the body
-  // stood still while computing a new stance (per move: median / max)
-  const per = {};
-  for (const [k, p] of Object.entries(cur.gameRuns || {})) {
-    if (!p.perCallMs) continue;
-    const f = k.split('|')[0], o = (per[f] ||= { max: 0, p99: 0, wp50: 0, wmax: 0 });
-    o.max = Math.max(o.max, p.perCallMs.max); o.p99 = Math.max(o.p99, p.perCallMs.p99);
-    o.wp50 = Math.max(o.wp50, p.waitFramesAll.p50); o.wmax = Math.max(o.wmax, p.waitFramesAll.max); o.budget = p.perCallMs.budget;
+  for (const [k, r] of Object.entries(cur.hall?.problems || {})) {
+    const b = base?.hall?.problems?.[k];
+    info('hall', `${k.split('|')[1]}: trace ${r.hAll}${b ? (b.hAll === r.hAll ? ' = base' : ' ≠ base') : ''}`, b && HR.line(b), HR.line(r));
   }
-  for (const [f, o] of Object.entries(per)) {
-    row('f time', `${short(f)}: longest call ms (p99 / max; budget ${o.budget}); wait frames per move p50/max`, '–',
-      `${r2(o.p99)} / ${r2(o.max)}; ${o.wp50}/${o.wmax}`, 'goal ≤ 33 ms', 'INFO');
+  for (const [k, p] of Object.entries(cur.gameRuns)) if (p.ownRange?.otherSafetyNets) {
+    const a = p.ownRange.otherSafetyNets;
+    info('nets', `${short(p.file)} s${k.split('|')[1]}: push/clavicle/steeper rest/move`, '', `${a.push.rest}/${a.push.move}, ${a.clavicleKey.rest}/${a.clavicleKey.move}, ${a.steepened.rest}/${a.steepened.move}`);
   }
-  row('f time', 'wall build ms (seeds)', base?.wallBuildMs && JSON.stringify(base.wallBuildMs), JSON.stringify(cur.wallBuildMs), 'info', 'INFO');
+  info('time', 'wall build ms (seeds)', base?.wallBuildMs && JSON.stringify(base.wallBuildMs), JSON.stringify(cur.wallBuildMs));
   const sumMs = (sp) => sp && Math.round(Object.values(sp).reduce((a, p) => a + (p.ms || 0), 0) / 1000);
-  row('f time', 'playback total s / audit s', base && `${sumMs(base.gameRuns)} / ${base.poseAuditS ?? '–'}`, `${sumMs(cur.gameRuns)} / ${cur.poseAuditS ?? '–'}`, 'info', 'INFO');
-  row('f time', 'whole run s', base?.s, cur.s, 'info', 'INFO');
+  info('time', 'playback total s / audit s / hall s', base && `${sumMs(base.gameRuns)} / ${base.poseAuditS ?? '–'} / ${base.hall?.s ?? '–'}`, `${sumMs(cur.gameRuns)} / ${cur.poseAuditS ?? '–'} / ${cur.hall?.s ?? '–'}`);
+  info('time', 'whole run s', base?.s, cur.s);
+  if (TR.unknown.size) info('trend', 'measurement names without a de Leva segment (weight 0)', '', [...TR.unknown].join(', '));
   return rows;
 }
 
-// Table as text (for a report): only RED, or everything
-export function table(res = lastResult, { all = true } = {}) {
-  const rows = (res?.rows || []).filter((r) => all || r.status === 'RED' || r.status === 'KNOWN');
-  return rows.map((r) => `${r.status.padEnd(6)} | ${r.rowGroup} | ${r.rowName} | base ${r.baseVal} | now ${r.curVal} | ${r.threshold}${r.reasonText ? ' | ' + r.reasonText : ''}`).join('\n');
+// Table as text (for a report): RED (+ KNOWN) and TREND rows; { all: true } = also GREEN and INFO
+export function table(res = lastResult, { all = false } = {}) {
+  const rows = (res?.rows || []).filter((r) => all || r.status === 'RED' || r.status === 'KNOWN' || r.status === 'TREND');
+  const green = (res?.rows || []).filter((r) => r.rowGroup === HARD && r.status === 'GREEN').length;
+  const head = `${res?.green ? 'GREEN' : 'RED'}: hard rows ${green} green, ${(res?.rows || []).filter((r) => r.status === 'RED').length} red`;
+  return [head, ...rows.map((r) => `${r.status.padEnd(6)} | ${r.rowName} | base ${r.baseVal} | now ${r.curVal} | ${r.threshold}${r.detail ? ' | ' + r.detail : ''}${r.reasonText ? ' | ' + r.reasonText : ''}`)].join('\n');
+}
+
+// Candidate baseline (step 0a): only in localStorage under its own key, NOT the baseline itself and not to a file – the baseline is
+// replaced only after the user's approval (R.saveBaseline). R.run({ compareTo: R.baseline(R.CANDIDATE) }) compares with it.
+export const CANDIDATE = 'regress-baseline-candidate';
+export function saveCandidate(res = lastResult, key = CANDIDATE) {
+  if (!res || res.quickRun) return 'no full run to save';
+  const keep = { ...res };
+  delete keep.rows; delete keep.green;
+  const json = JSON.stringify(keep);
+  localStorage.setItem(key, json);
+  return `candidate saved in localStorage['${key}'] (${json.length} chars)`;
 }
