@@ -80,6 +80,7 @@
 
     <div id="debug" class="panel debug"><div id="debugInfo"></div>
       <label class="dbgpick" title="How long the body tries extra stances at most when a move would otherwise go through the wall">try limit <select id="tryLimit"></select></label>
+      <label class="dbgpick" title="Draw the contact forces (arrows, 1 m = 1 body weight) and the centre of mass of the current pose from the static-equilibrium measure. Drawing only."><input type="checkbox" id="showForces"> force arrows</label>
       <label class="dbgpick" title="How many tries per technique the body uses to find its stance. 45 = default; until done = searches until it cannot improve (slower, every stance shifts).">stance search <select id="searchLimit"></select></label>
       <label class="dbgpick" title="Do clothing and hair count as body thickness (distance to the wall)? No = Erika's legs without tunic and boots (same skeleton as X Bot). Reloads the page (and the wall).">clothing <select id="clothing"><option value="1">counts</option><option value="0">does not count</option></select></label></div>
 

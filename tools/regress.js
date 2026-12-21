@@ -105,7 +105,17 @@ export const THRESHOLDS = {
 // Known exceptions to a HARD row (explained and accepted by the user). `rowName` = exactly the text of the row, `acceptedValue` =
 // the accepted value: as long as the row is not worse (now ≤ acceptedValue) it shows KNOWN instead of RED; worse → RED again.
 // The old KNOWN list (Ninja jump/flip, Erika severity beyond extreme) was about rows that are now trend / info (step 0a).
-export const BEKEND = [];
+// Step 0 afwerking (user decision A1, 2026-12-18): the six red hard rows of the 0a baseline are known faults that steps 1-2 must
+// solve; the accepted value is the frame count (rest + move, summed over the seeds) in the saved baseline. Worse -> RED again.
+const A1 = { date: '2026-12-18', reasonText: 'known fault, solved in steps 1-2 (decision A1)' };
+export const BEKEND = [
+  { rowName: 'Erika natural s7/s1/s9: body > TOUCH into a hold', acceptedValue: 546, ...A1, reasonText: 'thigh/forearm against a hold (open point "thigh against hold")' },
+  { rowName: 'Erika natural s7/s1/s9: joint beyond extreme', acceptedValue: 26, ...A1 },
+  { rowName: 'Erika s7 arrows during move 9: joint beyond extreme', acceptedValue: 1, ...A1 },
+  { rowName: 'hall (18 problems, Erika): body > TOUCH into the wall', acceptedValue: 458, ...A1, reasonText: 'hall = b0 "before" measurement (was info)' },
+  { rowName: 'hall (18 problems, Erika): body > TOUCH into a hold', acceptedValue: 630, ...A1, reasonText: 'hall = b0 "before" measurement (was info)' },
+  { rowName: 'hall (18 problems, Erika): joint beyond extreme', acceptedValue: 1207, ...A1, reasonText: 'hall = b0 "before" measurement (was info)' },
+];
 const known = (rowName) => BEKEND.find((b) => b.rowName === rowName);
 
 // ---------- Small math helpers ----------

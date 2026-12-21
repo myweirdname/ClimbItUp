@@ -51,7 +51,8 @@ function ik(R, T, l1, l2, q) {
 
 // Pose from parameters. prm: { X: [x, y, d] hip bone (panel), pitch (+ = top away from the wall), yaw, roll, spine (+ = chest
 // forward), arm: { lh, rh } bulge angle of the elbow (0 = elbow down along the panel, + = outward), leg: { lf, rf } (0 = knee away
-// from the wall, + = outward), el: { n: point } (elbow given: forearms vertical), free: { lh: true } (arm hangs, no hold) }
+// from the wall, + = outward), bulge: direction the elbow points to (overrides arm; for hanging arms with the wrist above the shoulder),
+// el: { n: point } (elbow given: forearms vertical), free: { lh: true } (arm hangs, no hold) }
 // holds: { lh, rh, lf, rf: [x, y] on the panel (d = 0) }.
 export function buildPose(sk, pn, holds, prm) {
   const side = { lh: -1, rh: 1, lf: -1, rf: 1 };
@@ -85,7 +86,7 @@ export function buildPose(sk, pn, holds, prm) {
       P.el[n] = prm.el[n];
       P.miss += Math.max(0, Math.abs(len(sub(P.el[n], P.sh[n])) - l1) - (prm.armTol ?? 1e-3));
     } else {
-      const ref = rot(mul(pn.U, -1), sub(wr, P.sh[n]).map((v) => v / len(sub(wr, P.sh[n]))), (prm.arm?.[n] || 0) * side[n]);
+      const ref = prm.bulge || rot(mul(pn.U, -1), sub(wr, P.sh[n]).map((v) => v / len(sub(wr, P.sh[n]))), (prm.arm?.[n] || 0) * side[n]);
       const s = ik(P.sh[n], wr, l1, l2, ref);
       P.miss += s.miss;
       P.el[n] = s.mid; P.elAxis[n] = s.axis;
@@ -409,11 +410,59 @@ export function unitTests(sk) {
 
 // ------------------------------------------------------------------------------------------------------------- checks (i)–(iv)
 const pct = (v) => Math.round(v * 1000) / 10;
-const summ = (o) => o && o.res?.ok ? { hands: pct(o.res.share.hands), feet: pct(o.res.share.feet), effort: +o.res.effort.toFixed(3),
+// |f|/W = length of the contact force vector / body weight (what Bonelli 2024 tabulate); `share` = only the vertical part (Noé).
+// handF / feetF = sum over the hands / the feet of |f|/W ([assumption]: Bonelli's "feet together" = sum of the two |F|/BW).
+const fRel = (r, limbs) => limbs.reduce((t, n) => t + (r.f[n] ? len(r.f[n]) / r.W : 0), 0);
+const summ = (o) => o && o.res?.ok ? { hands: pct(o.res.share.hands), feet: pct(o.res.share.feet), handF: +fRel(o.res, ['lh', 'rh']).toFixed(3),
+  feetF: +fRel(o.res, ['lf', 'rf']).toFixed(3), effort: +o.res.effort.toFixed(3),
   maxUtil: +o.res.maxUtil.toFixed(2), maxAt: o.res.maxAt } : { fail: o?.res?.why || 'no pose' };
 
+// ---------------------------------------------------------------------------------------------------------- Exel 2023 test (B7)
+// Exel et al. 2023 (doi 10.3389/fspor.2023.1251089), Table 1: 17 climbers (1.70 m, 62 kg), hanging on two holds, feet free, elbow
+// 180/135/90°; EXTERNAL joint moments in N·m/kg, mean ± SD (notes brondata.md Table 7d). The bands were fixed before this test;
+// when a value falls outside it is reported, not tuned. Pure mechanics: the answer follows from the geometry and the contact forces.
+export const EXEL = {
+  180: { shSag: [0.41, 0.15], shFront: [0.19, 0.09], shTransv: [0.07, 0.03], elSag: [0.13, 0.07], wrSag: [0.30, 0.04] },
+  135: { shSag: [0.49, 0.16], shFront: [0.45, 0.16], shTransv: [0.23, 0.07], elSag: [0.24, 0.14], wrSag: [0.31, 0.05] },
+  90: { shSag: [0.56, 0.18], shFront: [0.53, 0.22], shTransv: [0.41, 0.10], elSag: [0.39, 0.16], wrSag: [0.30, 0.04] },
+};
+// Hang on two holds 0.4 m apart (about shoulder width + a bit [assumption]), arms symmetric, elbow bent to `elbowDeg` (interior angle
+// between upper arm and forearm), elbows pointing away from the wall (anatomical: the forearm folds forward, so the elbow goes back).
+// The pelvis height is found so that shoulder–wrist distance matches the elbow angle; x and d put the centre of mass under the hands.
+export function exelHang(sk, elbowDeg) {
+  const pn = panel(0), [l1, l2] = sk.arm;
+  const dT = Math.min(l1 + l2 - 1e-4, Math.sqrt(l1 * l1 + l2 * l2 - 2 * l1 * l2 * Math.cos(elbowDeg * D)));
+  const holds = { lh: [-0.2, 2.2], rh: [0.2, 2.2], lf: [-0.1, 0], rf: [0.1, 0] };
+  let prm = { X: [0, 2.2 - 0.07 - dT - sk.sh[1], 0.05], pitch: 0, spine: 0, free: { lf: true, rf: true }, bulge: pn.N };
+  // strength limits must not block the mechanics (this is a check of the moments, not of the effort): all strengths ×10
+  const strength = strengthOf(sk.body, { arm: 10, trunk: 10, leg: 10, hip: 10 });
+  let P = null, res = null;
+  for (let it = 0; it < 80; it++) {
+    P = buildPose(sk, pn, holds, prm);
+    res = statics(sk.body, P, contactsOf(sk, pn, P, ['lh', 'rh'], { fmaxBW: 3 }), { strength });
+    if (!res.ok && !res.com) return { ok: false, why: res.why };
+    const mid = mul(add(P.grip.lh, P.grip.rh), 0.5), c = res.com;
+    const dist = len(sub(P.wr.rh, P.sh.rh));
+    if (res.ok && Math.abs(dist - dT) < 1e-5) break; // converged: P and res belong together (the centre of mass is on the line of the holds)
+    prm = { ...prm, X: [prm.X[0] + (mid[0] - c[0]), prm.X[1] + 0.7 * (dist - dT), prm.X[2] + (mid[2] - c[2])] };
+  }
+  if (P.miss > 1e-6) return { ok: false, why: `arm out of reach (${P.miss})` };
+  if (!res.ok) return { ok: false, why: res.why };
+  const C = contactsOf(sk, pn, P, ['lh', 'rh']), m = sk.body.mass, v = { shSag: 0, shFront: 0, shTransv: 0, elSag: 0, wrSag: 0 };
+  for (const n of ['lh', 'rh']) {
+    const sh = proximalMoment(sk.body, P, C, res, `${n}.shoulder`), el = proximalMoment(sk.body, P, C, res, `${n}.elbow`);
+    const tau = (pm, a) => pm.axes.find((x) => x.name === a).tau;
+    v.shSag += Math.abs(tau(sh, 'flex')) / 2 / m; v.shFront += Math.abs(tau(sh, 'abd')) / 2 / m; v.shTransv += Math.abs(tau(sh, 'rot')) / 2 / m;
+    v.elSag += Math.abs(tau(el, 'flex')) / 2 / m;
+    // wrist: moment of the hold force about the wrist, component about the left–right axis (hand weight neglected [assumption])
+    v.wrSag += Math.abs(dot(cross(sub(P.grip[n], P.wr[n]), res.f[n]), pn.X)) / 2 / m;
+  }
+  return { ok: true, P, res, v, elbow: elbowFlex(P, 'rh'), com: res.com };
+}
+
+
 export function checks(sk, { sens = true } = {}) {
-  const out = { i: {}, ii: {}, iii: {}, iv: {} }, verdict = [];
+  const out = { i: {}, ii: {}, iii: {}, iv: {}, exel: {} }, verdict = [], info = [];
   const v = (name, ok, info) => verdict.push({ name, ok: !!ok, info });
   // (i) imposed Noé
   for (const a of [0, 10]) {
@@ -450,6 +499,22 @@ export function checks(sk, { sens = true } = {}) {
       row[`${m} -5`].hands < row[`${m} 0`].hands && row[`${m} 0`].hands < row[`${m} 5`].hands,
       [row[`${m} -5`].hands, row[`${m} 0`].hands, row[`${m} 5`].hands]);
   }
+  // |f|/W against Bonelli 2024 Table I (brondata 7g; hand 1.44 m; −5/0/5° = slab/vertical/overhang): information, no band
+  const BON = { UP: { hand: [0.02, 0.10, 0.20], feet: [1.01, 0.95, 0.88] }, DOWN: { hand: [0.34, 0.39, 0.44], feet: [0.71, 0.67, 0.64] } };
+  for (const hy of [1.44, 1.62]) for (const m of ['UP', 'DOWN']) {
+    const mine = [-5, 0, 5].map((a) => out.iii[hy][`${m} ${a}`]);
+    info.push({ name: `|f|/W Bonelli, hand ${hy} m, ${m} (slab/vert/overhang)`,
+      info: { hand: mine.map((x) => x.handF), handBonelli: BON[m].hand, feet: mine.map((x) => x.feetF), feetBonelli: BON[m].feet } });
+  }
+  // (v) Exel 2023: hanging, external joint moments (N·m/kg) inside mean ± SD (SD band)
+  for (const e of [180, 135, 90]) {
+    const h = exelHang(sk, e);
+    out.exel[e] = h.ok ? { elbow: +h.elbow.toFixed(1), ...Object.fromEntries(Object.entries(h.v).map(([k, x]) => [k, +x.toFixed(3)])) } : { fail: h.why };
+    for (const [k, [mu, sd]] of Object.entries(EXEL[e])) {
+      const x = h.ok ? h.v[k] : NaN;
+      v(`(v) Exel hang, elbow ${e}°: ${k} ${mu} ± ${sd} N·m/kg`, Math.abs(x - mu) <= sd, +x.toFixed(3));
+    }
+  }
   // (iv) sensitivity
   if (sens) {
     const variants = [['arm×0.7', { strength: strengthOf(sk.body, { arm: 0.7 }) }], ['arm×1.3', { strength: strengthOf(sk.body, { arm: 1.3 }) }],
@@ -467,7 +532,7 @@ export function checks(sk, { sens = true } = {}) {
       v(`(iv) ${name}: (iii) DOWN > UP`, down, [-5, 0, 5].map((a) => [row[`iii DOWN ${a}`].hands, row[`iii UP ${a}`].hands]));
     }
   }
-  return { out, verdict };
+  return { out, verdict, info };
 }
 
 export function run({ key = KEY, sens = true } = {}) {
@@ -485,6 +550,7 @@ export function report(r, { all = false } = {}) {
   const red = r.unit.filter((u) => !u.ok), vr = r.verdict.filter((u) => !u.ok);
   lines.push(`unit tests: ${r.unit.length - red.length}/${r.unit.length} green; checks: ${r.verdict.length - vr.length}/${r.verdict.length} green; ${r.ms} ms`);
   for (const u of (all ? r.unit : red)) lines.push(`${u.ok ? 'ok ' : 'RED'} ${u.name} ${show(u.info)}`);
+  if (all) for (const u of r.info) lines.push(`info ${u.name} ${show(u.info)}`);
   for (const u of (all ? r.verdict : vr)) lines.push(`${u.ok ? 'ok ' : 'RED'} ${u.name} ${show(u.info)}`);
   return lines.join('\n');
 }
@@ -493,6 +559,6 @@ export function report(r, { all = false } = {}) {
 if (typeof window === 'undefined' && typeof process !== 'undefined' && process.argv[1]?.endsWith('staticsTest.js')) {
   const r = run({ sens: !process.argv.includes('--nosens') });
   console.log(report(r, { all: process.argv.includes('--all') }));
-  if (process.argv.includes('--json')) console.log(JSON.stringify({ i: r.out.i, ii: r.out.ii, iii: r.out.iii, iv: r.out.iv, strength: r.strength, body: r.body },
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ exel: r.out.exel, i: r.out.i, ii: r.out.ii, iii: r.out.iii, iv: r.out.iv, strength: r.strength, body: r.body },
     (k, v) => (k === '_r' ? undefined : typeof v === 'number' ? +v.toFixed(4) : v), 1));
 }

@@ -18,6 +18,36 @@ import { getHall, climberFor, FILES } from './hallRow.js';
 import * as SP from './startPose.js';
 import * as R from './regress.js';
 import { wp } from '../src/rig.js';
+import { W as STANCE_W } from '../src/stance.js';
+import { unionShape } from '../src/hall/hallShape.js';
+import * as THREE from 'three';
+
+// ---- B8 (unit test): per case ONLY the own section (panels, volumes) and the own holds are shown AND measured ----
+// The other holds/blocks of the hall are taken out of H.holds / H.shape (and hidden) while the case is measured, then put back.
+function isolate(H, cs) {
+  const prob = H.problems.find((p) => p.id === cs.problem), sec = H.section(prob.sectionId);
+  const own = new Set(prob.holds);
+  const vols = new Set(HALL_DEF.volumes.filter((v) => v.sectionId === prob.sectionId).map((v) => v.id));
+  const blocks = H.shape.blocks.filter((b) => b.name.split('.')[0] === prob.sectionId || vols.has(b.name));
+  const saved = { holds: H.holds, shape: H.shape, hidden: [] };
+  H.holds = prob.holds;
+  H.shape = unionShape(blocks, `${H.shape.name}:${prob.sectionId}`);
+  const box = new THREE.Box3(), x0 = sec.x0 - 0.05, x1 = sec.x0 + sec.faceWidth + 0.05;
+  for (const o of saved.holds) if (!own.has(o) && o.mesh.visible) { o.mesh.visible = false; saved.hidden.push(o.mesh); }
+  for (const o of H.group.children) { // panels, bodies, signs, pads, volumes of the other sections
+    if (!o.isMesh || !o.visible || saved.hidden.includes(o) || o.userData.hold) continue;
+    box.setFromObject(o);
+    const cx = (box.min.x + box.max.x) / 2;
+    if (cx < x0 || cx > x1) { o.visible = false; saved.hidden.push(o); }
+  }
+  return () => { H.holds = saved.holds; H.shape = saved.shape; for (const m of saved.hidden) m.visible = true; };
+}
+
+// ---- A3 (2 modes per situation): "hang" = the stance finder as it is (rest, straight arms preferred: W.bend); "pull" = ready to
+// climb: what the CURRENT finder allows without changing src/stance.js = elbow flexion costs nothing (W.bend = 0). Hip distance
+// does NOT respond to any weight (z stays at the start value, step 0 afwerking notes) – it needs the finder of step 1.
+// No distance limit in either mode (Zampagni 2011: no norm in cm).
+export const MODES = { hang: {}, pull: { bend: 0 } };
 
 // ---- extra problem (only in this page): vertical panel, hands normal, feet WIDE (±0.5 m) ----
 const EXTRA = [{
@@ -60,7 +90,7 @@ async function rest(c, secs) {
 }
 
 // measure one case: wrapper around reset() plays k moves + releases, then startPose.measureAll does its normal rest + measurement
-async function measureCase(cs, pic, w = 300, h = 400) {
+async function measureCase(cs, pic, w = 300, h = 400, mode = 'hang', isolated = true) {
   const c = await climberFor(FILES[0]), H = getHall();
   if (!H.problems.some((p) => p.id === cs.problem)) throw new Error(`problem ${cs.problem} not in the hall: reload the page and import catalog.js first`);
   const T0 = performance.now();
@@ -92,9 +122,11 @@ async function measureCase(cs, pic, w = 300, h = 400) {
     return origUpdate.apply(this, a);
   };
   let res;
+  const W0 = { ...STANCE_W }, undo = isolated ? isolate(H, cs) : () => {};
+  Object.assign(STANCE_W, MODES[mode]);
   try {
     res = await SP.measureAll({ ids: [cs.problem], pictures: pic, cols: 1, w, h });
-  } finally { c.update = origUpdate; }
+  } finally { c.update = origUpdate; Object.assign(STANCE_W, W0); undo(); }
   const o = res[0];
   const s = c.stance || {};
   o.stanceCost = s.cost ?? null; o.stanceParts = s.parts ?? null; o.stanceMs = s.ms ?? null; o.evals = s.evals ?? null;
@@ -103,12 +135,12 @@ async function measureCase(cs, pic, w = 300, h = 400) {
   return { o, canvas: res.canvas };
 }
 
-export async function run({ pictures = true, port = 8170, perSheet = 6, cols = 3, only = null } = {}) {
-  const list = CASES.filter((cs) => !only || only.includes(cs.n));
+export async function run({ pictures = true, port = 8170, perSheet = 6, cols = 3, only = null, modes = ['hang', 'pull'], isolated = true } = {}) {
+  const list = CASES.filter((cs) => !only || only.includes(cs.n)).flatMap((cs) => modes.map((mode) => ({ ...cs, mode })));
   const out = [];
   const cvs = [];
   for (const cs of list) {
-    const { o, canvas } = await measureCase(cs, pictures);
+    const { o, canvas } = await measureCase(cs, pictures, 300, 400, cs.mode, isolated);
     out.push({ ...o, ...cs });
     if (pictures) cvs.push(canvas);
   }
@@ -125,26 +157,26 @@ export async function run({ pictures = true, port = 8170, perSheet = 6, cols = 3
         ctx.drawImage(cvs[s * perSheet + i], x, y);
         ctx.fillStyle = '#fff'; ctx.fillRect(x, y, w, 22); // replace startPose's label by the catalogue label
         ctx.fillStyle = '#111'; ctx.font = 'bold 15px sans-serif';
-        ctx.fillText(`#${cs.n} ${cs.id}  (${r.panel}°)  ${r.contacts}`, x + 6, y + 16);
+        ctx.fillText(`#${cs.n} ${cs.mode} ${cs.id}  (${r.panel}°)  ${r.contacts}`, x + 6, y + 16);
         ctx.strokeStyle = '#999'; ctx.strokeRect(x, y, w, h);
       });
-      await SP.save(cv, `0b-sheet-${s + 1}`.replace(/$/, '.png'), port);
+      await SP.save(cv, `afw-sheet-${s + 1}`.replace(/$/, '.png'), port);
     }
     // single sheets per case would be 24 files; the overview sheets above + per-case crops on request: K.one(n)
   }
   const data = out.map((r) => { const { canvas, ...x } = r; return x; });
   if (port) {
     const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
-    await fetch(`http://127.0.0.1:${port}/save?name=0b-table.json`, { method: 'POST', body: blob });
+    await fetch(`http://127.0.0.1:${port}/save?name=afw-table.json`, { method: 'POST', body: blob });
   }
   return data;
 }
 
 // one case, larger picture (side | oblique), saved as 0b-case-<n>.png
-export async function one(n, { port = 8170, w = 520, h = 700 } = {}) {
+export async function one(n, { port = 8170, w = 520, h = 700, mode = 'hang', isolated = true, name = null } = {}) {
   const cs = CASES.find((c) => c.n === n);
-  const { o, canvas } = await measureCase(cs, true, w, h);
-  await SP.save(canvas, `0b-case-${n}.png`, port);
+  const { o, canvas } = await measureCase(cs, true, w, h, mode, isolated);
+  await SP.save(canvas, name || `0b-case-${n}-${mode}.png`, port);
   return o;
 }
 
@@ -158,7 +190,7 @@ export function table(res) {
     const notes = [r.wall.cm > 0 ? `wall ${r.wall.cm} cm (${r.wall.part})` : '', r.stance.fails.length ? `fails: ${r.stance.fails.join(', ')}` : '',
       Object.values(r.hover).some((v) => v > 0.5) ? `hover ${Object.entries(r.hover).filter(([, v]) => v > 0.5).map(([k, v]) => `${k} ${v}`).join(' ')}` : '',
       r.nets.steepen ? `steepen ${r.nets.steepen}` : '', r.nets.push ? `push ${r.nets.push}` : '', r.nets.clavicle ? `clav ${r.nets.clavicle}` : '', r.nets.wallSafe ? `wallSafe ${r.nets.wallSafe}` : ''].filter(Boolean).join('; ') || '-';
-    return `| ${r.n} | ${r.id} | ${r.panel} | ${r.contacts} | ${f(r.stance.tech)} | ${f(r.hipWall)} | ${f(A.lh.elbow)}/${f(A.rh.elbow)} | ${f(L.lf.knee)}/${f(L.rf.knee)} | ${f(L.lf.hip)}/${f(L.rf.hip)} | ${f(r.com.side)}/${f(r.com.deep)}/${f(r.com.height)} | ${f(r.pelvis.g)}/${f(r.pelvis.panel)} |  | ${f(r.stanceCost)} | ${f(r.stanceMs)} | ${r.totalMs} | ${notes} |`;
+    return `| ${r.n} ${r.mode || ''} | ${r.id} | ${r.panel} | ${r.contacts} | ${f(r.stance.tech)} | ${f(r.hipWall)} | ${f(A.lh.elbow)}/${f(A.rh.elbow)} | ${f(L.lf.knee)}/${f(L.rf.knee)} | ${f(L.lf.hip)}/${f(L.rf.hip)} | ${f(r.com.side)}/${f(r.com.deep)}/${f(r.com.height)} | ${f(r.pelvis.g)}/${f(r.pelvis.panel)} |  | ${f(r.stanceCost)} | ${f(r.stanceMs)} | ${r.totalMs} | ${notes} |`;
   });
   return [head, sep, ...rows].join('\n');
 }

@@ -72,9 +72,10 @@ export class RigClimber extends Climber {
     // At most this many extra wall attempts for one new stance (solveStanceNowGen); after that the best so far wins and the
     // per-frame safety net catches the rest. A NUMBER OF ATTEMPTS, not a clock time: with a clock the choice depended on the speed of
     // the computer and on a hidden/throttled tab (Gemini review §1.4). 60 ≈ the former 10 s on the development PC (step 0a, 2026-12-18:
-    // one attempt p50 84 ms / p90 163 ms / max 248 ms → 10 s / p90 ≈ 60); the list holds at most 9 attempts, so 60 is a guard only.
+    // one attempt p50 84 ms / p90 163 ms / max 248 ms → 10 s / p90 ≈ 60); the list holds at most 9 attempts, so the limit is a guard only.
+    // Raised to 200 (user decision A2, 2026-12-18): generous for analysis and tests; adjustable in the debug screen.
     // Can be set with ?tries= (number) to try on a phone.
-    this.wallTryLimit = 60;
+    this.wallTryLimit = 200;
     // Evaluations per technique for the stance search (stance.js solveStanceGen). Default 45; Infinity = until converged
     // (hall step b0: moves every stance, not yet the default). Can be set in the debug screen or with ?search= (0 = until done).
     this.stanceBudget = 45;

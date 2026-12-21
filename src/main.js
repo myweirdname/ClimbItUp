@@ -11,6 +11,7 @@ import { CLOTHING } from './bodies.js';
 import { createHall } from './hall/hall.js';
 import { enableTestMode } from './hall/testMode.js';
 import { wall as wallShape } from './wallShape.js';
+import { ForceView } from './body/forceView.js';
 
 // Newer version online? Then reload fresh (especially for phones, see fresh.js).
 keepFresh();
@@ -99,13 +100,13 @@ let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.r
 let routeOnly = hasRoutes; // like bouldering: only holds of your own route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
 const climber = charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
-// Limit on the extra wall attempts per stance (RigClimber.wallTryLimit, a number of attempts, default 60): choice in the debug
+// Limit on the extra wall attempts per stance (RigClimber.wallTryLimit, a number of attempts, default 200): choice in the debug
 // screen, remembered via ?tries= (number of attempts)
 if (params.get('tries') && climber.wallTryLimit != null) climber.wallTryLimit = Math.max(0, Math.round(+params.get('tries')) || 0);
 const tryLimitSel = document.getElementById('tryLimit');
 if (tryLimitSel && climber.wallTryLimit != null) {
   const cur = climber.wallTryLimit;
-  const opts = [0, 1, 2, 3, 5, 10, 20, 60];
+  const opts = [0, 1, 2, 3, 5, 10, 20, 60, 200, 500];
   if (!opts.includes(cur)) opts.push(cur), opts.sort((a, b) => a - b);
   for (const s of opts) tryLimitSel.add(new Option(s === 0 ? '0 (none)' : `${s} ${s === 1 ? 'try' : 'tries'}`, s, false, s === cur));
   tryLimitSel.onchange = () => {
@@ -412,6 +413,11 @@ addEventListener('resize', () => {
 });
 
 // ---------- Debug screen (click 3x top right) ----------
+// Force arrows (V7): contact forces + centre of mass from src/body/statics.js, drawing only, off by default
+const forceView = climber instanceof RigClimber ? new ForceView(scene, charFile) : null;
+const forceBox = document.getElementById('showForces');
+if (forceBox && forceView?.body) forceBox.onchange = () => { forceView.on = forceBox.checked; };
+else if (forceBox) forceBox.parentElement.style.display = 'none';
 let debugClicks = 0, debugClickTimer = 0, debugRefresh = 0, fps = 60;
 $('debugZone').addEventListener('pointerdown', (e) => {
   e.stopPropagation();
@@ -432,6 +438,7 @@ function updateDebug(dt) {
     const l = climber.limbs[n];
     return `${n}:${l.hold ? l.hold.type : l.move ? '→' : '–'}`;
   }).join(' ');
+  if (forceView?.on) forceView.update(climber, 0.2); // (this function runs every 0.2 s while the debug screen is open)
   $('debugInfo').innerHTML =
     row('version', `<b>${VERSION}</b>`) +
     row('wall', `${wallMode} · seed ${seed}` + (wall.info.fillers != null ? ` · +${wall.info.fillers} holds · ${wall.info.ms} ms` : '')) +
@@ -445,6 +452,7 @@ function updateDebug(dt) {
     row('com', v(climber.com)) +
     row('speed', climber.comVel.length().toFixed(2) + ' m/s') +
     row('limbs', limbs) +
+    (forceView?.on ? row('forces', forceView.status) : '') +
     row('selected', selected || '–') +
     (climber.wait ? row('thinking', `last ${(climber.wait.last / 1000).toFixed(2)} s · max ${(climber.wait.max / 1000).toFixed(2)} s` +
       ` · ${climber.wait.n}×`) : '');
