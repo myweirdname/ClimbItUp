@@ -4,6 +4,7 @@
 // fails it is reported, not tuned.
 //
 //   Browser console:  T = await import('/tools/staticsTest.js'); r = T.run(); T.report(r)
+//   (r = T.run({ sens: false, variants: false }) = without the slow parts)
 //   Node (with a stub for 'three', see the notes):  node --import <loader> tools/staticsTest.js
 //
 // Poses are built here with a small stand-alone builder on Erika's skeleton (reachData.js: torso points and segment lengths from the
@@ -13,7 +14,7 @@ import { BODIES, THICK } from '../src/bodies.js';
 import { REACH_DATA } from '../src/reachData.js';
 import { strengthOf, FMAX_BW, MU, G } from '../src/body/strength.js';
 import { statics, qp, proximalMoment } from '../src/body/statics.js';
-import { lumbarFraction, add, sub, mul, dot, cross, len, norm, lerp } from '../src/body/mass.js';
+import { lumbarFraction, segmentsOf, add, sub, mul, dot, cross, len, norm, lerp } from '../src/body/mass.js';
 
 const D = Math.PI / 180;
 const KEY = 'ErikaArcher.glb';
@@ -188,6 +189,38 @@ export function noeHolds(sk) {
 // pose for symmetric parameters (vector form for the search)
 const symPrm = (q) => ({ X: [0, q.y, q.d], pitch: q.pitch, spine: q.spine, arm: { lh: q.arm, rh: q.arm }, leg: { lf: q.leg, rf: q.leg } });
 
+// Variant (B9): maximum moments that depend on the joint angle (opt.curve; without it: opt.strength or the default constants).
+//  - knee: Anderson 2007 eq. C1·cos(C2(θ − C3)), table 3, 18–25 y (θ = knee flexion, rad) → factor on the peak C1; at least 0.05
+//    [assumption, only so that nothing is divided by zero near the ends of the range];
+//  - shoulder FLEXION only: Aronis et al. 2026 (doi 10.3390/jfmk11010020, 14 men, isometric, 90–160° elevation): −0.6317·x + 157.21 % of
+//    the best value; x = angle between the upper arm and the trunk's down axis. Below 90° 1, above 160° the value at 160° [assumption:
+//    not extrapolated]. No curve for the other shoulder directions or the elbow (no source).
+const KNEE_CURVE = { female: { ext: [1.187, 1.274], flex: [0.873, 0.635] }, male: { ext: [1.258, 1.133], flex: [0.869, 0.522] } };
+export function curveFactors(sk, P) {
+  const K = KNEE_CURVE[sk.body.sex === 'male' ? 'male' : 'female'], out = { kneeExt: {}, kneeFlex: {}, shFlex: {} };
+  for (const n of ['lf', 'rf']) {
+    const th = kneeFlex(P, n) * D, f = ([c2, c3]) => Math.max(0.05, Math.cos(c2 * (th - c3)));
+    out.kneeExt[n] = f(K.ext); out.kneeFlex[n] = f(K.flex);
+  }
+  for (const n of ['lh', 'rh']) {
+    const x = Math.min(160, Math.max(90, ang(sub(P.el[n], P.sh[n]), mul(P.chest.u, -1))));
+    out.shFlex[n] = Math.min(1, (157.21 - 0.6317 * x) / 100);
+  }
+  return out;
+}
+// statics() takes one value for both sides and reads it once per side, left first: a getter hands out left, then right (checked in
+// unitTests: utilisation = moment / own maximum on both sides).
+function strengthFor(sk, P, opt) {
+  if (!opt.curve) return opt.strength;
+  const s = opt.strength || strengthOf(sk.body), c = curveFactors(sk, P);
+  const sided = (v, f, [l, r]) => { let k = 0; return { enumerable: true, get: () => v * f[k++ % 2 ? r : l] }; };
+  return { ...s,
+    knee: Object.defineProperties({}, { flex: sided(s.knee.flex, c.kneeFlex, ['lf', 'rf']), ext: sided(s.knee.ext, c.kneeExt, ['lf', 'rf']) }),
+    shoulder: Object.defineProperty({ ...s.shoulder }, 'flex', sided(s.shoulder.flex, c.shFlex, ['lh', 'rh'])) };
+}
+// Variant (B9): hip bone at least opt.hipMin from the panel (m); returns how much is missing (0 without the option)
+const hipShort = (pn, P, opt) => Math.max(0, (opt.hipMin ?? -Infinity) - pn.dist(P.X));
+
 // (i) imposed Noé pose: forearms vertical (elbow straight below the wrist), trunk as close to the panel as the thicknesses allow
 // (minimise the distance of hip bone + chest to the panel), legs reach; the effort is NOT used to choose this pose.
 export function noeImposed(sk, aDeg, opt = {}) {
@@ -206,22 +239,38 @@ export function noeImposed(sk, aDeg, opt = {}) {
     el[n] = e;
   }
   const mk = (q) => ({ ...symPrm(q), el, armTol: Infinity });
-  const cost = (q) => {
-    const P = buildPose(sk, pn, holds, mk(q));
-    const miss = Math.abs(len(sub(P.el.rh, P.sh.rh)) - sk.arm[0]); // the upper arm must fit between shoulder and elbow
-    const pen = penalty(P, checkPose(sk, pn, P));
-    if (pen) return pen + 10 * miss;
-    return pn.dist(P.X) + pn.dist(P.chestPt) + 1e3 * miss * miss + 10 * miss;
-  };
-  const starts = [];
-  for (const y of [0.85, 0.95]) for (const d of [0.25, 0.35]) starts.push({ y, d, pitch: 0, spine: 0, arm: 0, leg: 0.6 });
-  const s = patternSearch(cost, starts, { y: 0.05, d: 0.05, pitch: 8 * D, spine: 8 * D, leg: 15 * D }, { budget: 6000 });
+  const s = noeSearch(sk, pn, holds, mk, opt);
   const P = buildPose(sk, pn, holds, mk(s.p));
   const miss = P ? Math.abs(len(sub(P.el.rh, P.sh.rh)) - sk.arm[0]) : Infinity;
   const ok = miss < 0.005 && valid(sk, pn, P);
-  const res = ok ? statics(sk.body, P, contactsOf(sk, pn, P, ['lh', 'rh', 'lf', 'rf'], opt), { strength: opt.strength })
+  const res = ok ? statics(sk.body, P, contactsOf(sk, pn, P, ['lh', 'rh', 'lf', 'rf'], opt), { strength: strengthFor(sk, P, opt) })
     : { ok: false, why: `imposed pose not possible (upper arm misses ${(miss * 100).toFixed(1)} cm; ${checkPose(sk, pn, P).join(', ')})` };
   return { pn, P, prm: s.p, miss, res, evals: s.evals };
+}
+
+// Search for the imposed pose: hip bone + chest as close to the panel as allowed. The arm length is a condition, not a penalty: the pelvis
+// height is SOLVED from it (bisection), so only d, pitch and spine are searched; starts on a grid. (Until 12-22 it was a penalty term; that
+// narrow valley stopped the search early, chest 4 cm too far at 10° and 48 instead of 54 % on the hands. Same criterion, better search.)
+function noeSearch(sk, pn, holds, mk, opt) {
+  const gap = (q) => { const P = buildPose(sk, pn, holds, mk(q)); return len(sub(P.el.rh, P.sh.rh)) - sk.arm[0]; };
+  const cost = (q) => {
+    let best = Infinity;
+    for (let y = 0.7, g0 = gap({ ...q, y }); y < 1.1; y += 0.02) {
+      const g1 = gap({ ...q, y: y + 0.02 });
+      if (g0 * g1 <= 0) {
+        let lo = y, hi = y + 0.02;
+        for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; if (gap({ ...q, y: m }) * g0 > 0) lo = m; else hi = m; }
+        const P = buildPose(sk, pn, holds, mk({ ...q, y: lo }));
+        const c = penalty(P, checkPose(sk, pn, P), hipShort(pn, P, opt)) || pn.dist(P.X) + pn.dist(P.chestPt);
+        if (c < best) { best = c; q.y = lo; }
+      }
+      g0 = g1;
+    }
+    return best;
+  };
+  const starts = [];
+  for (const d of [0.18, 0.23, 0.28]) for (const pitch of [-20, -8, 4]) for (const spine of [-12, 0, 12]) starts.push({ d, pitch: pitch * D, spine: spine * D, arm: 0, leg: 0.6 });
+  return patternSearch(cost, starts, { d: 0.02, pitch: 6 * D, spine: 6 * D }, { budget: 20000, shrink: 5 });
 }
 
 // (ii) free pose: same holds, the rough search minimises the statics effort (no other preference); hard: collisions, limits
@@ -230,17 +279,18 @@ export function freePose(sk, aDeg, holds, opt = {}) {
   const limbs = ['lh', 'rh', 'lf', 'rf'];
   const cost = (q) => {
     const P = buildPose(sk, pn, holds, symPrm(q));
-    const pen = penalty(P, checkPose(sk, pn, P));
+    const pen = penalty(P, checkPose(sk, pn, P), hipShort(pn, P, opt));
     if (pen) return pen;
-    const r = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: opt.strength });
+    const r = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: strengthFor(sk, P, opt) });
     return r.ok ? r.effort : Infinity;
   };
   const starts = [];
   for (const y of [0.75, 0.95]) for (const d of [0.22, 0.4]) for (const arm of [0, 40 * D]) starts.push({ y, d, pitch: 0, spine: 0, arm, leg: 0.6 });
+  if (opt.start) starts.push(opt.start);
   const s = patternSearch(cost, starts, { y: 0.06, d: 0.06, pitch: 8 * D, spine: 8 * D, arm: 20 * D, leg: 20 * D }, { budget: opt.budget ?? 4000 });
   if (!(s.c < BIG)) return { pn, P: null, res: { ok: false, why: 'no allowed pose found' }, prm: null };
   const P = buildPose(sk, pn, holds, symPrm(s.p));
-  const res = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: opt.strength });
+  const res = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: strengthFor(sk, P, opt) });
   // smallest collision-free hip–panel distance for this pose family (only d changes): how close could the trunk be?
   let dMin = s.p.d;
   for (let d = s.p.d; d > 0.05; d -= 0.002) {
@@ -262,19 +312,20 @@ export function bonelli(sk, aDeg, mode, opt = {}) {
   const cost = (q) => {
     const P = buildPose(sk, pn, holds, prmOf(q));
     const ex = mode === 'UP' ? Math.max(0, kneeFlex(P, 'lf') - 10, kneeFlex(P, 'rf') - 10) / 100 : Math.max(0, elbowFlex(P, 'rh') - 10) / 100;
-    const pen = penalty(P, checkPose(sk, pn, P, { skip: { lh: true } }), ex);
+    const pen = penalty(P, checkPose(sk, pn, P, { skip: { lh: true } }), ex + hipShort(pn, P, opt));
     if (pen) return pen;
-    const r = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: opt.strength });
+    const r = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: strengthFor(sk, P, opt) });
     return r.ok ? r.effort : Infinity;
   };
   const starts = [];
   const ys = mode === 'UP' ? [0.92, 0.97] : [0.6, 0.75];
   for (const y of ys) for (const d of [0.2, 0.3, 0.45]) for (const x of [0, 0.1]) starts.push({ x, y, d, pitch: 0, yaw: 0, roll: 0, spine: 0, arm: 0, legL: 0.5, legR: 0.5 });
+  if (opt.start) starts.unshift(opt.start); // first: the budget may run out before the last start
   const s = patternSearch(cost, starts, { x: 0.04, y: 0.04, d: 0.05, pitch: 8 * D, yaw: 10 * D, roll: 6 * D, spine: 8 * D, arm: 20 * D, legL: 20 * D, legR: 20 * D },
     { budget: opt.budget ?? 8000 });
   if (!(s.c < BIG)) return { pn, P: null, res: { ok: false, why: 'no allowed pose found' } };
   const P = buildPose(sk, pn, holds, prmOf(s.p));
-  const res = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: opt.strength });
+  const res = statics(sk.body, P, contactsOf(sk, pn, P, limbs, opt), { strength: strengthFor(sk, P, opt) });
   return { pn, P, res, prm: s.p, evals: s.evals, knee: Math.max(kneeFlex(P, 'lf'), kneeFlex(P, 'rf')), elbow: elbowFlex(P, 'rh') };
 }
 
@@ -398,6 +449,24 @@ export function unitTests(sk) {
     t('Noé pose: QP answer satisfies KKT', q.feas < 1e-8 && q.stat < 1e-8 && q.dual > -1e-9, q);
   } else t('imposed Noé pose built and in equilibrium', false, noe.res?.why || 'no pose');
 
+  // angle-dependent strength (variant B9): each side gets its own maximum
+  {
+    const pv = panel(0), P2 = buildPose(sk, pv, { lh: [-0.3, 1.7], rh: [0.3, 1.5], lf: [-0.2, 0], rf: [0.2, 0.35] },
+      { X: [0, 0.85, 0.3], pitch: 0, spine: 0, arm: { lh: 0, rh: 0 }, leg: { lf: 0.6, rf: 0.6 } });
+    const s2 = statics(sk.body, P2, contactsOf(sk, pv, P2, ['lh', 'rh', 'lf', 'rf']), { strength: strengthFor(sk, P2, { curve: true }) });
+    const c = curveFactors(sk, P2), s0 = strengthOf(sk.body);
+    let w = s2.ok ? 0 : Infinity;
+    if (s2.ok) for (const n of ['lf', 'rf']) {
+      const tq = s2.tau[`${n}.knee`].flex, mx = tq >= 0 ? s0.knee.flex * c.kneeFlex[n] : s0.knee.ext * c.kneeExt[n];
+      w = Math.max(w, Math.abs(tq / mx - s2.util[`${n}.knee`].flex));
+    }
+    if (s2.ok) for (const n of ['lh', 'rh']) {
+      const tq = s2.tau[`${n}.shoulder`].flex, mx = tq >= 0 ? s0.shoulder.flex * c.shFlex[n] : s0.shoulder.ext;
+      w = Math.max(w, Math.abs(tq / mx - s2.util[`${n}.shoulder`].flex));
+    }
+    t('angle-dependent strength: own maximum per side', w < 1e-9 && Math.abs(c.kneeExt.lf - c.kneeExt.rf) > 0.05, { w, ext: c.kneeExt });
+  }
+
   // 40° overhang, two good hand holds (jugs) + two footholds: the feet still carry (> 0)
   const pn40 = panel(40), h40 = { lh: [-0.3, 1.45], rh: [0.3, 1.45], lf: [-0.25, 0.2], rf: [0.25, 0.2] };
   const p40 = { X: [0, 0.75, 0.3], pitch: 0, spine: 0, arm: { lh: 0, rh: 0 }, leg: { lf: 0.6, rf: 0.6 } };
@@ -426,40 +495,77 @@ export const EXEL = {
   135: { shSag: [0.49, 0.16], shFront: [0.45, 0.16], shTransv: [0.23, 0.07], elSag: [0.24, 0.14], wrSag: [0.31, 0.05] },
   90: { shSag: [0.56, 0.18], shFront: [0.53, 0.22], shTransv: [0.41, 0.10], elSag: [0.39, 0.16], wrSag: [0.30, 0.04] },
 };
-// Hang on two holds 0.4 m apart (about shoulder width + a bit [assumption]), arms symmetric, elbow bent to `elbowDeg` (interior angle
-// between upper arm and forearm), elbows pointing away from the wall (anatomical: the forearm folds forward, so the elbow goes back).
-// The pelvis height is found so that shoulder–wrist distance matches the elbow angle; x and d put the centre of mass under the hands.
-export function exelHang(sk, elbowDeg) {
-  const pn = panel(0), [l1, l2] = sk.arm;
-  const dT = Math.min(l1 + l2 - 1e-4, Math.sqrt(l1 * l1 + l2 * l2 - 2 * l1 * l2 * Math.cos(elbowDeg * D)));
-  const holds = { lh: [-0.2, 2.2], rh: [0.2, 2.2], lf: [-0.1, 0], rf: [0.1, 0] };
-  let prm = { X: [0, 2.2 - 0.07 - dT - sk.sh[1], 0.05], pitch: 0, spine: 0, free: { lf: true, rf: true }, bulge: pn.N };
-  // strength limits must not block the mechanics (this is a check of the moments, not of the effort): all strengths ×10
-  const strength = strengthOf(sk.body, { arm: 10, trunk: 10, leg: 10, hip: 10 });
-  let P = null, res = null;
-  for (let it = 0; it < 80; it++) {
-    P = buildPose(sk, pn, holds, prm);
-    res = statics(sk.body, P, contactsOf(sk, pn, P, ['lh', 'rh'], { fmaxBW: 3 }), { strength });
-    if (!res.ok && !res.com) return { ok: false, why: res.why };
-    const mid = mul(add(P.grip.lh, P.grip.rh), 0.5), c = res.com;
-    const dist = len(sub(P.wr.rh, P.sh.rh));
-    if (res.ok && Math.abs(dist - dT) < 1e-5) break; // converged: P and res belong together (the centre of mass is on the line of the holds)
-    prm = { ...prm, X: [prm.X[0] + (mid[0] - c[0]), prm.X[1] + 0.7 * (dist - dT), prm.X[2] + (mid[2] - c[2])] };
+// Pose and forces as in the paper (read 12-22):
+//  - §2.2: forearm VERTICAL, the distance between the handles adjusted to that; elbow angle with a goniometer; 22 mm edge, open crimp;
+//  - figure 2 (seen from behind): elbows point SIDEWAYS, upper arm in the frontal plane, trunk upright (figure: ASSUMPTION exactly so);
+//  - §2.3/2.4: only vertical and medio-lateral forces, applied at the finger markers; per arm; "peak" of the middle of the trial;
+//  - axes: OpenSim, Rajagopal model: shoulder flexion about the trunk's left–right axis, then adduction (front–back axis), then
+//    rotation about the upper arm; elbow flexion about its hinge. (Order from Rajagopal2016.osim; Exel "slightly modified" the model.)
+//  - NOT in the paper: grip distance in m, wrist–finger offset (here WRIST), side/direction of the lateral force.
+// No optimisation: with the centre of mass under the holds each hand carries W/2; opt.lateral (N per hand, + = hold pushes the hand
+// outward) is the only freedom left in a symmetric hang. At 180° the arm is straight from shoulder to wrist (tilts about 1°).
+export function exelHang(sk, elbowDeg, { lateral = 0 } = {}) {
+  const pn = panel(0), [l1, l2] = sk.arm, E = elbowDeg * D, m = sk.body.mass, H = 2.2, straight = elbowDeg >= 179.9;
+  const legs = { lf: [-0.1, 0], rf: [0.1, 0] };
+  let X = [0, H - 0.5 - sk.sh[1], 0.05], hw = sk.sh[0], P = null, err = Infinity;
+  for (let it = 0; it < 300 && err > 1e-9; it++) {
+    const P0 = buildPose(sk, pn, { lh: [-hw, H], rh: [hw, H], ...legs }, { X, pitch: 0, spine: 0, free: { lf: true, rf: true }, bulge: pn.N });
+    const s = P0.sh.rh, w = P0.wr.rh, el = {};
+    let wantY, wantHw;
+    if (straight) {
+      const lat = w[0] - s[0], dz = w[2] - s[2];
+      wantY = w[1] - Math.sqrt((l1 + l2) ** 2 - lat * lat - dz * dz); wantHw = sk.sh[0];
+      for (const n of ['lh', 'rh']) el[n] = lerp(P0.sh[n], P0.wr[n], l1 / (l1 + l2));
+    } else {
+      const dz = s[2] - w[2];
+      wantY = w[1] - l2 + l1 * Math.cos(E); wantHw = sk.sh[0] + Math.sqrt(Math.max(0, (l1 * Math.sin(E)) ** 2 - dz * dz));
+      for (const n of ['lh', 'rh']) el[n] = add(P0.wr[n], [0, -l2, 0]);
+    }
+    P = buildPose(sk, pn, { lh: [-hw, H], rh: [hw, H], ...legs }, { X, pitch: 0, spine: 0, free: { lf: true, rf: true }, el, armTol: Infinity });
+    const com = segmentsOf(sk.body, P).com;
+    err = Math.max(Math.abs(wantY - s[1]), Math.abs(wantHw - hw), Math.abs(com[2]), Math.abs(len(sub(P.el.rh, P.sh.rh)) - l1));
+    if (err > 1e-9) { X = [X[0], X[1] + (wantY - s[1]), X[2] - com[2]]; hw = wantHw; }
   }
-  if (P.miss > 1e-6) return { ok: false, why: `arm out of reach (${P.miss})` };
-  if (!res.ok) return { ok: false, why: res.why };
-  const C = contactsOf(sk, pn, P, ['lh', 'rh']), m = sk.body.mass, v = { shSag: 0, shFront: 0, shTransv: 0, elSag: 0, wrSag: 0 };
+  if (err > 1e-6) return { ok: false, why: `pose not found (${err})` };
+  const W = segmentsOf(sk.body, P).M * G, f = { lh: [-lateral, W / 2, 0], rh: [lateral, W / 2, 0] };
+  const C = contactsOf(sk, pn, P, ['lh', 'rh']), v = { shSag: 0, shFront: 0, shTransv: 0, elSag: 0, wrSag: 0 };
   for (const n of ['lh', 'rh']) {
-    const sh = proximalMoment(sk.body, P, C, res, `${n}.shoulder`), el = proximalMoment(sk.body, P, C, res, `${n}.elbow`);
-    const tau = (pm, a) => pm.axes.find((x) => x.name === a).tau;
-    v.shSag += Math.abs(tau(sh, 'flex')) / 2 / m; v.shFront += Math.abs(tau(sh, 'abd')) / 2 / m; v.shTransv += Math.abs(tau(sh, 'rot')) / 2 / m;
-    v.elSag += Math.abs(tau(el, 'flex')) / 2 / m;
-    // wrist: moment of the hold force about the wrist, component about the left–right axis (hand weight neglected [assumption])
-    v.wrSag += Math.abs(dot(cross(sub(P.grip[n], P.wr[n]), res.f[n]), pn.X)) / 2 / m;
+    const sh = proximalMoment(sk.body, P, C, { f }, `${n}.shoulder`).M, el = proximalMoment(sk.body, P, C, { f }, `${n}.elbow`);
+    const h = norm(sub(P.el[n], P.sh[n])), k = 1 / 2 / m;
+    v.shSag += Math.abs(dot(sh, P.chest.r)) * k; v.shFront += Math.abs(dot(sh, P.chest.f)) * k; v.shTransv += Math.abs(dot(sh, h)) * k;
+    v.elSag += Math.abs(el.axes[0].tau) * k;
+    v.wrSag += Math.abs(dot(cross(sub(P.grip[n], P.wr[n]), f[n]), pn.X)) * k; // hand weight neglected [assumption]
   }
-  return { ok: true, P, res, v, elbow: elbowFlex(P, 'rh'), com: res.com };
+  return { ok: true, P, v, elbow: elbowFlex(P, 'rh'), gripWidth: 2 * hw, shoulderBehindHold: P.sh.rh[2], headFromBoard: pn.dist(P.head) };
 }
 
+// ------------------------------------------------------------------------------------------------------------ Noé variants (B9)
+// Which cause explains the low hand share at 10° (48 %, Noé 62 ± 9)? Next to the base, which stays as it is; information, no verdict.
+//  a) hip 5 cm further from the wall than in the base of the same situation (Zampagni 2011: experts' centre of mass ±5 cm further);
+//  b) angle-dependent strength of knee and shoulder flexion together (curveFactors); c) both.
+// A variant of (ii)/(iii) also starts from the base pose (moved out by the 5 cm).
+// down: null = no pose found for at least one case (then nothing can be compared).
+export function noeVariants(sk, out, { hy = 1.62 } = {}) {
+  const T = {}, holds = noeHolds(sk), angles = [-10, 0, 10, 20, 40];
+  const comDist = (r) => +r.pn.dist(segmentsOf(sk.body, r.P).com).toFixed(3);
+  const row = (r) => ({ ...summ(r), ...(r.P ? { hipWall: +r.pn.dist(r.P.X).toFixed(3), com: comDist(r), knee: +kneeFlex(r.P, 'rf').toFixed(0),
+    elbow: +elbowFlex(r.P, 'rh').toFixed(0), kneeTau: r.res.ok ? +r.res.tau['rf.knee'].flex.toFixed(1) : null,
+    shTau: r.res.ok ? +r.res.tau['rh.shoulder'].flex.toFixed(1) : null } : {}) });
+  for (const [name, hip, curve] of [['base', 0, false], ['a', 0.05, false], ['b', 0, true], ['c', 0.05, true]]) {
+    const t = T[name] = { i: {}, ii: {}, iii: {} }, base = name === 'base';
+    const o = (b) => ({ curve, start: { ...b._r.prm, d: b._r.prm.d + hip }, ...(hip ? { hipMin: b._r.pn.dist(b._r.P.X) + hip } : {}) });
+    for (const a of [0, 10]) t.i[a] = row(base ? out.i[a]._r : noeImposed(sk, a, o(out.i[a])));
+    for (const a of angles) t.ii[a] = row(base ? out.ii[a]._r : freePose(sk, a, holds, o(out.ii[a])));
+    for (const a of [-5, 0, 5]) for (const m of ['UP', 'DOWN']) {
+      const b = out.iii[hy][`${m} ${a}`];
+      t.iii[`${m} ${a}`] = row(base ? b._r : bonelli(sk, a, m, { handY: hy, ...o(b) }));
+    }
+    t.bands = [t.i[0].feet >= 45 && t.i[0].feet <= 69, t.i[10].hands >= 53 && t.i[10].hands <= 71];
+    t.trend = angles.every((a, k) => !k || t.ii[a].hands > t.ii[angles[k - 1]].hands);
+    t.down = Object.values(t.iii).some((q) => q.fail) ? null : [-5, 0, 5].every((a) => t.iii[`DOWN ${a}`].hands > t.iii[`UP ${a}`].hands);
+  }
+  return T;
+}
 
 export function checks(sk, { sens = true } = {}) {
   const out = { i: {}, ii: {}, iii: {}, iv: {}, exel: {} }, verdict = [], info = [];
@@ -506,14 +612,22 @@ export function checks(sk, { sens = true } = {}) {
     info.push({ name: `|f|/W Bonelli, hand ${hy} m, ${m} (slab/vert/overhang)`,
       info: { hand: mine.map((x) => x.handF), handBonelli: BON[m].hand, feet: mine.map((x) => x.feetF), feetBonelli: BON[m].feet } });
   }
-  // (v) Exel 2023: hanging, external joint moments (N·m/kg) inside mean ± SD (SD band)
+  // (v) Exel 2023: hanging, external joint moments (N·m/kg) next to mean ± SD. Information, no verdict (user decision 12-22): the paper
+  // does not give the wrist–finger distance, the trunk angle or the direction of the lateral force, and these set the moments.
   for (const e of [180, 135, 90]) {
     const h = exelHang(sk, e);
-    out.exel[e] = h.ok ? { elbow: +h.elbow.toFixed(1), ...Object.fromEntries(Object.entries(h.v).map(([k, x]) => [k, +x.toFixed(3)])) } : { fail: h.why };
+    out.exel[e] = h.ok ? { elbow: +h.elbow.toFixed(1), ...Object.fromEntries(Object.entries(h.v).map(([k, x]) => [k, +x.toFixed(3)])),
+      gripWidth: +h.gripWidth.toFixed(3), shoulderBehindHold: +h.shoulderBehindHold.toFixed(3), headFromBoard: +h.headFromBoard.toFixed(3) } : { fail: h.why };
     for (const [k, [mu, sd]] of Object.entries(EXEL[e])) {
       const x = h.ok ? h.v[k] : NaN;
-      v(`(v) Exel hang, elbow ${e}°: ${k} ${mu} ± ${sd} N·m/kg`, Math.abs(x - mu) <= sd, +x.toFixed(3));
+      info.push({ name: `(v) Exel hang, elbow ${e}°: ${k} ${mu} ± ${sd} N·m/kg`, info: { model: +x.toFixed(3), inside: Math.abs(x - mu) <= sd } });
     }
+  }
+  // information: lateral hold force of 5 kg per hand (paper: "in the order of 4 to 6 kg" higher in the lock-offs; per hand and direction not
+  // stated), outward and inward
+  for (const e of [180, 135, 90]) for (const s of [1, -1]) {
+    const h = exelHang(sk, e, { lateral: s * 5 * G });
+    info.push({ name: `Exel hang ${e}°, lateral ${s > 0 ? 'outward' : 'inward'} 5 kg per hand`, info: h.ok ? h.v : h.why });
   }
   // (iv) sensitivity
   if (sens) {
@@ -535,11 +649,12 @@ export function checks(sk, { sens = true } = {}) {
   return { out, verdict, info };
 }
 
-export function run({ key = KEY, sens = true } = {}) {
+export function run({ key = KEY, sens = true, variants = true } = {}) {
   const sk = skeleton(key);
   const t0 = Date.now();
   const unit = unitTests(sk);
   const ch = checks(sk, { sens });
+  if (variants) ch.out.variants = noeVariants(sk, ch.out);
   return { key, body: { mass: sk.body.mass, height: sk.body.height, sex: sk.body.sex }, strength: strengthOf(sk.body), unit, ...ch,
     ms: Date.now() - t0 };
 }
@@ -552,6 +667,8 @@ export function report(r, { all = false } = {}) {
   for (const u of (all ? r.unit : red)) lines.push(`${u.ok ? 'ok ' : 'RED'} ${u.name} ${show(u.info)}`);
   if (all) for (const u of r.info) lines.push(`info ${u.name} ${show(u.info)}`);
   for (const u of (all ? r.verdict : vr)) lines.push(`${u.ok ? 'ok ' : 'RED'} ${u.name} ${show(u.info)}`);
+  for (const [k, x] of Object.entries(r.out.variants || {})) lines.push(`variant ${k}: vertical feet ${x.i[0].feet}, 10° hands ${x.i[10].hands}, `
+    + `trend ${x.trend} ${[-10, 0, 10, 20, 40].map((a) => x.ii[a].hands)}, DOWN > UP ${x.down}`);
   return lines.join('\n');
 }
 
@@ -559,6 +676,6 @@ export function report(r, { all = false } = {}) {
 if (typeof window === 'undefined' && typeof process !== 'undefined' && process.argv[1]?.endsWith('staticsTest.js')) {
   const r = run({ sens: !process.argv.includes('--nosens') });
   console.log(report(r, { all: process.argv.includes('--all') }));
-  if (process.argv.includes('--json')) console.log(JSON.stringify({ exel: r.out.exel, i: r.out.i, ii: r.out.ii, iii: r.out.iii, iv: r.out.iv, strength: r.strength, body: r.body },
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ exel: r.out.exel, i: r.out.i, ii: r.out.ii, iii: r.out.iii, iv: r.out.iv, variants: r.out.variants, strength: r.strength, body: r.body },
     (k, v) => (k === '_r' ? undefined : typeof v === 'number' ? +v.toFixed(4) : v), 1));
 }
