@@ -1,0 +1,328 @@
+// Step 1, part 4: finds the cheapest stance of a `problem`. Knows only the problem, not the body and not the cost; not used by the game yet.
+//
+//   search(problem, { seed = 1, sure = 4, starts = 192, most = 480, warm = null }) → { v, cost, ok, blocked, runs, evals, second, trust }
+//
+// The problem (made by stanceCost.js):
+//   n, scale[n]         number of free numbers and the size of a typical step in each
+//   start(rng)          one random start; rng = { u(): 0..1, g(): normal }
+//   eval(v)             { cost, ok, limits: Map(name → excess, ≤ 0 = fine), … }; ok = every limit kept and in equilibrium. When not ok the
+//                       cost is a graded penalty that falls towards the allowed region (never flat, or the search gets lost)
+//   eval(v, {open:true}) the same, but the cost WITHOUT a penalty for broken limits (Infinity without equilibrium): SQP handles the limits
+//                       itself and needs the true cost just outside them
+//   spread (optional)   how to spread the starts: [{ i, at: [values], jitter }] = grid cells, [{ i, lo, hi }] = evenly divided
+//   valley (optional)   { i, gap }: a stance at least `gap` away in number i counts as another valley (hip distance, 10 cm)
+//   turn (optional)     which number is a full turn (radians; the pelvis about the vertical, number 3 when not given; null = none): every other start is turned any way
+//
+// Method: multistart with a local search from EVERY start, followed by basin hopping, in rounds, until the answer has been found again often enough.
+//   1. 24 starts per round, spread over the grid. Each: a short CMA-ES run (Hansen, arXiv 1604.00772), then SQP to the bottom (Nocedal & Wright 2006, ch. 18:
+//      quadratic model + linearised limits + damped BFGS + second-order correction). SQP may begin from a stance that breaks limits: it repairs them far better than
+//      CMA-ES. When that fails: more CMA-ES, SQP again. No start is dropped because it looks bad early: measured, the start that led to the best stance was once
+//      number 190 of 192 after CMA-ES.
+//   2. 16 jumps from the four cheapest stances that differ (monotonic basin hopping with SQP, as for spacecraft trajectories; Wales & Doye 1997): all numbers at once, mostly a
+//      little and now and then very far (Cauchy steps: Englander & Englander 2014).
+//   3. TRUST: from how many different starts was the best cost reached (within 1 %), directly or by a jump from another stance? Fewer than `sure`, or fewer than `starts` starts in all → another round, up to
+//      `most` starts. Reason: a valley as wide as the one that was found h times is still unseen with a chance of about e^-h (h = 4: 2 %). A narrower valley
+//      can hide behind a wide one that is found again at once (measured: 11 confirmations and still 11 % too expensive). Against that: at least 192 starts, so that a valley that only
+//      1.5 % of the starts reach (the smallest share measured for a best stance that starts do reach) is missed at most 5 % of the time (.985^192). It stays an indication, no proof.
+//   Tested and left out because it did not help: dropping starts half-way (good and bad ones only differ when nearly all the work is done), jumping from one stance per hip
+//      distance, mixing two stances, a trust-region ratio test in SQP, starts with the knees and elbows turned any way.
+// Every start and jump has its own random numbers, made from (seed, number): the work can be spread over background workers in any order (searchPlan,
+// searchTask below) and the answer stays the same. Nothing is remembered between two searches: same problem and seed = same output.
+// A given stance (`warm`) needs only one short CMA-ES run and SQP twice; it stays in its own valley, so it proves nothing about the best one.
+//
+// trust = { starts, allowed (starts that ended in an allowed stance), found (different starts that reached the best cost), sure (true = found often enough) }
+// second = cheapest stance in another valley, with its cost: needed to choose the smallest movement among nearly equal stances.
+//   edge: true = it lies against the `gap` border, so there is no real separate valley on that side.
+// blocked = names of what stands in the way when no allowed stance was found ('equilibrium' or limit names).
+
+const MARGIN = 2e-4; // SQP stays this far inside each limit (0.2 mm or 0.02°), so that rounding never breaks one [assumption]
+
+export function makeRng(seed) { // mulberry32
+  let s = seed >>> 0;
+  const u = () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (((t ^ (t >>> 14)) >>> 0) + .5) / 4294967296;
+  };
+  return { u, g: () => Math.sqrt(-2 * Math.log(u())) * Math.cos(2 * Math.PI * u()) };
+}
+const shuffle = (n, rng) => {
+  const a = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(rng.u() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+};
+
+// ---- starts ----
+export function spreadStarts(problem, count, rng) {
+  const S = Array.from({ length: count }, () => problem.start(rng)), all = problem.spread || [];
+  const grid = all.filter((s) => s.at), even = all.filter((s) => !s.at);
+  if (grid.length) { // every cell once before any cell comes back, in random order
+    const cells = grid.reduce((a, s) => a * s.at.length, 1); let order = [];
+    for (const v of S) {
+      if (!order.length) order = shuffle(cells, rng);
+      let c = order.pop();
+      for (const s of grid) { v[s.i] = s.at[c % s.at.length] + s.jitter * (2 * rng.u() - 1); c = Math.floor(c / s.at.length); }
+    }
+  }
+  for (const s of even) { const o = shuffle(count, rng); S.forEach((v, k) => { v[s.i] = s.lo + (s.hi - s.lo) * (o[k] + rng.u()) / count; }); }
+  return S;
+}
+
+// ---- CMA-ES that can be continued ----
+export function cmaRun(evaluate, v0, scale, rng, { sigma = 1.2, lambda = 12 } = {}) {
+  const n = v0.length, mu = lambda >> 1, w = Array.from({ length: mu }, (_, i) => Math.log((lambda + 1) / 2) - Math.log(i + 1));
+  const sw = w.reduce((a, b) => a + b); for (let i = 0; i < mu; i++) w[i] /= sw;
+  const me = 1 / w.reduce((a, b) => a + b * b, 0), cc = (4 + me / n) / (n + 4 + 2 * me / n), cs = (me + 2) / (n + me + 5);
+  const c1 = 2 / ((n + 1.3) ** 2 + me), cm = Math.min(1 - c1, 2 * (me - 2 + 1 / me) / ((n + 2) ** 2 + me));
+  const ds = 1 + 2 * Math.max(0, Math.sqrt((me - 1) / (n + 1)) - 1) + cs, chi = Math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n));
+  const m = v0.map((x, i) => x / scale[i]), ps = new Float64Array(n), pc = new Float64Array(n);
+  let C = m.map((_, i) => Float64Array.from(m, (_x, j) => +(i === j))), step = sigma, gen = 0;
+  const run = { best: { cost: Infinity, ok: false, v: v0 }, done: false, evals: 0, go };
+  function go(count) {
+    for (const end = run.evals + count; run.evals < end && !run.done;) {
+      gen++;
+      const A = C.map((r) => r.slice());
+      for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+        let s = C[i][j]; for (let k = 0; k < j; k++) s -= A[i][k] * A[j][k];
+        A[i][j] = i === j ? Math.sqrt(Math.max(s, 1e-14)) : s / A[j][j];
+      }
+      const pop = [], kept = []; // kept: the mu cheapest so far; only their order and numbers are used below
+      for (let q = 0; q < lambda; q++) {
+        const z = new Float64Array(n), y = new Float64Array(n); for (let i = 0; i < n; i++) z[i] = rng.g();
+        for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) y[i] += A[i][j] * z[j];
+        const v = m.map((a, i) => (a + step * y[i]) * scale[i]), e = evaluate(v, kept.length === mu ? { bound: kept[mu - 1] } : undefined); run.evals++;
+        if (kept.length < mu || e.cost < kept[mu - 1]) { let k = kept.length; while (k && kept[k - 1] > e.cost) k--; kept.splice(k, 0, e.cost); if (kept.length > mu) kept.pop(); }
+        pop.push({ z, y, cost: e.cost }); if (e.cost < run.best.cost) run.best = { cost: e.cost, ok: e.ok, v };
+      }
+      pop.sort((a, b) => a.cost - b.cost);
+      let pl = 0; const yw = new Float64Array(n);
+      for (let j = 0; j < n; j++) {
+        let zw = 0; for (let i = 0; i < mu; i++) { yw[j] += w[i] * pop[i].y[j]; zw += w[i] * pop[i].z[j]; }
+        m[j] += step * yw[j]; ps[j] = (1 - cs) * ps[j] + Math.sqrt(cs * (2 - cs) * me) * zw; pl += ps[j] * ps[j];
+      }
+      pl = Math.sqrt(pl);
+      const hs = pl / Math.sqrt(1 - (1 - cs) ** (2 * gen)) < (1.4 + 2 / (n + 1)) * chi ? 1 : 0;
+      for (let j = 0; j < n; j++) pc[j] = (1 - cc) * pc[j] + hs * Math.sqrt(cc * (2 - cc) * me) * yw[j];
+      C = C.map((r, i) => r.map((q, j) => { let s = (1 - c1 - cm) * q + c1 * pc[i] * pc[j]; for (let k = 0; k < mu; k++) s += cm * w[k] * pop[k].y[i] * pop[k].y[j]; return s; }));
+      step *= Math.exp(Math.min(1, (cs / ds) * (pl / chi - 1))); if (step < 3e-3) run.done = true;
+    }
+    return run.best;
+  }
+  return run;
+}
+
+// ---- small dense QP: min ½ dᵀBd + g·d with a·d ≥ b for each row (Goldfarb & Idnani 1983) → { d, u } (u = multipliers) or null ----
+export function solveQP(B, g, rows) {
+  const n = g.length, L = B.map((r) => Float64Array.from(r));
+  for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+    let s = L[i][j]; for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
+    L[i][j] = i === j ? Math.sqrt(Math.max(s, 1e-14)) : s / L[j][j];
+  }
+  const solve = (b) => {
+    const z = Float64Array.from(b);
+    for (let i = 0; i < n; i++) { for (let k = 0; k < i; k++) z[i] -= L[i][k] * z[k]; z[i] /= L[i][i]; }
+    for (let i = n - 1; i >= 0; i--) { for (let k = i + 1; k < n; k++) z[i] -= L[k][i] * z[k]; z[i] /= L[i][i]; }
+    return z;
+  };
+  const dt = (a, b) => { let s = 0; for (let i = 0; i < n; i++) s += a[i] * b[i]; return s; };
+  const d = solve(g.map((x) => -x)), act = [], on = new Uint8Array(rows.length);
+  for (let outer = 0; outer < 200; outer++) {
+    let ws = -1e-9, wi = -1;
+    for (let i = 0; i < rows.length; i++) if (!on[i]) { const s = dt(rows[i].a, d) - rows[i].b; if (s < ws) { ws = s; wi = i; } }
+    if (wi < 0) { const u = new Float64Array(rows.length); for (const A of act) u[A.i] = A.u; return { d, u }; }
+    const np = rows[wi].a, gn = solve(np), nn = dt(np, gn); let up = 0, added = false;
+    for (let inner = 0; inner < 100 && !added; inner++) {
+      const q = act.length, r = new Float64Array(q);
+      if (q) { // (NᵀB⁻¹N) r = NᵀB⁻¹n by elimination with pivoting
+        const M = act.map((A) => [...act.map((A2) => dt(A.np, A2.gn)), dt(A.np, gn)]);
+        for (let c = 0; c < q; c++) {
+          let p = c; for (let k = c + 1; k < q; k++) if (Math.abs(M[k][c]) > Math.abs(M[p][c])) p = k;
+          [M[c], M[p]] = [M[p], M[c]]; const pv = M[c][c] || 1e-300;
+          for (let k = c + 1; k < q; k++) { const f = M[k][c] / pv; if (f) for (let j = c; j <= q; j++) M[k][j] -= f * M[c][j]; }
+        }
+        for (let k = q - 1; k >= 0; k--) { let s = M[k][q]; for (let j = k + 1; j < q; j++) s -= M[k][j] * r[j]; r[k] = s / (M[k][k] || 1e-300); }
+      }
+      const z = gn.slice(); act.forEach((A, i) => { for (let k = 0; k < n; k++) z[k] -= r[i] * A.gn[k]; });
+      let t1 = Infinity, kd = -1; for (let i = 0; i < q; i++) if (r[i] > 1e-11) { const t = act[i].u / r[i]; if (t < t1) { t1 = t; kd = i; } }
+      const zn = dt(z, np), full = zn > 1e-10 * nn, t2 = full ? (rows[wi].b - dt(np, d)) / zn : Infinity;
+      if (!full && t1 === Infinity) return null; // rows contradict each other
+      const t = Math.min(t1, t2);
+      if (full) for (let k = 0; k < n; k++) d[k] += t * z[k];
+      act.forEach((A, i) => { A.u -= t * r[i]; }); up += t;
+      if (t === t2) { act.push({ i: wi, np, gn, u: up }); on[wi] = 1; added = true; } else { on[act[kd].i] = 0; act.splice(kd, 1); }
+    }
+    if (!added) return null;
+  }
+  return null;
+}
+
+// ---- SQP; wall = extra border on one number: { i, side: ±1, at } keeps side·v[i] ≥ side·at ----
+export function sqp(problem, v0, { iters = 120, trust = 1.5, tol = 1e-4, wall = null } = {}) {
+  const { n, scale } = problem, h = 1e-4; let evals = 0, best = null;
+  const at = (x) => {
+    evals++; const v = x.map((q, i) => q * scale[i]), e = problem.eval(v, { open: true, light: true }), g = new Map(e.limits);
+    if (wall) g.set('valley', wall.side * (wall.at - v[wall.i]) / scale[wall.i]);
+    let bad = 0, out = false; for (const q of g.values()) { bad += Math.max(0, q + MARGIN); if (q > 0) out = true; }
+    if (!out && e.cost < (best ? best.cost : Infinity)) best = { cost: e.cost, v };
+    return { f: e.cost, g, bad };
+  };
+  const slope = (x, c) => { // one-sided differences; the other side when there is no equilibrium
+    const gf = new Array(n).fill(0), J = new Map([...c.g.keys()].map((k) => [k, new Float64Array(n)]));
+    for (let i = 0; i < n; i++) {
+      let s = h, y = x.slice(); y[i] += s; let q = at(y);
+      if (!Number.isFinite(q.f)) { s = -h; y = x.slice(); y[i] += s; q = at(y); if (!Number.isFinite(q.f)) continue; }
+      gf[i] = (q.f - c.f) / s; for (const [k, a] of J) if (q.g.has(k)) a[i] = (q.g.get(k) - c.g.get(k)) / s;
+    }
+    return { gf, J };
+  };
+  const dt = (a, b) => { let s = 0; for (let i = 0; i < n; i++) s += a[i] * b[i]; return s; };
+  let x = v0.map((q, i) => q / scale[i]), c = at(x); if (!Number.isFinite(c.f)) return { ok: false, cost: Infinity, v: v0, evals };
+  let unit = Math.max(1e-3, Math.abs(c.f)); // the cost is measured in units of its own size, so that one setting fits every wall
+  const flat = () => x.map((_, i) => Float64Array.from(x, (_q, j) => (i === j ? .2 : 0)));
+  let D = trust, rho = 10, small = 0, G = slope(x, c), B = flat();
+  const step = (lim) => { // quadratic model + linearised limits; when they contradict each other, ask for only a part of the repair
+    for (const ease of [1, .5, .1, 0]) {
+      const rows = [];
+      for (const [k, a] of G.J) {
+        const l = Math.sqrt(dt(a, a)); if (l < 1e-9) continue; const g = lim.get(k) + MARGIN;
+        if (g / l < -D * Math.sqrt(n)) continue; // out of reach of this step
+        rows.push({ k, l, a: a.map((q) => -q / l), b: (g > 0 ? g * ease : g) / l });
+      }
+      for (let i = 0; i < n; i++) for (const s of [1, -1]) { const a = new Float64Array(n); a[i] = s; rows.push({ a, b: -D }); }
+      const r = solveQP(B, G.gf.map((q) => q / unit), rows); if (r && r.d.every(Number.isFinite)) return { ...r, rows };
+    }
+    return null;
+  };
+  for (let it = 0; it < iters && D > 1e-4; it++) {
+    const s = step(c.g); if (!s) break;
+    const mult = new Map(); s.rows.forEach((r, i) => { if (r.k) { mult.set(r.k, s.u[i] / r.l); rho = Math.max(rho, 1.5 * s.u[i] / r.l); } });
+    let d = s.d, y = x.map((q, i) => q + d[i]), q = at(y); const m0 = c.f / unit + rho * c.bad; let m1 = q.f / unit + rho * q.bad;
+    if (!(m1 < m0 - 1e-9) && Number.isFinite(q.f) && q.bad > c.bad) { // limits are curved: repair the step with their value at the new point
+      const lim = new Map(); for (const [k, a] of G.J) lim.set(k, (q.g.has(k) ? q.g.get(k) : c.g.get(k)) - dt(a, d));
+      const s2 = step(lim); if (s2) { const y2 = x.map((p, i) => p + s2.d[i]), q2 = at(y2), m2 = q2.f / unit + rho * q2.bad; if (m2 < m1) { d = s2.d; y = y2; q = q2; m1 = m2; } }
+    }
+    if (m1 < m0 - 1e-9) {
+      const G2 = slope(y, q), yy = new Float64Array(n); // change of the slope of cost + multipliers · limits
+      for (let i = 0; i < n; i++) { yy[i] = (G2.gf[i] - G.gf[i]) / unit; for (const [k, u] of mult) if (u && G2.J.has(k)) yy[i] += u * (G2.J.get(k)[i] - G.J.get(k)[i]); }
+      const Bs = B.map((r) => dt(r, d)), sBs = dt(d, Bs), sy = dt(d, yy);
+      if (sBs > 1e-12) {
+        const th = sy >= .2 * sBs ? 1 : .8 * sBs / (sBs - sy), r = yy.map((a, i) => th * a + (1 - th) * Bs[i]), sr = dt(d, r);
+        if (sr > 1e-12) B = B.map((row, i) => row.map((a, j) => a - Bs[i] * Bs[j] / sBs + r[i] * r[j] / sr));
+      }
+      small = m0 - m1 < tol * Math.abs(m0) ? small + 1 : 0; x = y; c = q; G = G2; D = Math.min(3, D * 1.6);
+      if (c.f * 2 < unit && unit > 1e-3) { unit = Math.max(1e-3, Math.abs(c.f)); B = flat(); rho = 10; small = 0; } // far below the first cost: what was learned up there is wrong here
+      if (small >= 3) break;
+    } else D = Math.min(D, Math.max(...d.map(Math.abs))) * .35;
+  }
+  if (!best) return { ok: false, cost: Infinity, v: v0, evals };
+  return { ok: true, cost: best.cost, v: best.v, evals };
+}
+
+// ---- one start, one jump: the pieces that can be divided over workers ----
+const SET = { first: 250, more: 300, tries: 3, step: .4, far: 6 }; // evaluations of CMA-ES at first / when SQP fails, how often; size of a jump and its cut-off in typical steps [assumption: chosen on the bench]
+const ROUND = { starts: 24, jumps: 16, tops: 4, same: .01, copy: .003, apart: 2 }; // 24 = every cell of the grid once. same: costs this close count as the same answer; copy: … as the same stance; apart: another stance, in typical steps [assumption]
+const rngOf = (seed, k) => makeRng(Math.imul(seed, 0x9E3779B1) ^ Math.imul(k + 1, 0x85EBCA6B));
+const turnOf = (problem) => (problem.turn === undefined ? 3 : problem.turn);
+export function startOf(problem, seed, k) {
+  const B = ROUND.starts, b = Math.floor(k / B), i = k % B, t = turnOf(problem), v = spreadStarts(problem, B, rngOf(seed, 1e6 + b))[i];
+  if (t !== null && i % 2) v[t] = ((i * 7 % B) + rngOf(seed, 2e6 + k).u()) / B * 2 * Math.PI - Math.PI;
+  return v;
+}
+export function workOut(problem, seed, k) { // start number k, down to the bottom of its valley → { ok, cost, v, evals }
+  let evals = 0, r = null;
+  const run = cmaRun((v, o) => { evals++; return problem.eval(v, { ...o, light: true }); }, startOf(problem, seed, k), problem.scale, rngOf(seed, k));
+  for (let t = 0; t <= SET.tries; t++) {
+    run.go(t ? SET.more : SET.first); r = sqp(problem, run.best.v); evals += r.evals; if (r.ok || run.done) break;
+  }
+  return r.ok ? { ok: true, cost: r.cost, v: r.v, evals } : { ok: false, cost: run.best.cost, v: run.best.v, evals };
+}
+export function jumpFrom(problem, seed, k, from, wall = null) { // jump number k from the stance `from` (numbers) → { ok, cost, v, evals }
+  const rng = rngOf(seed, 3e6 + k), d = from.map((_, i) => problem.scale[i] * Math.max(-SET.far, Math.min(SET.far, SET.step * Math.tan(Math.PI * (rng.u() - .5))))); let evals = 0;
+  for (const t of [1, .6, .35, .2]) { // back towards the stance until there is equilibrium: from there SQP can work
+    const v = from.map((x, i) => x + t * d[i]); evals++; if (!Number.isFinite(problem.eval(v, { open: true, light: true }).cost)) continue;
+    const r = sqp(problem, v, { wall }); return { ok: r.ok, cost: r.cost, v: r.v, evals: evals + r.evals };
+  }
+  return { ok: false, cost: Infinity, v: from, evals };
+}
+
+// ---- the whole search ----
+const byCost = (a, b) => a.cost - b.cost;
+function distinct(problem, list, count) { // the first ones (list = cheapest first) that differ: more than ROUND.apart typical steps from each other, and in cost. Equal cost = the
+  // same stance: some numbers do nothing (the swivel of an arm in the air), and jumping from four copies of one stance is a waste
+  const t = turnOf(problem), full = 2 * Math.PI, out = [];
+  const far = (a, b) => Math.hypot(...a.v.map((x, i) => { let d = x - b.v[i]; if (i === t) d -= full * Math.round(d / full); return d / problem.scale[i]; })) > ROUND.apart;
+  for (const r of list) if (out.length < count && out.every((q) => far(q, r) && r.cost > q.cost * (1 + ROUND.copy))) out.push(r);
+  return out;
+}
+// The search is cut into TASKS (plain data) that do not need each other, so that they can be done by background workers in any order with the same answer:
+//   searchPlan(problem, options)  generator: yields lists of tasks, wants their results in the same order, returns the result of search()
+//   searchTask(problem, task)     does one → { ok, cost, v, evals }
+//   search(problem, options)      all of it here, one after the other
+export const SEARCH_VERSION = 'every-start-1'; // raise it when the search gives another answer for the same problem (stored with every saved stance)
+function improve(problem, from, wall) { // to the very bottom; never worse than what it started from
+  let b = { ok: from.ok, cost: from.cost, v: from.v }, evals = 0;
+  for (let k = 0; k < 4; k++) { const r = sqp(problem, b.v, { wall }); evals += r.evals; if (!r.ok || !(r.cost < b.cost)) break; const small = b.cost - r.cost < 1e-4 * b.cost; b = { ok: true, cost: r.cost, v: r.v }; if (small) break; }
+  return { ...b, evals };
+}
+function warmStart(problem, seed, v) { // down from a given stance → also { ok: false } when no allowed stance is near
+  let evals = 0; const f = (x, o) => { evals++; return problem.eval(x, { ...o, light: true }); }, e = f(v), r = cmaRun(f, v, problem.scale, makeRng(seed), { sigma: .3 }); r.go(SET.more);
+  for (let k = 0; k < SET.tries && !r.best.ok && !r.done; k++) r.go(SET.more);
+  let b = e.cost <= r.best.cost ? { cost: e.cost, ok: e.ok, v } : r.best;
+  if (!b.ok) { const q = sqp(problem, b.v); evals += q.evals; if (!q.ok) return { ok: false, cost: b.cost, v: b.v, evals }; b = q; }
+  const q = improve(problem, { ok: true, cost: b.cost, v: b.v }); return { ...q, evals: evals + q.evals };
+}
+export function searchTask(problem, t) {
+  const wall = t.wall || null; let r;
+  if (t.do === 'start') r = workOut(problem, t.seed, t.k);
+  else if (t.do === 'jump') r = jumpFrom(problem, t.seed, t.k, t.v);
+  else if (t.do === 'improve') r = improve(problem, t.from, wall);
+  else if (t.do === 'warm') r = warmStart(problem, t.seed, t.v);
+  else { // 'hops': several jumps in a row, each from the best so far
+    r = { ...t.from, evals: 0 }; for (let k = 0; k < t.times; k++) { const q = jumpFrom(problem, t.seed, t.k + k, r.v, wall); r = q.ok && q.cost < r.cost ? { ...q, evals: r.evals + q.evals } : { ...r, evals: r.evals + q.evals }; }
+  }
+  return { ok: r.ok, cost: r.cost, v: Array.from(r.v), evals: r.evals };
+}
+
+export function* searchPlan(problem, { seed = 1, sure = 4, starts = 192, most = Math.max(480, starts), warm = null, valleys = true } = {}) {
+  let evals = 0; const add = (list) => { for (const r of list) evals += r.evals; return list.map(({ ok, cost, v }) => ({ ok, cost, v })); }, plain = ({ ok, cost, v }) => ({ ok, cost, v });
+  let found = [], runs = [], trust = null, n = 0, jumps = 0, sideJumps = 5e5; // found = all allowed stances: [{ ok, cost, v, root }], root = the start it comes from
+  const all = []; // [stance, the stance it jumped from or null]
+  const more = function* () { // rounds until the best cost has been reached from `sure` different starts
+    for (;;) {
+      found.sort(byCost); const level = found.length ? found[0].cost * (1 + ROUND.same) : 0, roots = new Set();
+      for (const [s, from] of all) if (s.cost <= level && !(from && from.cost <= level)) roots.add(s.root);
+      trust = { starts: n, allowed: n - runs.length, found: roots.size, sure: roots.size >= sure && n >= starts }; if (trust.sure || n >= most) return;
+      const first = n; n = Math.min(most, n + ROUND.starts);
+      add(yield Array.from({ length: n - first }, (_, i) => ({ do: 'start', seed, k: first + i }))).forEach((r, i) => { const s = { ...r, root: first + i }; if (r.ok) { found.push(s); all.push([s, null]); } else runs.push(s); });
+      found.sort(byCost); const tops = distinct(problem, found, ROUND.tops); if (!tops.length) continue;
+      const from = Array.from({ length: ROUND.jumps }, (_, i) => tops[i % tops.length]); // all from the stances of before the jumps: none waits for another
+      add(yield from.map((t) => ({ do: 'jump', seed, k: jumps++, v: t.v }))).forEach((r, i) => { if (r.ok) { const s = { ...r, root: from[i].root }; found.push(s); all.push([s, from[i]]); } });
+    }
+  };
+  if (warm) { runs = add(yield [{ do: 'warm', seed, v: Array.from(warm) }]); if (runs[0].ok) found = [runs[0]]; } else yield* more();
+  if (!found.length) {
+    const b = runs.sort(byCost)[0], broken = [...problem.eval(b.v).limits].filter(([, x]) => x > 0).map(([k]) => k);
+    return { v: b.v, cost: b.cost, ok: false, blocked: broken.length ? broken : ['equilibrium'], runs, evals, second: null, trust };
+  }
+  const deepen = function* (s) { return { ...s, ...add(yield [{ do: 'improve', from: plain(s) }])[0] }; };
+  if (!warm) found[0] = yield* deepen(found[0]);
+  let top = found[0], second = null;
+  if (valleys && problem.valley && !warm) for (let again = 4; again > 0; again--) {
+    const { i, gap } = problem.valley; second = null;
+    const sides = [1, -1].map((side) => { const wall = { i, side, at: top.v[i] + side * gap }; return { wall, from: distinct(problem, found.filter((r) => side * (r.v[i] - wall.at) >= 0), 3) }; }).filter((s) => s.from.length);
+    if (!sides.length) break;
+    const low = add(yield sides.flatMap((s) => s.from.map((r) => ({ do: 'improve', from: plain(r), wall: s.wall })))); let k = 0;
+    const chains = sides.flatMap((s) => s.from.map((r) => ({ ...low[k++], root: r.root, wall: s.wall })).sort(byCost).slice(0, 2));
+    const end = add(yield chains.map((r) => { const t = { do: 'hops', seed, k: sideJumps, times: 4, from: plain(r), wall: r.wall }; sideJumps += 4; return t; }));
+    end.forEach((r, c) => { const { wall, root } = chains[c]; if (!second || r.cost < second.cost) second = { v: r.v, cost: r.cost, root, edge: Math.abs(r.v[i] - wall.at) < .02 * gap }; });
+    if (second.cost >= top.cost) break;
+    const old = top, by = { ok: true, cost: second.cost, v: second.v, root: second.root }; // the other valley turns out cheaper: that is the answer; is it found again often enough?
+    found.unshift(by); all.push([by, old]); yield* more(); found[0] = top = yield* deepen(found[0]); second = { v: old.v, cost: old.cost, edge: false };
+  }
+  return { v: top.v, cost: top.cost, ok: true, blocked: [], runs: found, evals, second: second && { v: second.v, cost: second.cost, edge: second.edge }, trust };
+}
+export function search(problem, options) {
+  const plan = searchPlan(problem, options);
+  for (let q = plan.next(); ; q = plan.next(q.value.map((t) => searchTask(problem, t)))) if (q.done) return q.value;
+}

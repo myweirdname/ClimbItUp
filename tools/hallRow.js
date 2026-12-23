@@ -1,6 +1,6 @@
 // Row (j) of the regression test (hall step a2): the TEST HALL as "before" measurement for the steps b–g. Per problem (all 18)
 // one fixed playback (start + beta, test mode: the rules refuse nothing, only report) with the real shape of the hall
-// (wall.use(hall.shape), src/hall/hallShape.js) and the measurements of .claude/review-testzaal-klaar.md §3.2 that already make
+// (wall.use(hall.shape), src/hall/hallShape.js) and the measurements that already make
 // sense now. Info, no limits – except the ANCHOR: the vertical problems (S2) played once with the plane z = 0 and once with
 // the blocks of the hall must give the same trace (bit-identical).
 //

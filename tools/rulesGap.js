@@ -1,4 +1,4 @@
-// Gap rules ↔ body (step 4 of the analysis, .claude notes): how many stances do the game rules allow (the betas
+// Gap rules ↔ body (step 4 of the analysis): how many stances do the game rules allow (the betas
 // of the computer climber on the natural wall) that the body cannot take? Per stance the pose solver
 // (stance.js, with the joint model) solves the pose as in the game, but fresh (without previous stance or knee memory):
 // "can this body take this stance?" – independent of how it moves there per frame (that is step 5). Verdict with

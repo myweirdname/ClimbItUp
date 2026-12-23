@@ -2,7 +2,7 @@
 // (shoulder joint and hip joint relative to the hip bone, arm and leg length in metres).
 // The wall check uses them to guarantee that every character can reach the top, even before
 // the character has loaded. RigClimber warns in the console if a model no longer matches.
-import * as THREE from 'three';
+import * as THREE from './three.js';
 
 const body = (sx, sy, hx, hy, arm, leg) => ({
   off: {

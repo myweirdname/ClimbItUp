@@ -19,7 +19,7 @@
 // Place in the chain: the yardstick of every step – the reachability map (reach.js, precomputed with solveArm/
 // solveLeg), the pose per stance (stance.js), the planned transition (body/transition.js) and the per-frame placement
 // (body/limbs.js, body/feet.js) use the same joint angles, limits and cost.
-import * as THREE from 'three';
+import * as THREE from './three.js';
 import { SIDE } from './util.js';
 import { env } from './wallShape.js';
 

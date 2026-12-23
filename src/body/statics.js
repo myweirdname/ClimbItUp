@@ -1,7 +1,7 @@
 // Static equilibrium of a climbing pose: which contact forces hold the body still, and what that asks of every joint (step 0c:
 // a MEASURE only – nothing in the game uses it yet). Pure arithmetic, no three.js (browser and Node).
 //
-// Method (plan .claude/aanpak-klaar.md §1.1/§1.2, decision 24):
+// Method:
 //  - Equilibrium with friction cones: the contact forces must carry the weight (ΣF = 0, ΣM = 0) and each must lie in its friction
 //    cone (Bretl & Lall, IEEE T-RO 24(4), 2008). Cone = pyramid with 4 edges |f·t1| + |f·t2| ≤ μ·(f·n) (inscribed: never claims
 //    friction that is not there). Hands also have a cap f·n ≤ fmax.
@@ -152,6 +152,15 @@ function ballAxes(frame, h, side) {
   }
   return { flex, abd, rot: mul(h, irSign) };
 }
+// Hip axes: the axes of the hanging leg carried along by the shortest turn from "down" to h (swing without twist: Baerlocher & Boulic 2001).
+// Smooth everywhere except straight up; ballAxes jumps where the bone points as far sideways as forwards.
+function swingAxes(frame, h, side) {
+  const r = v3(frame.r), u = v3(frame.u), f = v3(frame.f), down = mul(u, -1);
+  const fRef = norm(cross(down, f)), aRef = norm(cross(down, mul(r, side)));
+  const irSign = Math.sign(dot(cross(f, mul(r, -side)), down)) || 1;
+  const k = 1 / Math.max(1e-6, 1 + dot(down, h)), carry = (a) => norm(sub(a, mul(add(down, h), dot(a, h) * k)));
+  return { flex: carry(fRef), abd: carry(aRef), rot: mul(h, irSign) };
+}
 function hingeAxis(dProx, dDist, fallback) {
   const c = cross(dProx, dDist);
   return len(c) > 0.05 * len(dProx) * len(dDist) ? norm(c) : norm(fallback);
@@ -180,7 +189,7 @@ function jointsOf(P, seg) {
   }
   for (const n of FEET) {
     const hp = p(P.hip[n]), kn = p(P.kn[n]), an = p(P.an[n]), toe = p(P.toe[n]), sd = sideSign(n);
-    const b = ballAxes(pel, norm(sub(kn, hp)), sd);
+    const b = swingAxes(pel, norm(sub(kn, hp)), sd);
     J.push({ name: `${n}.hip`, at: hp, segs: limbSegs(n, ['thigh', 'shank', 'foot']), limbs: [n], axes: [
       { name: 'flex', dir: b.flex, pos: ['hip', 'flex'], neg: ['hip', 'ext'] },
       { name: 'abd', dir: b.abd, pos: ['hip', 'abd'], neg: ['hip', 'add'] },
@@ -265,6 +274,9 @@ export function statics(body, P, contacts, { strength = strengthOf(body), g = [0
   const sol = qp(g2, eq, iq);
   if (!sol.ok) return { ok: false, why: sol.why, W, com: seg.com, M: seg.M };
   const x = sol.x;
+  // The active-set solver can stop on a dependent constraint with an answer that does not meet the equations: then there is no equilibrium
+  const sum = (r) => { let t = 0; for (let k = 0; k < nx; k++) t += r.a[k] * x[k]; return t; };
+  if (eq.some((r) => !(Math.abs(sum(r) - r.b) < 1e-6)) || iq.some((r) => !(sum(r) - r.b > -1e-6))) return { ok: false, why: 'solver', W, com: seg.com, M: seg.M };
   const f = {}, tau = {}, util = {}, passive = {};
   let handCost = 0, jointCost = 0, handUp = 0, footUp = 0, maxUtil = 0, maxAt = null;
   C.forEach((c, i) => {

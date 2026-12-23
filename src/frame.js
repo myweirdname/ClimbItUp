@@ -1,4 +1,4 @@
-// Coordinate frames (hall step a1, 2026-12-10; design: .claude/review-testzaal-klaar.md §2.3). The body no longer computes
+// Coordinate frames (hall step a1, 2026-12-10). The body no longer computes
 // with "wall = plane z = 0, up = +y", but in two kinds of frames (+ gravity env.g and the shape `wall`, see
 // wallShape.js):
 //  - HOLD FRAME (per hold, hold.frame): o = point on the wall surface at the hold, n = normal (away from the wall), up =

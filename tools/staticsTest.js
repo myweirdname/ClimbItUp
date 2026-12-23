@@ -488,7 +488,7 @@ const summ = (o) => o && o.res?.ok ? { hands: pct(o.res.share.hands), feet: pct(
 
 // ---------------------------------------------------------------------------------------------------------- Exel 2023 test (B7)
 // Exel et al. 2023 (doi 10.3389/fspor.2023.1251089), Table 1: 17 climbers (1.70 m, 62 kg), hanging on two holds, feet free, elbow
-// 180/135/90°; EXTERNAL joint moments in N·m/kg, mean ± SD (notes brondata.md Table 7d). The bands were fixed before this test;
+// 180/135/90°; EXTERNAL joint moments in N·m/kg, mean ± SD. The bands were fixed before this test;
 // when a value falls outside it is reported, not tuned. Pure mechanics: the answer follows from the geometry and the contact forces.
 export const EXEL = {
   180: { shSag: [0.41, 0.15], shFront: [0.19, 0.09], shTransv: [0.07, 0.03], elSag: [0.13, 0.07], wrSag: [0.30, 0.04] },
@@ -605,7 +605,7 @@ export function checks(sk, { sens = true } = {}) {
       row[`${m} -5`].hands < row[`${m} 0`].hands && row[`${m} 0`].hands < row[`${m} 5`].hands,
       [row[`${m} -5`].hands, row[`${m} 0`].hands, row[`${m} 5`].hands]);
   }
-  // |f|/W against Bonelli 2024 Table I (brondata 7g; hand 1.44 m; −5/0/5° = slab/vertical/overhang): information, no band
+  // |f|/W against Bonelli 2024 Table I (hand 1.44 m; −5/0/5° = slab/vertical/overhang): information, no band
   const BON = { UP: { hand: [0.02, 0.10, 0.20], feet: [1.01, 0.95, 0.88] }, DOWN: { hand: [0.34, 0.39, 0.44], feet: [0.71, 0.67, 0.64] } };
   for (const hy of [1.44, 1.62]) for (const m of ['UP', 'DOWN']) {
     const mine = [-5, 0, 5].map((a) => out.iii[hy][`${m} ${a}`]);

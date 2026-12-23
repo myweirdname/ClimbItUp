@@ -341,7 +341,7 @@ export function createHall(scene) {
 
   let cur = problems[0];
   const hall = {
-    mode: 'hall', seed: 0, group, holds, routes: [], sections: secs, problems, info: {}, shape,
+    mode: 'hall', seed: 0, group, holds, routes: [], sections: secs, problems, info: {}, shape, floor: HALL_DEF.mat,
     get problem() { return cur; },
     get start() { return cur.start; },
     get top() { return cur.top; },

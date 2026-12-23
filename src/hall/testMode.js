@@ -23,14 +23,14 @@ export function enableTestMode(c) {
     T.falls.length = 0;
     return reset(start);
   };
-  c.check = (name, hold) => {
+  if (!c.ownRules) c.check = (name, hold) => { // (plannedClimber.js refuses only what its body cannot do)
     if (c.state !== 'climbing') return { ok: false, reason: '' };
     let rule;
     try { rule = check(name, hold); } catch (e) { rule = { ok: false, reason: `error in the rules: ${e.message}` }; }
     if (rule.ok || SANITY.test(rule.reason || '')) return rule;
     return { ok: true, rule, note: rule.reason };
   };
-  c.startMove = (name, hold) => {
+  if (!c.ownRules) c.startMove = (name, hold) => {
     if (hold === null) {
       const l = c.limbs[name];
       if (l.move) return { ok: false, reason: 'That limb is already moving' };

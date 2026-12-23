@@ -66,6 +66,13 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
    Everything below only applies with the class "touch" on <html> (index.html: pointer: coarse or ?touch=1).
    On desktop the touch buttons are hidden and nothing changes. */
 .gear, .tpad, .tside, .help-touch { display: none; }
+/* New body (?body=new): the arrows do nothing yet, they stay in view as a reminder, grey */
+.newbody .tpad {
+  display: grid; position: absolute; right: 12px; bottom: 12px; opacity: 0.4; filter: grayscale(1);
+  grid-template: "x u y" 34px "l z r" 34px "w d v" 34px / 34px 34px 34px; gap: 3px;
+}
+.newbody .arrows { opacity: 0.4; }
+.newbody .tpad .tbtn, .newbody.touch .tpad .tbtn { pointer-events: none; color: #777; background: #ddd; border: 0; border-radius: 8px; }
 #app canvas { touch-action: none; }
 
 .touch body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

@@ -1,5 +1,5 @@
-// Fixed regression test (step 0 of the code audit, .claude/audit-code-2026-12-07.md §3; HARD / TREND since step 0a of the
-// redesign, .claude/aanpak-klaar.md §5). One call in the console of the game (http://localhost:8123/):
+// Fixed regression test (step 0 of the code audit; HARD / TREND since step 0a of the
+// redesign). One call in the console of the game (http://localhost:8123/):
 //
 //   const R = await import('/tools/regress.js');
 //   R.run().then((r) => window._r = r)      // ±7 min: do not wait; progress in R.progress, then R.table(_r)
@@ -99,7 +99,7 @@ export const THRESHOLDS = {
   // longest move took 4.2 s (X Bot s1 move 2, page hidden; step 0a, 2026-12-18); 30 s = a loop that hardly ends, not a slow computer]
   moveMs: 30000,
   frameCalls: 100000, // update() calls for one frame (frameJob not finished) → stop with an error instead of hanging forever
-  timeWarn: 1.5,     // compute time p90 > 1.5 × baseline: warning in the trend line (aanpak §1.2: desktop ≤ now × 1.5 per stance [assumption])
+  timeWarn: 1.5,     // compute time p90 > 1.5 × baseline: warning in the trend line (desktop ≤ now × 1.5 per stance [assumption])
 };
 
 // Known exceptions to a HARD row (explained and accepted by the user). `rowName` = exactly the text of the row, `acceptedValue` =

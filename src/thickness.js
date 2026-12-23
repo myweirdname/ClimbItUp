@@ -12,7 +12,7 @@
 // Clothing and hair COUNT as thickness: the visible model is the body (decision 2026-12-14; the models have
 // no body under the clothing; "clothing as a soft layer" = later).
 // skinSamples returns the raw points (for tools/thickDiag.js: check the image per sausage), measureThickness the thicknesses.
-import * as THREE from 'three';
+import * as THREE from './three.js';
 
 // sausage → [bones whose skin vertices count, start and end bone of the segment]
 // (Megan has duplicate bones: Spine1_1 etc. count via the name without _n)
@@ -132,3 +132,34 @@ export function deriveDims(t = STD) {
   };
 }
 export const DIMS_STD = deriveDims(STD);
+
+// ---- Shape of torso and head as spheres (step 1; used by stancePose.js / stanceCost.js only, not by the game yet) ----
+// One radius per sausage (THICK) has no belly, no width and no top of the head: measured on the real skin, stances found with it were up to
+// 7 cm in the wall. These spheres are FITTED to the skin, not chosen: 120 random poses of the spine (within the joint limits), 400 directions;
+// the smallest 4th-power mean difference between how far the skin and how far the spheres reach in a direction. Left = right.
+// The head: fitted apart, on 106 poses with the neck anywhere in its range (with a straight neck the chin is hidden behind the throat), together with the hood she
+// wears over it (its collar on the shoulders not); on 94 found stances the skin is at most 0.9 cm outside these spheres.
+// Result: median 0.0–0.7 cm per part, 99 % of the directions within 1.0 cm. Not in it: what hangs loose (belts, pouch, quiver) and the skin that
+// moves more than 3 cm relative to its bone (tunic at the top of the legs: covered by the thigh).
+// [bone, x, y, z, radius] in metres, relative to that bone along right / up / front of the body; bone 0 = hips, 1, 2 = lower and upper spine bone,
+// 3 = chest, 4 = head. x ≠ 0 = also mirrored.
+export const SHAPE = {
+  'ErikaArcher.glb': [[0, 0.0597, -0.014, -0.0108, 0.134], [0, 0.0253, 0.03, 0.0312, 0.0994], [1, 0.0312, 0.0098, 0.0088, 0.1273], [2, 0.0326, 0.0443, 0.0133, 0.1443],
+    [3, 0, 0.0783, -0.0163, 0.1426], [3, 0.0759, 0.0759, -0.0412, 0.1195], [4, 0, 0.0837, 0.09, 0.068], [4, 0, 0.1138, 0.0375, 0.0765], [4, 0, 0.1137, -0.0166, 0.082]],
+};
+
+// ---- The shoe as points on its skin (used by stancePose.js / stanceCost.js only, not by the game yet) ----
+// Measured on the skin of the model (every vertex that moves with the foot or toe bone, 612 per foot, left and right mirrored: 2 mm apart). Origin = the bone in the ball
+// of the foot; [forward along the sole, towards the inner side, up from the sole], metres. pitch = angle (degrees) between the line ankle → ball and the sole. The shoe is
+// 28.7 cm long: the tip is 12.4 cm beyond the ball, the inner edge 5.0 cm, the outer edge 6.9 cm, the sole 0.8 cm below the bone.
+// points = 24 outermost vertices (the skin is at most 0.7 cm outside their hull, 0.1 cm on average; the shaft of the boot belongs to the shin). front = outline of the sole from the ball
+// forward, the part a climber stands on.
+export const SHOE = {
+  'ErikaArcher.glb': {
+    pitch: 37.1,
+    points: [[0.124, -0.009, 0.017], [-0.163, 0.005, 0.038], [0.034, -0.069, 0.013], [0.052, 0.049, 0.011], [-0.129, 0.035, -0.005], [-0.132, -0.021, -0.005], [-0.107, -0.039, 0.06], [-0.105, 0.046, 0.039],
+      [0.111, 0.02, -0.004], [0.109, 0.022, 0.03], [0.098, -0.039, -0.002], [-0.152, 0.007, -0.006], [0.097, -0.037, 0.032], [-0.154, 0.028, 0.038], [0.035, -0.06, 0.039], [0.049, 0.029, 0.05],
+      [-0.153, -0.017, 0.037], [0.089, 0.041, 0.009], [0.034, -0.058, -0.002], [0.07, -0.061, 0.016], [-0.153, 0.03, 0.013], [-0.046, -0.059, 0.015], [-0.132, -0.028, 0.059], [-0.153, -0.017, 0.012]],
+    front: [[0, -0.056], [0.069, -0.062], [0.101, -0.038], [0.123, -0.01], [0.114, 0.023], [0.089, 0.041], [0.052, 0.049], [0, 0.045]],
+  },
+};

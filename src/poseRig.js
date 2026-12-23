@@ -1,0 +1,176 @@
+// Step 1, part 2: draws a computed whole-body pose P on the character. Nothing is corrected afterwards (no wallSafe, no push): what is wrong in P is wrong in the picture.
+// Chain: stancePose.js (17 numbers → P) → stanceCost.js / movePath.js (which P) → this file (bones). Not used by the game yet.
+//
+//   drawPose(c, P, gripsAt(holds))                      a stance; holds = { lh, rh, lf, rf }: hold object or null
+//   drawPose(c, f.P, gripsAt(holds, { limb, to }, f))   a frame f = { phase, u, P } of movePath.js poseAt; holds = those BEFORE the move, to = the new hold
+//
+// c = RigClimber, or anything with its { character, B, anat, torsoModel, standF }. The picture depends only on P and the grips: every bone is set from the T-pose, so the
+// idle animation, the previous frame and the memory of placeArm / placeLeg play no part. c itself is not changed, only its bones and the place of the character.
+//
+// P = the format of body/mass.js with the hints of stancePose.js: elAnt / knAnt (front of upper arm / thigh, decides for a straight limb), footAx (sole), look (head).
+//   Also a pose read off the model (tools/catalog.js capturePose): it has krot (shin rotation) and no look: then spine, neck and
+//   head keep what the game gave them (only bent further), so that the same pose comes back.
+//
+// HAND. The fingers lie on the hold until R and from G on (phase 0 and 2). In the air (phase 1) the hand turns from the old grip to the new one along with the reach, within the
+//   range of forearm and wrist. The fingers open first, while the hand has hardly left, and close over the last third: in a reach the hand is widest open at about two
+//   thirds of the time (Jeannerod 1984, reaching for objects on a table; number not looked up again, and that climbers do the same: [assumption]).
+import * as THREE from 'three';
+import { bounds } from './anatomy.js';
+import { rotateWorld, raiseClavicle, gripDirs, holdBox, wristTarget, wp } from './rig.js';
+import { holdFrame } from './frame.js';
+import { frameTurn } from './stance.js';
+import { NECK_SHARE } from './stancePose.js';
+import { progress } from './movePath.js';
+import { SIDE, PAIR } from './util.js';
+
+const D = Math.PI / 180, HANDS = ['lh', 'rh'], FEET = ['lf', 'rf'];
+export const OPENED = 0.2;     // part of the reach after which the hand is open: about 0.1 s of 0.47 s [assumption]
+export const CLOSING = 2 / 3;  // part of the reach from which it closes again (Jeannerod 1984) [assumption, see above]
+const LOOSE = 0.35;            // rad per finger joint: an open, relaxed hand (as grip in rig.js without a hold) [assumption]
+const CURL_MAX = 1.5, CURL_MISS = 1.1; // rad per joint: most a finger bends · when it does not find the hold (both as grip in rig.js)
+const THUMB = [0.4, 0.1];      // rad per joint: thumb on a hold · loose (as grip in rig.js)
+const SKIN = 0.006;            // m: a finger tip lies on the hold when it is this near to its box (as grip in rig.js)
+const PRO_SHARE = 0.5;         // part of the forearm rotation that sits in the forearm bone, the rest in the wrist (as body/limbs.js)
+
+const V = (a) => (Array.isArray(a) ? new THREE.Vector3(a[0], a[1], a[2]) : new THREE.Vector3(a.x, a.y, a.z));
+const axesOf = (F) => ({ r: V(F.r), u: V(F.u), f: V(F.f) });
+const perp = (v, a) => v.clone().addScaledVector(a, -v.dot(a)).normalize();
+const smooth = (x) => x * x * x * (10 - 15 * x + 6 * x * x); // minimum jerk
+
+// ---- which hand holds what ----
+// → { lh, rh, lf, rf }: { hold } on a hold, { from, to, u, wrists } in the air (u = part of the reach; wrists = where the wrist is on both holds), or null = free
+export function gripsAt(holds, move = null, f = null) {
+  const out = {};
+  for (const n of [...HANDS, ...FEET]) {
+    if (!move || n !== move.limb) out[n] = holds[n] ? { hold: holds[n] } : null;
+    else if (f.phase !== 1) out[n] = { hold: f.phase === 0 ? holds[n] : move.to };
+    else {
+      out[n] = { from: holds[n], to: move.to, u: f.u }; const at = (h) => wristTarget(h, SIDE[n], holds[PAIR[n]] === h);
+      if (n[1] === 'h') out[n].wrists = { from: at(holds[n]), to: at(move.to) };
+    }
+  }
+  return out;
+}
+// How far the hand is open at part u of the reach: 0 = as on the hold, 1 = open
+export const openAt = (u) => (u <= 0 || u >= 1 ? 0 : u < OPENED ? smooth(u / OPENED) : u > CLOSING ? smooth((1 - u) / (1 - CLOSING)) : 1);
+
+// ---- the T-pose of every bone: as measured at loading (rig.js findBones), the others (eyes, base of the thumb, …) from the skin ----
+const rests = new WeakMap();
+function restOf(character, B) {
+  let list = rests.get(character);
+  if (!list) {
+    const bind = new Map(), m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3(); list = [];
+    character.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.bones.forEach((b, i) => { if (!bind.has(b)) bind.set(b, o.skeleton.boneInverses[i].clone().invert()); }); });
+    const known = new Map([...B.torso, ...B.bind]);
+    for (const [b, w] of bind) if (known.has(b)) list.push([b, known.get(b)]); else if (bind.has(b.parent)) { const q = new THREE.Quaternion(); m.copy(bind.get(b.parent)).invert().multiply(w).decompose(p, q, s); list.push([b, q]); }
+    rests.set(character, list);
+  }
+  return list;
+}
+
+// ---- the whole body ----
+export function drawPose(c, P, grips) {
+  const { B, anat: an, character: ch } = c;
+  const readOff = P.look === undefined;
+  for (const [b, q] of restOf(ch, B)) if (!readOff || !B.torso.some(([t]) => t === b)) b.quaternion.copy(q);
+  ch.updateMatrixWorld(true);
+
+  // Torso: pelvis, then the bend divided over the spine bones; the hip joints in their place
+  const pelvis = axesOf(P.pelvis), chain = c.torsoModel.chain, part = new THREE.Quaternion();
+  const bend = (q) => { part.identity().slerp(q, 1 / chain.length); for (const b of chain) rotateWorld(b, part); };
+  if (readOff) bend(frameTurn(an.axes(B.hips), an.axes(an.chest)).invert());
+  ch.quaternion.premultiply(frameTurn(an.axes(B.hips), pelvis)); ch.updateMatrixWorld(true);
+  bend(frameTurn(pelvis, axesOf(P.chest)));
+  ch.position.add(V(P.hip.lf).add(V(P.hip.rf)).sub(wp(B.lf[0])).sub(wp(B.rf[0])).multiplyScalar(0.5)); ch.updateMatrixWorld(true);
+
+  // Neck and head: straight on the chest, turned by P.look
+  if (P.look) for (const [b, share] of [[B.neck, NECK_SHARE], [B.head, 1 - NECK_SHARE]]) rotateWorld(b, new THREE.Quaternion().setFromAxisAngle(V(P.look.k), share * P.look.a));
+
+  for (const n of HANDS) drawArm(c, P, n, grips[n]);
+  for (const n of FEET) drawLeg(c, P, n);
+}
+
+// Upper and lower bone from the three joints of P. The bones start where the parent bone ends: the directions of P are used, not its places.
+// → { d, s: directions, ant: front of the first bone, bend: angle between the two (rad) }; back = -1: the second bone folds backward (knee)
+function twoBones(root, mid, end, hint, back) {
+  const d = V(mid).sub(V(root)).normalize(), s = V(end).sub(V(mid)).normalize(), fold = s.clone().addScaledVector(d, -s.dot(d));
+  const ant = hint ? perp(V(hint), d) : fold.multiplyScalar(back).normalize();
+  return { d, s, ant, bend: Math.acos(Math.max(-1, Math.min(1, d.dot(s)))) };
+}
+
+function drawArm(c, P, n, g) {
+  const { B, anat: an } = c, clav = B.clav[n], [up, low] = B[n];
+  if (clav) { // the shoulder joint in its place (a computed pose has the clavicle at rest, a pose read off the model may have it raised)
+    raiseClavicle(clav, B.bind.get(clav), 0); const o = wp(clav);
+    rotateWorld(clav, new THREE.Quaternion().setFromUnitVectors(wp(up).sub(o).normalize(), V(P.sh[n]).sub(o).normalize()));
+  }
+  const { d, s, ant, bend } = twoBones(P.sh[n], P.el[n], P.wr[n], P.elAnt?.[n], 1);
+  an.setFrame(up, d, ant);
+  // forearm: thumb side and palm side for a forearm that is not rotated (as placeArm)
+  const thumb0 = perp(ant.clone().multiplyScalar(Math.cos(bend)).addScaledVector(d, -Math.sin(bend)), s), palm0 = new THREE.Vector3().crossVectors(s, thumb0).multiplyScalar(-SIDE[n]);
+  const want = handDirs(g, n, c.standF), z = an.zero[n];
+  const hand = want ? an.handWithin(s, thumb0, palm0, want.fingers, want.thumb, z) : an.handFrom(s, thumb0, palm0, z, 0, 0, 0); // free: straight along the forearm
+  const p = PRO_SHARE * hand.pro * D;
+  an.setFrame(low, s, thumb0.multiplyScalar(Math.cos(p)).addScaledVector(palm0, Math.sin(p)));
+  drawHand(B[n + 'Grip'], n, hand, g);
+}
+
+function drawLeg(c, P, n) {
+  const { B, anat: an } = c, [up, low, foot] = B[n], { d, s, ant, bend } = twoBones(P.hip[n], P.kn[n], P.an[n], P.knAnt?.[n], -1);
+  an.setFrame(up, d, ant);
+  const front = perp(ant.clone().multiplyScalar(Math.cos(bend)).addScaledVector(d, Math.sin(bend)), s), inner = new THREE.Vector3().crossVectors(s, front).multiplyScalar(-SIDE[n]);
+  const toe = V(P.toe[n]).sub(V(P.an[n])).normalize(), z = an.zero[n];
+  const k = (P.krot?.[n] ?? z.krot + shinTurn(an.twist(toe, front, inner) - z.krot, bend / D)) * D;
+  an.setFrame(low, s, front.multiplyScalar(Math.cos(k)).addScaledVector(inner, Math.sin(k)));
+  an.setFrame(foot, toe, P.footAx?.[n] ? V(P.footAx[n].r) : an.axes(low).r, 'r');
+}
+
+// P only knows how far the foot is turned out of the plane of the leg (degrees, + = inward), shin and ankle together. Which part is in the shin: all of it up to the norm of the
+// knee (as anatomy.js solveLeg), then the ankle up to its norm, then both in step towards their extremes. So a turn that limitsOf allows never asks too much of the ankle alone.
+function shinTurn(turn, kflex) {
+  const { krot, fyaw } = bounds('leg', { kflex }), s = Math.sign(turn), side = s > 0 ? 'hi' : 'lo', [k0, k1] = krot[side][1], [f0, f1] = fyaw[side][1];
+  const over = Math.abs(turn) - k0 - f0; return s * (over <= 0 ? Math.min(Math.abs(turn), k0) : k0 + over * (k1 - k0) / (k1 - k0 + f1 - f0));
+}
+
+// ---- hand and fingers ----
+// Direction of fingers and thumb side: that of the hold, in the air on the way from the old to the new one. null = free hand
+function handDirs(g, n, F) {
+  if (!g) return null; if (g.hold) return gripDirs(g.hold, SIDE[n], F);
+  const a = gripDirs(g.from, SIDE[n], F), b = gripDirs(g.to, SIDE[n], F), q = new THREE.Quaternion().slerp(basis(b.fingers, b.thumb).multiply(basis(a.fingers, a.thumb).invert()), progress(g.u));
+  return { fingers: a.fingers.clone().applyQuaternion(q), thumb: a.thumb.clone().applyQuaternion(q) };
+}
+const basis = (fingers, thumb) => { const x = perp(thumb, fingers); return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, fingers, new THREE.Vector3().crossVectors(x, fingers))); };
+
+const _q = new THREE.Quaternion();
+function curl(ch, axis, a) { ch.bones.forEach((b, i) => b.quaternion.copy(ch.base[i]).multiply(_q.setFromAxisAngle(axis, a * (i === 2 ? 0.8 : 1)))); ch.bones[0].updateMatrixWorld(true); }
+// Own axis (with sign) about which the fingers bend towards the palm
+const axisOf = new WeakMap();
+function curlAxis(g, palm) {
+  let best = axisOf.get(g);
+  if (!best) {
+    const ch = g.chains[0]; let most = -Infinity;
+    for (let i = 0; i < 6; i++) {
+      const axis = new THREE.Vector3().setComponent(i % 3, i < 3 ? 1 : -1); curl(ch, axis, 0); const p = wp(ch.tip); curl(ch, axis, 0.6);
+      const s = wp(ch.tip).sub(p).dot(palm); if (s > most) { most = s; best = axis; }
+    }
+    axisOf.set(g, best);
+  }
+  return best;
+}
+// How far finger ch bends until its tip lies on the hold; off = how far the hand is away from its place on that hold (world)
+function touching(ch, axis, hold, off) {
+  const box = holdBox(hold).clone().expandByScalar(SKIN), H = holdFrame(hold), on = (a) => { curl(ch, axis, a); return box.containsPoint(H.toLocal(wp(ch.tip).sub(off))); };
+  if (on(0)) return 0; if (!on(CURL_MAX)) return CURL_MISS;
+  let lo = 0, hi = CURL_MAX; for (let k = 0; k < 10; k++) { const m = (lo + hi) / 2; if (on(m)) hi = m; else lo = m; }
+  return hi;
+}
+function drawHand(g, n, dirs, state) {
+  const cur = basis(wp(g.mid).sub(wp(g.hand)).normalize(), wp(g.index).sub(wp(g.pinky)).normalize());
+  rotateWorld(g.hand, basis(dirs.fingers, dirs.thumb).multiply(cur.invert()));
+  const axis = curlAxis(g, new THREE.Vector3().crossVectors(dirs.fingers, dirs.thumb).multiplyScalar(-SIDE[n]));
+  const open = !state ? 1 : state.hold ? 0 : openAt(state.u), off = new THREE.Vector3(); let hold = state?.hold;
+  if (state && !hold) { const near = state.u < (OPENED + CLOSING) / 2 ? 'from' : 'to'; hold = state[near]; off.copy(wp(g.hand)).sub(state.wrists[near]); } // bent as on the hold it leaves or goes to
+  for (const ch of g.chains) { const shut = open < 1 ? touching(ch, axis, hold, off) : LOOSE; curl(ch, axis, shut + (Math.min(LOOSE, shut) - shut) * open); }
+  const t = THUMB[0] + (THUMB[1] - THUMB[0]) * open; g.thumb.bones.forEach((b, i) => b.quaternion.copy(g.thumb.base[i]).multiply(_q.setFromAxisAngle(axis, t)));
+  g.hand.updateMatrixWorld(true);
+}

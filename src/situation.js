@@ -1,0 +1,160 @@
+// Step 1: a SITUATION = everything the stance cost (stanceCost.js) and the path search (movePath.js) need to know, as plain data: the body, the
+// limbs on their holds, the holds that can be in the way, the stance frame and the next move. Not used by the game yet.
+//
+// It is made from the HOLDS only, never from where the body is now: the same holds give the same situation, however the climber got there. So a
+// computed stance can be stored under a key (situationKey) and computed anywhere (worker, Node, beforehand).
+//
+//   once per character (main thread, needs the model):  body  = bodyData(climber)
+//   once per wall and body (main thread, needs meshes): grips = gripsOf(wall.holds, body.foot)   → plain data per hold
+//                                                        wallId = wallKey(wall.shape)
+//   then, pure arithmetic:                              S     = makeSituation(body, grips, on, { frame, next, floor })
+//                                                        { R, G } = moveSituations(body, grips, on, next, { frame, floor })
+//                                                        key   = situationKey(S, { role, passive, wall: wallId })
+//   on = { lh: holdId, rh: holdId, lf: holdId, rf: holdId } (a limb that is absent or null hangs free) · next = { n, hold: holdId | null }
+//   The situation has no `wall`: whoever evaluates it adds the shape ({ ...S, wall: shape }), functions cannot go to a worker.
+//
+// STANCE FRAME: given by the caller and part of the key. In the game it is chosen at reset from the START holds and then stays (frame.js), and a
+// move needs one frame for all its stances, so it is not derived from the current holds: frameOfStart().
+import { wristTarget, footTargets } from './rig.js';
+import { gripWorld, HOLD_RADIUS } from './holds.js';
+import { IDENT, standFrame } from './frame.js';
+import { SHAPE } from './thickness.js';
+import { SIDE, PAIR } from './util.js';
+import { COST_VERSION } from './stanceCost.js';
+
+const LIMBS = ['lh', 'rh', 'lf', 'rf'];
+const arr = (v) => [v.x, v.y, v.z];
+// fingers on the hold = above the wrist, back towards the wall (GRIP.hand in holds.js: the wrist is placed from this point); as situationOf (stance.js)
+const GRIP_AT = [0.075, 0.04];
+// REACH of the body from one contact (m), for the holds that can be in the way: the two longest limbs and the longest diagonal of the torso, plus
+const HAND = 0.2; //  wrist to the finger tips on the hold [assumption]
+const PAD = 0.25; //  thickness of the body, radius of the largest hold and the give of the shoulder girdle [assumption]; too large costs only time
+
+// ---- from the game (main thread) ----
+
+// The body as plain data (the same as situationOf in stance.js builds it). c = a loaded RigClimber.
+export function bodyData(c) {
+  const M = c.torsoModel, local = (v) => [v.dot(M.r0), v.dot(M.u0), v.dot(M.f0)];
+  const chest = M.seg.reduce((s, q) => s.add(q), M.seg[0].clone().set(0, 0, 0)), up = (o) => local(o.clone().add(chest));
+  return {
+    key: c.body.key, sex: c.body.sex,
+    torso: { hip: { l: local(M.hip.lf), r: local(M.hip.rf) }, sh: { l: up(M.sh.lh), r: up(M.sh.rh) }, chest: local(chest), neck: up(M.neck), head: up(M.head), seg: M.seg.map(local) },
+    arm: { lh: c.seg.lh.slice(), rh: c.seg.rh.slice() }, leg: { lf: c.seg.lf.slice(), rf: c.seg.rf.slice() },
+    foot: c.footSize.len, zero: c.anat.zero, rest: Object.fromEntries(['lh', 'rh'].map((n) => [n, arr(c.anat.rest[n])])), thick: c.thick,
+    shape: SHAPE[c.body.key] || null,
+  };
+}
+
+// Everything a limb on a hold needs, per hold. Variants: '0' = alone on the hold, '-1' / '1' = left / right half (two hands or two feet on it).
+// foot = length ankle → ball of this body. Needs the hold meshes (rig.js holdBox).
+export function gripsOf(holds, foot) {
+  const size = { len: foot };
+  const variants = (make) => Object.fromEntries([['0', make(0, false)], ['-1', make(-1, true)], ['1', make(1, true)]]);
+  return Object.fromEntries(holds.map((hold) => {
+    const F = hold.frame || IDENT;
+    return [hold.id, {
+      id: hold.id, type: hold.type, pos: arr(hold.pos), r: HOLD_RADIUS[hold.type], side: arr(F.side), up: arr(F.up), out: arr(F.n),
+      hand: variants((side, shared) => arr(wristTarget(hold, side, shared))),
+      foot: variants((side, shared) => {
+        const t = footTargets(hold, side, shared, 0, size);
+        return { ankle: arr(t.ankle), ball: arr(t.toe.clone().sub(t.ankle).setLength(foot).add(t.ankle)) };
+      }),
+    }];
+  }));
+}
+
+// The stance frame as plain data, from a frame.js Frame (e.g. climber.standF)
+export const frameData = (F) => ({ o: arr(F.o), u: arr(F.u), v: arr(F.v), n: arr(F.n) });
+// The stance frame a climber gets when starting on these holds (as Climber.reset). Uses the wall shape in use (wallShape.js wall.use).
+export const frameOfStart = (start) => frameData(standFrame(LIMBS.filter((n) => start[n]).map((n) => gripWorld(start[n], n[1] === 'h'))));
+
+// ---- pure: no three.js objects from here on ----
+
+const variantOf = (on, n) => (on[PAIR[n]] === on[n] ? String(SIDE[n]) : '0');
+function gripOf(grips, id) {
+  const g = grips[id];
+  if (!g) throw new Error(`situation: unknown hold ${id}`);
+  return g;
+}
+// The limb n on its hold of `on`
+function limbOn(grips, on, n) {
+  const g = gripOf(grips, on[n]), v = variantOf(on, n), L = { type: g.type, side: g.side.slice(), up: g.up.slice(), out: g.out.slice() };
+  if (n[1] === 'h') {
+    L.wrist = g.hand[v].slice();
+    L.p = L.wrist.map((x, i) => x + L.up[i] * GRIP_AT[0] - L.out[i] * GRIP_AT[1]);
+  } else L.p = g.foot[v].ball.slice();
+  return L;
+}
+// Joint target (wrist / ankle) of the next move, from the holds as they are before it
+function nextOf(grips, on, next) {
+  if (!next || next.hold == null) return null; // (letting go: there is no target)
+  const g = gripOf(grips, next.hold), v = on[PAIR[next.n]] === next.hold ? String(SIDE[next.n]) : '0';
+  return { n: next.n, at: (next.n[1] === 'h' ? g.hand[v] : g.foot[v].ankle).slice() };
+}
+
+export function reachOf(body) {
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), t = body.torso;
+  const arm = Math.max(...Object.values(body.arm).map(([a, b]) => a + b)) + HAND, leg = Math.max(...Object.values(body.leg).map(([a, b]) => a + b)) + body.foot;
+  const diag = Math.max(...[t.sh.l, t.sh.r].flatMap((s) => [t.hip.l, t.hip.r].map((h) => d(s, h))));
+  return 2 * Math.max(arm, leg) + diag + PAD;
+}
+// The holds the body can touch: within reach of EVERY contact that carries (the body hangs on all of them at once), in a fixed order. The limb of
+// the next move does not count, so R and G of a move get the same holds.
+function obstaclesOf(body, grips, on, limbs, moving) {
+  const R = reachOf(body), at = LIMBS.filter((n) => limbs[n] && n !== moving).map((n) => limbs[n].p);
+  return Object.values(grips)
+    .filter((g) => at.every((p) => (g.pos[0] - p[0]) ** 2 + (g.pos[1] - p[1]) ** 2 + (g.pos[2] - p[2]) ** 2 < R * R))
+    .sort((a, b) => a.pos[0] - b.pos[0] || a.pos[1] - b.pos[1] || a.pos[2] - b.pos[2])
+    .map((g) => ({ p: g.pos.slice(), r: g.r, own: LIMBS.filter((n) => limbs[n] && on[n] === g.id) }));
+}
+
+export function makeSituation(body, grips, on, { frame, next = null, floor = null } = {}) {
+  if (!frame) throw new Error('situation: no stance frame');
+  const limbs = {};
+  for (const n of LIMBS) if (on[n] != null) limbs[n] = limbOn(grips, on, n);
+  return { body, limbs, floor, frame, next: nextOf(grips, on, next), obstacles: obstaclesOf(body, grips, on, limbs, next?.n) };
+}
+
+// The two stances of a move (stanceCost.js roles): R = the situation before it, G = after it. In G only the moving limb has changed: the others
+// stay exactly where they were, also a partner on the same hold (it makes room, or takes the middle again, only in the stance after the move).
+// next.hold == null (letting go): G = null.
+export function moveSituations(body, grips, on, next, opts) {
+  const R = makeSituation(body, grips, on, { ...opts, next });
+  if (!R.next) return { R, G: null };
+  const after = { ...on, [next.n]: next.hold }, limbs = { ...R.limbs, [next.n]: limbOn(grips, after, next.n) };
+  return { R, G: { ...R, limbs, obstacles: obstaclesOf(body, grips, after, limbs, next.n) } };
+}
+
+// ---- keys ----
+
+// The same text for the same data: sorted keys, numbers to 1e-9 (no difference between -0 and 0)
+export function canon(x) {
+  if (typeof x === 'number') return Number.isFinite(x) ? String(Math.round(x * 1e9) / 1e9 + 0) : String(x);
+  if (Array.isArray(x)) return `[${x.map(canon).join()}]`;
+  if (x && typeof x === 'object') return `{${Object.keys(x).filter((k) => x[k] !== undefined && typeof x[k] !== 'function').sort().map((k) => `${k}:${canon(x[k])}`).join()}}`;
+  return JSON.stringify(x ?? null);
+}
+// 64 bits from two FNV-1a runs (Fowler–Noll–Vo, public domain) with different starting values; against accidents, not against attacks
+export function hash(s) {
+  let a = 0x811c9dc5, b = 0x050c5d1f;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x01000193);
+  }
+  return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0');
+}
+// The wall as a short text: all faces of its blocks (hallShape.js), else its name (planes). The crash pad is in the situation (floor).
+export function wallKey(shape) {
+  if (!shape.blocks) return canon([shape.name, shape.o && arr(shape.o), shape.n && arr(shape.n)]);
+  return hash(canon(shape.blocks.map((B) => B.faces.map((f) => [f.real, f.pts.map(arr)]))));
+}
+const BODY_HASH = new WeakMap();
+// cost version · passive variant · body · wall · role · everything in the situation that the result depends on. The role 'rest' does not look at the
+// next move (stanceCost.js), so `next` is left out there; build rest situations without it, else the holds in the way can differ.
+export function situationKey(S, { role = 'rest', passive = 'balance', wall, version = COST_VERSION } = {}) {
+  if (!wall) throw new Error('situation: no wall key');
+  let body = BODY_HASH.get(S.body);
+  if (!body) BODY_HASH.set(S.body, body = hash(canon(S.body)));
+  const { limbs, floor, frame, next, obstacles } = S;
+  return [version, passive, S.body.key, body, wall, role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles }))].join('|');
+}

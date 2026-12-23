@@ -25,7 +25,8 @@ import { LIM, jointCost } from './anatomy.js';
 import { wall, env } from './wallShape.js';
 import { clearElbow } from './body/clear.js';
 import { IDENT, gravityIn } from './frame.js';
-import { gripWorld } from './holds.js';
+import { gripWorld, HOLD_RADIUS } from './holds.js';
+import { SHAPE } from './thickness.js';
 
 const DEG = Math.PI / 180;
 
@@ -363,4 +364,42 @@ export function* solveStanceGen(c, S, { steps = 12, budget = c.stanceBudget ?? 4
   return { par: win.p, cost: +fin.cost.toFixed(2), parts: round(fin.parts), legs, angles, fails, tech: win.tech, feet: feetPick, want,
     alt: results.map((r) => `${r.tech} ${Math.round(r.p[3] / DEG)}° ${r.cost.toFixed(2)}`), evals,
     ms: +(performance.now() - t0).toFixed(1) };
+}
+
+// ---------- Step 1: the stance as plain data for the new cost (stancePose.js, stanceCost.js); the game itself does not use it yet ----------
+// c = RigClimber on its holds; next = { n, hold } = the next move (for A') or null. holds/shared: other holds than the current ones.
+// floor = height of the top of the crash pad (m), or null.
+const GRIP_AT = [0.075, 0.04]; // m: fingers on the hold = above the wrist, back towards the wall (GRIP.hand in holds.js: the wrist is placed from this point)
+export function situationOf(c, next = null, { holdOf = (n) => c.limbs[n].hold, sharedOf = (n) => c.sharedOf(n), floor = null } = {}) {
+  const M = c.torsoModel, arr = (v) => [v.x, v.y, v.z], local = (v) => [v.dot(M.r0), v.dot(M.u0), v.dot(M.f0)];
+  const chest = M.seg.reduce((s, q) => s.add(q), new THREE.Vector3()), up = (o) => local(o.clone().add(chest));
+  const rest = Object.fromEntries(['lh', 'rh'].map((n) => [n, arr(c.anat.rest[n])]));
+  const body = {
+    key: c.body.key, sex: c.body.sex,
+    torso: { hip: { l: local(M.hip.lf), r: local(M.hip.rf) }, sh: { l: up(M.sh.lh), r: up(M.sh.rh) }, chest: local(chest), neck: up(M.neck), head: up(M.head), seg: M.seg.map(local) },
+    arm: { lh: c.seg.lh.slice(), rh: c.seg.rh.slice() }, leg: { lf: c.seg.lf.slice(), rf: c.seg.rf.slice() },
+    foot: c.footSize.len, zero: c.anat.zero, rest, thick: c.thick, shape: SHAPE[c.body.key] || null,
+  };
+  const F = c.standF, limbs = {};
+  const wristOn = (n, hold, shared) => arr(wristTarget(hold, SIDE[n], shared));
+  const foot = (n, hold, shared) => footTargets(hold, SIDE[n], shared, 0, c.footSize);
+  for (const n of ['lh', 'rh', 'lf', 'rf']) {
+    const hold = holdOf(n); if (!hold) continue;
+    const H = hold.frame || IDENT, L = limbs[n] = { type: hold.type, side: arr(H.side), up: arr(H.up), out: arr(H.n) };
+    if (n[1] === 'h') {
+      L.wrist = wristOn(n, hold, sharedOf(n));
+      L.p = L.wrist.map((x, i) => x + L.up[i] * GRIP_AT[0] - L.out[i] * GRIP_AT[1]);
+    } else {
+      const t = foot(n, hold, sharedOf(n)); // contact = ball of the foot
+      L.p = arr(t.toe.clone().sub(t.ankle).setLength(c.footSize.len).add(t.ankle));
+    }
+  }
+  const on = Object.fromEntries(Object.keys(limbs).map((n) => [n, holdOf(n)]));
+  const pair = { lh: 'rh', rh: 'lh', lf: 'rf', rf: 'lf' };
+  return {
+    body, limbs, floor, frame: { o: arr(F.o), u: arr(F.u), v: arr(F.v), n: arr(F.n) },
+    next: next && next.hold ? { n: next.n, at: next.n[1] === 'h' ? wristOn(next.n, next.hold, on[pair[next.n]] === next.hold)
+      : arr(foot(next.n, next.hold, on[pair[next.n]] === next.hold).ankle) } : null,
+    obstacles: holdsNear(c.obstacles, wp(c.B.hips)).map((h) => ({ p: arr(h.pos), r: HOLD_RADIUS[h.type], own: Object.keys(on).filter((n) => on[n] === h) })),
+  };
 }

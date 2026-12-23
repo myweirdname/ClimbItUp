@@ -520,6 +520,9 @@ export class RigClimber extends Climber {
       const m = this.limbs[n].move, still = m && m.t === 0 ? m.fromHold : null; // still holding on during the weight shift
       grip(B[n + 'Grip'], SIDE[n], this.limbs[n].hold || still, open, this.handWant[n], F);
     }
+
+    // TEMPORARY (step 1): pose override for the stance catalogue (tools/catalog.js applyPose). Off unless set; the game never does.
+    if (this.poseOverride) this.poseOverride(this);
   }
 
   // ---------- New stance: pose (stance.js) + foot variant + planned transition ----------

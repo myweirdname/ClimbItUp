@@ -8,7 +8,7 @@
 //   - foot variant, hip/knee/ankle angles (Anatomy.angles), sole angle (+ = heel lower than in the T-pose: "heel low");
 //   - safety nets during the rest (steepen, push, clavicle, wallSafe), stance.fails, what the rules say about the start stance.
 // Pictures: per problem a side view (orthographic, along the horizontal of the stance frame, wall see-through, plumb line from the
-// centre of mass) and an oblique view, all on one sheet, saved through the local png sink (.claude/pngsink.py).
+// centre of mass) and an oblique view, all on one sheet, saved through a local png sink.
 //
 //   const SP = await import('/tools/startPose.js');
 //   const r = await SP.measureAll();              // 18 problems, Erika (numbers only)

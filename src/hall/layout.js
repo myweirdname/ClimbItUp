@@ -1,5 +1,5 @@
 // The TEST HALL as data (no code per panel): a compact bouldering hall to test the climbing body, not a game.
-// Design: .claude/testzaal-ontwerp.md §2 (not online). Step Z1: the hall is there, the body has NOT been adapted YET – it
+// Step Z1: the hall is there, the body has NOT been adapted YET – it
 // assumes "vertical wall z = 0" everywhere. The fixed problems below are the "before" state per section.
 //
 // Axes: x = along the hall (left → right), y = up, z = out of the wall towards the climber. All sections stand next to each other

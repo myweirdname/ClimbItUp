@@ -99,7 +99,14 @@ const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
 let routeOnly = hasRoutes; // like bouldering: only holds of your own route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
-const climber = charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
+// ?body=new (hall, Erika, problems with computed moves): the new body, stances and moves computed beforehand (plannedClimber.js). ?passive=penalty = the other tendon variant
+const newBody = isHall && params.get('body') === 'new' && charFile === 'ErikaArcher.glb';
+async function plannedClimber() {
+  const [{ PlannedClimber }, { loadMoves }] = await Promise.all([import('./plannedClimber.js'), import('./plannedMoves.js')]);
+  document.documentElement.classList.add('newbody'); // the arrow keys do nothing for this body: grey
+  return new PlannedClimber(scene, charFile, { moves: await loadMoves(['vert-1'], params.get('passive') === 'penalty' ? 'penalty' : 'measured'), holds: wall.holds, floor: wall.floor });
+}
+const climber = newBody ? await plannedClimber() : charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
 // Limit on the extra wall attempts per stance (RigClimber.wallTryLimit, a number of attempts, default 200): choice in the debug
 // screen, remembered via ?tries= (number of attempts)
 if (params.get('tries') && climber.wallTryLimit != null) climber.wallTryLimit = Math.max(0, Math.round(+params.get('tries')) || 0);
@@ -227,7 +234,8 @@ function hallLegend() {
   document.getElementById('legend').innerHTML = wall.problems.filter((q) => q.sectionId === p.sectionId)
     .map((q) => `<span>${dot(q.colorId)}${q === p ? '<b>' + q.displayName + '</b>' : q.displayName}</span>`).join('');
   document.getElementById('shapes').textContent = `Test hall – ${p.displayName}: ${p.goalText}. Colour = problem, shape = hold type; ` +
-    'all holds allowed. Stamina and falling are off, the rules only report. ▶ plays the fixed moves.';
+    (newBody ? 'new body: only the moves of the red “Ladder” problem are computed so far. Stamina and falling are off. ▶ plays them.'
+      : 'all holds allowed. Stamina and falling are off, the rules only report. ▶ plays the fixed moves.');
 }
 if (isHall) hallLegend();
 // The natural wall is tuned to an average adult (bodies.js); if the chosen character cannot climb it to the top according to the
@@ -467,6 +475,9 @@ function updateHighlights() {
   for (const h of wall.holds) {
     const mat = h.mesh.material;
     let color = BLACK, intensity = 0;
+    if (climber.tint) { // (the new body knows more than yes or no)
+      const t = climber.tint(selected, h, h === hovered); mat.emissive.copy(t ? (t.ok ? WHITE : RED) : BLACK); mat.emissiveIntensity = t ? t.light : 0; continue;
+    }
     // Holds have route colours now: reachable = light up white, not reachable = red
     if (climber.state === 'climbing' && allowed(h)) {
       if (selected && ruleOk(climber.check(selected, h))) {
@@ -557,7 +568,8 @@ function frame() {
 // Test hall per frame: play the fixed moves (next move once nothing is on its way and the body is no longer "thinking"),
 // and report when a hand has the top hold of the problem.
 function hallFrame(dt) {
-  if (auto && climber.ready !== false && !climber.frameJob && !LIMBS.some((n) => climber.limbs[n].move)) {
+  if (climber.notice) { toast(climber.notice); climber.notice = ''; }
+  if (auto && climber.ready !== false && !climber.frameJob && !climber.thinking && !LIMBS.some((n) => climber.limbs[n].move)) {
     if ((auto.t -= dt) <= 0) {
       if (auto.i >= auto.beta.length) auto = null;
       else {
@@ -566,6 +578,7 @@ function hallFrame(dt) {
         toast(`Move ${auto.i}/${auto.beta.length}: ${n} ${hold ? '→ ' + hold.displayName.split('/')[1] : 'let go'}` +
           (res.ok ? (res.note && hold ? ` · rules: ${res.note}` : '') : ` · REFUSED: ${res.reason}`));
         auto.t = 0.8;
+        if (!res.ok && climber.ownRules) auto = null; // (the rest was computed from where this move ends)
       }
     }
   }

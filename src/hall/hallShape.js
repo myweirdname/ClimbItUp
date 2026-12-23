@@ -23,7 +23,7 @@
 // Speed: a block is only computed if the distance to its bounding box (a lower bound) can beat the best so far; the
 // block that was nearest last time is tried first. So only the blocks around the body are computed ("local blocks"),
 // without a fixed radius.
-import * as THREE from 'three';
+import * as THREE from '../three.js';
 
 // Thickness of the band of blocks behind a panel (m). Only the back of the band is not a real surface (the meshes are solid
 // further back). Inside the wall the depth is exact down to BAND / 2 (deeper, the middle of the band is nearer to its back
@@ -100,14 +100,15 @@ function blockSd(B, p, outN, outQ) {
     if (s > m) { m = s; fm = f; }
   }
   if (m <= 0) {
-    if (outN) outN.copy(fm.n);
-    if (outQ) outQ.copy(p).addScaledVector(fm.n, -m);
+    // (no face at all: p is not a number; the result stays -Infinity, "deep inside", and the outputs stay untouched)
+    if (outN && fm) outN.copy(fm.n);
+    if (outQ && fm) outQ.copy(p).addScaledVector(fm.n, -m);
     return m;
   }
   let best = Infinity, bf = null, bInt = false;
   for (const f of B.faces) {
     const s = f.n.x * p.x + f.n.y * p.y + f.n.z * p.z - f.off;
-    if (s <= 0) continue;
+    if (s <= 0 || s >= best) continue; // (the plane distance is a lower bound)
     const r = faceClosest(f, p, tmp2);
     if (r.d < best) { best = r.d; bf = f; bInt = r.interior; (outQ || qq).copy(tmp2); }
   }
@@ -214,6 +215,7 @@ export function unionShape(blocks, name = 'hall') {
   }
   // signed distance of the union (+ normal, closest point)
   function query(p, outN, outQ) {
+    last = 0; // (no memory of earlier questions)
     let best = Infinity, bi = -1;
     for (let k = 0; k < nB; k++) {
       const i = order(k), B = blocks[i];
@@ -252,7 +254,7 @@ export function unionShape(blocks, name = 'hall') {
     const L = a.distanceTo(b), rm = Math.max(r0, r1);
     P.copy(a).add(b).multiplyScalar(0.5);
     const mid = P.clone();
-    let best = Infinity, bi = -1;
+    let best = Infinity, bi = -1; last = 0; // (no memory of earlier questions)
     const ts = [];
     for (let k = 0; k < nB; k++) {
       const i = order(k), B = blocks[i];
@@ -262,7 +264,7 @@ export function unionShape(blocks, name = 'hall') {
       if (r.v < best) { best = r.v; bi = i; }
     }
     if (bi >= 0) last = bi;
-    if (best > 0) return best; // clear of the wall: exact
+    if (best > 0 || best > -Math.min(r0, r1)) return best; // clear of the wall, or only the added thickness is in it: exact
     // (part of) the segment inside the wall: the block values may stop at a seam between two pieces or at the back of a
     // volume, so the depth is taken to the REAL surface (insideDepth). Along one real face that depth is linear in t
     // (deepest at an end); near a kink or an edge it is not: candidates = both ends, the block minima, and a golden-section

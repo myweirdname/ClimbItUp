@@ -1,4 +1,4 @@
-// Tilt test (hall step a1, 2026-12-10; .claude/review-testzaal-klaar.md §4.1). Proves that the chain uses its environment
+// Tilt test (hall step a1, 2026-12-10). Proves that the chain uses its environment
 // (wall shape, hold frames, gravity, stance frame) everywhere and nowhere still silently assumes "wall = plane z = 0, up = +y":
 // the natural wall (seed 7) is played once normally and once with the WHOLE WORLD rotated (wall, holds,
 // gravity – the starting pose follows from the holds), about two axes at once (so that swapped axes stand out). Every frame:

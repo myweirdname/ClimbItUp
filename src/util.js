@@ -1,7 +1,7 @@
 // Small shared helpers: side of a limb, distance to a line segment, damped spring, adding methods.
 // Note: the order of computation is deliberately exactly that of the former copies – otherwise the trace of the
 // regression test (tools/regress.js) changes through rounding.
-import * as THREE from 'three';
+import * as THREE from './three.js';
 
 // Side of each limb (left −1, right +1) and the limb on the other side
 export const SIDE = { lh: -1, rh: 1, lf: -1, rf: 1 };

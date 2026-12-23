@@ -1,4 +1,4 @@
-// Trend part of the regression test (step 0a of the redesign, .claude/aanpak-klaar.md §5). tools/regress.js shows RED only for what
+// Trend part of the regression test (step 0a of the redesign). tools/regress.js shows RED only for what
 // must never happen (hard rows); everything else is a TREND: one score per category, before (baseline) → now, with an arrow.
 //
 // Weighting with a source instead of chosen weights: every error counts with the MASS FRACTION of the body segment it is about
