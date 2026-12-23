@@ -58,26 +58,6 @@ function makeFace(pts, inside, real) {
   return { n, off, pts: pts.map((q) => q.clone()), edges, real, box: new THREE.Box3().setFromPoints(pts) };
 }
 
-// Closest point of face polygon f to p: writes it into q, returns { d (≥ 0), interior (projection inside the polygon) }
-const tmp = new THREE.Vector3();
-function faceClosest(f, p, q) {
-  const n = f.n, s = n.x * p.x + n.y * p.y + n.z * p.z - f.off;
-  let inside = true;
-  for (const e of f.edges) if (e.en.x * p.x + e.en.y * p.y + e.en.z * p.z - e.eoff > 0) { inside = false; break; }
-  if (inside) {
-    q.set(p.x - s * n.x, p.y - s * n.y, p.z - s * n.z);
-    return { d: Math.abs(s), interior: true, s };
-  }
-  let best = Infinity;
-  for (const e of f.edges) {
-    const t = Math.min(1, Math.max(0, ((p.x - e.a.x) * e.ab.x + (p.y - e.a.y) * e.ab.y + (p.z - e.a.z) * e.ab.z) / e.abab));
-    tmp.copy(e.a).addScaledVector(e.ab, t);
-    const d = tmp.distanceTo(p);
-    if (d < best) { best = d; q.copy(tmp); }
-  }
-  return { d: best, interior: false, s };
-}
-
 // Block from its faces (polygons with a flag `real` = a real surface of the wall). All vertices together give the
 // inside point for the orientation.
 function makeBlock(name, polys) {
@@ -90,40 +70,57 @@ function makeBlock(name, polys) {
   return { name, faces, box: new THREE.Box3().setFromPoints(all) };
 }
 
-// Signed distance of p to block B (convex: inside = largest plane distance, outside = nearest face polygon). Writes the
-// normal (gradient) into outN and the closest surface point into outQ if given.
-const qq = new THREE.Vector3();
-function blockSd(B, p, outN, outQ) {
-  let m = -Infinity, fm = null;
-  for (const f of B.faces) {
-    const s = f.n.x * p.x + f.n.y * p.y + f.n.z * p.z - f.off;
-    if (s > m) { m = s; fm = f; }
-  }
-  if (m <= 0) {
-    // (no face at all: p is not a number; the result stays -Infinity, "deep inside", and the outputs stay untouched)
-    if (outN && fm) outN.copy(fm.n);
-    if (outQ && fm) outQ.copy(p).addScaledVector(fm.n, -m);
-    return m;
-  }
-  let best = Infinity, bf = null, bInt = false;
-  for (const f of B.faces) {
-    const s = f.n.x * p.x + f.n.y * p.y + f.n.z * p.z - f.off;
-    if (s <= 0 || s >= best) continue; // (the plane distance is a lower bound)
-    const r = faceClosest(f, p, tmp2);
-    if (r.d < best) { best = r.d; bf = f; bInt = r.interior; (outQ || qq).copy(tmp2); }
-  }
-  if (outN) {
-    if (bInt) outN.copy(bf.n);
-    else outN.copy(p).sub(outQ || qq).divideScalar(best);
+// ---------- distances ----------
+// The numbers of a face in one flat list (the distance is asked a few hundred times per pose): [n, off, box min, box max] + per edge [en, eoff, a, ab, abab]
+const HEAD = 10, EDGE = 11;
+function flatFace(f) {
+  const out = [f.n.x, f.n.y, f.n.z, f.off, f.box.min.x, f.box.min.y, f.box.min.z, f.box.max.x, f.box.max.y, f.box.max.z];
+  for (const e of f.edges) out.push(e.en.x, e.en.y, e.en.z, e.eoff, e.a.x, e.a.y, e.a.z, e.ab.x, e.ab.y, e.ab.z, e.abab);
+  return Float64Array.from(out);
+}
+// Closest point of a face polygon to (x, y, z) (s = distance to its plane) → distance; the point in fx, fy, fz, fIn = the projection lies inside the polygon
+let fx = 0, fy = 0, fz = 0, fIn = false;
+function faceClosest(F, x, y, z, s) {
+  let inside = true;
+  for (let i = HEAD; i < F.length; i += EDGE) if (F[i] * x + F[i + 1] * y + F[i + 2] * z - F[i + 3] > 0) { inside = false; break; }
+  fIn = inside;
+  if (inside) { fx = x - s * F[0]; fy = y - s * F[1]; fz = z - s * F[2]; return Math.abs(s); }
+  let best = Infinity;
+  for (let i = HEAD; i < F.length; i += EDGE) {
+    const ax = F[i + 4], ay = F[i + 5], az = F[i + 6], bx = F[i + 7], by = F[i + 8], bz = F[i + 9];
+    const t = Math.min(1, Math.max(0, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / F[i + 10]));
+    const qx = ax + bx * t, qy = ay + by * t, qz = az + bz * t, dx = qx - x, dy = qy - y, dz = qz - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d < best) { best = d; fx = qx; fy = qy; fz = qz; }
   }
   return best;
 }
-const tmp2 = new THREE.Vector3();
+// Signed distance of (x, y, z) to block B (convex: inside = largest plane distance, outside = nearest face polygon). enough: the caller only needs to know
+// whether it is below this. Afterwards: bn = normal (gradient), bq = closest surface point.
+const CLEAR = -1e-6; // m: the projection lies clearly inside the largest face: then no other face can be nearer, not even by rounding
+let bnx = 0, bny = 0, bnz = 0, bqx = 0, bqy = 0, bqz = 0;
+function blockSd(B, x, y, z, enough = Infinity) {
+  const faces = B.flat; let m = -Infinity, fm = null;
+  for (let i = 0; i < faces.length; i++) { const F = faces[i], s = F[0] * x + F[1] * y + F[2] * z - F[3]; if (s > m) { m = s; fm = F; if (s >= enough && s > 0) return s; } } // (the plane distance is a lower bound)
+  if (m <= 0) { // (no face at all: the point is not a number; the result stays -Infinity, "deep inside")
+    if (fm) { bnx = fm[0]; bny = fm[1]; bnz = fm[2]; bqx = x + bnx * -m; bqy = y + bny * -m; bqz = z + bnz * -m; }
+    return m;
+  }
+  let clear = true; for (let i = HEAD; i < fm.length; i += EDGE) if (!(fm[i] * x + fm[i + 1] * y + fm[i + 2] * z - fm[i + 3] < CLEAR)) { clear = false; break; }
+  if (clear) { bnx = fm[0]; bny = fm[1]; bnz = fm[2]; bqx = x - m * bnx; bqy = y - m * bny; bqz = z - m * bnz; return m; }
+  let best = Infinity, bf = null, bInt = false;
+  for (let i = 0; i < faces.length; i++) {
+    const F = faces[i], s = F[0] * x + F[1] * y + F[2] * z - F[3];
+    if (s <= 0 || s >= best) continue;
+    const d = faceClosest(F, x, y, z, s);
+    if (d < best) { best = d; bf = F; bInt = fIn; bqx = fx; bqy = fy; bqz = fz; }
+  }
+  if (bInt) { bnx = bf[0]; bny = bf[1]; bnz = bf[2]; } else { const k = 1 / best; bnx = (x - bqx) * k; bny = (y - bqy) * k; bnz = (z - bqz) * k; }
+  return best;
+}
 
-// Distance from p to a box (0 inside): lower bound for the distance to everything inside the box
-function boxDist(b, p) {
-  const dx = Math.max(b.min.x - p.x, 0, p.x - b.max.x), dy = Math.max(b.min.y - p.y, 0, p.y - b.max.y),
-    dz = Math.max(b.min.z - p.z, 0, p.z - b.max.z);
+// Distance from a point to a box (0 inside): lower bound for the distance to everything inside the box. The box = six numbers of F from place i on
+function boxDist(F, i, x, y, z) {
+  const dx = Math.max(F[i] - x, 0, x - F[i + 3]), dy = Math.max(F[i + 1] - y, 0, y - F[i + 4]), dz = Math.max(F[i + 2] - z, 0, z - F[i + 5]);
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
@@ -193,77 +190,66 @@ export function hallBlocks(secs, volFaces, volPanels, height) {
 
 // ---------- the union as a wall shape ----------
 export function unionShape(blocks, name = 'hall') {
-  let last = 0; // block that was nearest last time: tried first (good bound right away)
-  const order = (i) => (i === 0 ? last : i === last ? 0 : i);
-  const nB = blocks.length;
-  const realFaces = blocks.flatMap((B) => B.faces.filter((f) => f.real));
-  const N = new THREE.Vector3(), Q = new THREE.Vector3(), P = new THREE.Vector3(), Pa = new THREE.Vector3();
+  const nB = blocks.length, flat = blocks.map((B) => ({ box: Float64Array.of(B.box.min.x, B.box.min.y, B.box.min.z, B.box.max.x, B.box.max.y, B.box.max.z), flat: B.faces.map(flatFace) }));
+  const realFaces = blocks.flatMap((B, i) => flat[i].flat.filter((_, k) => B.faces[k].real));
 
   // inside the wall: depth = distance to the nearest REAL face (not a seam, not the back of the band)
-  function insideDepth(p, outN, outQ) {
+  function insideDepth(x, y, z, outN, outQ) {
     let best = Infinity;
-    for (const f of realFaces) {
-      if (boxDist(f.box, p) >= best) continue;
-      const r = faceClosest(f, p, tmp2);
-      if (r.d < best) {
-        best = r.d;
-        if (outQ) outQ.copy(tmp2);
-        if (outN) { if (r.interior || r.d === 0) outN.copy(f.n); else outN.copy(tmp2).sub(p).divideScalar(r.d); }
+    for (let i = 0; i < realFaces.length; i++) {
+      const F = realFaces[i]; if (boxDist(F, 4, x, y, z) >= best) continue;
+      const d = faceClosest(F, x, y, z, F[0] * x + F[1] * y + F[2] * z - F[3]);
+      if (d < best) {
+        best = d;
+        if (outQ) outQ.set(fx, fy, fz);
+        if (outN) { if (fIn || d === 0) outN.set(F[0], F[1], F[2]); else { const k = 1 / d; outN.set((fx - x) * k, (fy - y) * k, (fz - z) * k); } }
       }
     }
     return -best;
   }
-  // signed distance of the union (+ normal, closest point)
+  // signed distance of the union (+ normal, closest point); no memory of earlier questions
   function query(p, outN, outQ) {
-    last = 0; // (no memory of earlier questions)
-    let best = Infinity, bi = -1;
-    for (let k = 0; k < nB; k++) {
-      const i = order(k), B = blocks[i];
-      if (boxDist(B.box, p) >= best) continue;
-      const d = blockSd(B, p);
+    const { x, y, z } = p; let best = Infinity, bi = -1;
+    for (let i = 0; i < nB; i++) {
+      const B = flat[i]; if (boxDist(B.box, 0, x, y, z) >= best) continue;
+      const d = blockSd(B, x, y, z, best);
       if (d < best) { best = d; bi = i; }
     }
-    last = bi;
-    if (best <= 0) return insideDepth(p, outN, outQ);
-    if (outN || outQ) blockSd(blocks[bi], p, outN, outQ);
+    if (best <= 0) return insideDepth(x, y, z, outN, outQ);
+    if (outN || outQ) { blockSd(flat[bi], x, y, z); if (outN) outN.set(bnx, bny, bnz); if (outQ) outQ.set(bqx, bqy, bqz); }
     return best;
   }
 
-  // smallest value of f(t) = sd_B(a + t(b − a)) − (r0 + t(r1 − r0)) over t ∈ [0, 1] for one block (convex in t). Returns
-  // { v, t }.
+  // smallest value of f(t) = sd_B(a + t(b − a)) − (r0 + t(r1 − r0)) over t ∈ [0, 1] for one block (convex in t) → the value; its t in `tMin`
+  let tMin = 0;
   function segMinBlock(B, a, b, r0, r1) {
-    const D = Pa.copy(b).sub(a), dr = r1 - r0;
-    const f0 = blockSd(B, a, N) - r0, g0 = N.dot(D) - dr;
-    const f1 = blockSd(B, b, N) - r1, g1 = N.dot(D) - dr;
-    let v = f0 <= f1 ? f0 : f1, tv = f0 <= f1 ? 0 : 1;
+    const ax = a.x, ay = a.y, az = a.z, dx = b.x - ax, dy = b.y - ay, dz = b.z - az, dr = r1 - r0;
+    const f0 = blockSd(B, ax, ay, az) - r0, g0 = bnx * dx + bny * dy + bnz * dz - dr;
+    const f1 = blockSd(B, b.x, b.y, b.z) - r1, g1 = bnx * dx + bny * dy + bnz * dz - dr;
+    let v = f0 <= f1 ? f0 : f1; tMin = f0 <= f1 ? 0 : 1;
     if (g0 < 0 && g1 > 0) { // minimum inside: bisection on the sign of the derivative
       let lo = 0, hi = 1;
-      const L = D.length();
+      const L = Math.sqrt(dx * dx + dy * dy + dz * dz);
       while ((hi - lo) * L > SEG_EPS) {
-        const t = (lo + hi) / 2;
-        P.copy(a).addScaledVector(D, t);
-        const f = blockSd(B, P, N) - (r0 + t * dr);
-        if (f < v) { v = f; tv = t; }
-        if (N.dot(D) - dr < 0) lo = t; else hi = t;
+        const t = (lo + hi) / 2, f = blockSd(B, ax + dx * t, ay + dy * t, az + dz * t) - (r0 + t * dr);
+        if (f < v) { v = f; tMin = t; }
+        if (bnx * dx + bny * dy + bnz * dz - dr < 0) lo = t; else hi = t;
       }
     }
-    return { v, t: tv };
+    return v;
   }
   // smallest f over the union (min over the blocks), with the exact depth if it is inside the wall
+  const P = new THREE.Vector3();
   function segMin(a, b, r0, r1) {
-    const L = a.distanceTo(b), rm = Math.max(r0, r1);
-    P.copy(a).add(b).multiplyScalar(0.5);
-    const mid = P.clone();
-    let best = Infinity, bi = -1; last = 0; // (no memory of earlier questions)
+    const L = a.distanceTo(b), rm = Math.max(r0, r1), mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5, mz = (a.z + b.z) * 0.5;
+    let best = Infinity; // no memory of earlier questions
     const ts = [];
-    for (let k = 0; k < nB; k++) {
-      const i = order(k), B = blocks[i];
-      if (boxDist(B.box, mid) - L / 2 - rm >= best) continue;
-      const r = segMinBlock(B, a, b, r0, r1);
-      if (r.v <= 0) ts.push(r.t);
-      if (r.v < best) { best = r.v; bi = i; }
+    for (let i = 0; i < nB; i++) {
+      const B = flat[i]; if (boxDist(B.box, 0, mx, my, mz) - L / 2 - rm >= best) continue;
+      const v = segMinBlock(B, a, b, r0, r1);
+      if (v <= 0) ts.push(tMin);
+      if (v < best) best = v;
     }
-    if (bi >= 0) last = bi;
     if (best > 0 || best > -Math.min(r0, r1)) return best; // clear of the wall, or only the added thickness is in it: exact
     // (part of) the segment inside the wall: the block values may stop at a seam between two pieces or at the back of a
     // volume, so the depth is taken to the REAL surface (insideDepth). Along one real face that depth is linear in t
@@ -287,7 +273,13 @@ export function unionShape(blocks, name = 'hall') {
 
   return {
     name, blocks,
-    dist: (p) => query(p),
+    // enough (optional): the caller only wants to know the distance when it is below this; otherwise the answer is some number ≥ enough
+    dist(p, enough = Infinity) {
+      if (!(enough > 0) || enough === Infinity) return query(p);
+      const { x, y, z } = p; let best = enough;
+      for (let i = 0; i < nB; i++) { const B = flat[i]; if (boxDist(B.box, 0, x, y, z) >= best) continue; const d = blockSd(B, x, y, z, best); if (d < best) best = d; }
+      return best <= 0 ? insideDepth(x, y, z) : best;
+    },
     normal(p, out) { query(p, out); return out; },
     closest(p, out) { query(p, null, out); return out; },
     segDist: (a, b) => segMin(a, b, 0, 0),

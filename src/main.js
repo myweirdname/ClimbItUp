@@ -99,12 +99,15 @@ const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
 let routeOnly = hasRoutes; // like bouldering: only holds of your own route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
-// ?body=new (hall, Erika, problems with computed moves): the new body, stances and moves computed beforehand (plannedClimber.js). ?passive=penalty = the other tendon variant
+// ?body=new (hall, Erika, problems with a computed start): the new body (plannedClimber.js). Moves computed beforehand go at once, any other hold is computed while she thinks
+// (freeMoves.js). ?passive=penalty = the other tendon variant · ?workers=2 = that many background workers · ?ahead=0 = computes nothing before it is asked ·
+// ?fresh=1 = does not use or keep answers in the browser storage (to measure the waiting time again)
 const newBody = isHall && params.get('body') === 'new' && charFile === 'ErikaArcher.glb';
 async function plannedClimber() {
   const [{ PlannedClimber }, { loadMoves }] = await Promise.all([import('./plannedClimber.js'), import('./plannedMoves.js')]);
   document.documentElement.classList.add('newbody'); // the arrow keys do nothing for this body: grey
-  return new PlannedClimber(scene, charFile, { moves: await loadMoves(['vert-1'], params.get('passive') === 'penalty' ? 'penalty' : 'measured'), holds: wall.holds, floor: wall.floor });
+  return new PlannedClimber(scene, charFile, { moves: await loadMoves(['vert-1'], params.get('passive') === 'penalty' ? 'penalty' : 'measured', { free: true, look: params.get('ahead') !== '0', service: params.get('fresh') === '1' ? { store: null } : {}, ...(+params.get('workers') ? { workers: +params.get('workers') } : {}) }),
+    holds: wall.holds, floor: wall.floor, groups: Object.fromEntries(wall.problems.flatMap((p) => p.holds.map((h) => [h.id, p.id]))) });
 }
 const climber = newBody ? await plannedClimber() : charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
 // Limit on the extra wall attempts per stance (RigClimber.wallTryLimit, a number of attempts, default 200): choice in the debug
@@ -234,7 +237,7 @@ function hallLegend() {
   document.getElementById('legend').innerHTML = wall.problems.filter((q) => q.sectionId === p.sectionId)
     .map((q) => `<span>${dot(q.colorId)}${q === p ? '<b>' + q.displayName + '</b>' : q.displayName}</span>`).join('');
   document.getElementById('shapes').textContent = `Test hall – ${p.displayName}: ${p.goalText}. Colour = problem, shape = hold type; ` +
-    (newBody ? 'new body: only the moves of the red “Ladder” problem are computed so far. Stamina and falling are off. ▶ plays them.'
+    (newBody ? 'new body: starts on the red “Ladder” problem. Its own moves go at once; any other hold has to be computed first, which takes minutes. Stamina and falling are off. ▶ plays the fixed moves.'
       : 'all holds allowed. Stamina and falling are off, the rules only report. ▶ plays the fixed moves.');
 }
 if (isHall) hallLegend();
@@ -269,6 +272,19 @@ function toast(text) {
   $('toast').textContent = text;
   $('toast').classList.add('show');
   toastTimer = 1.8;
+}
+// New body: what every click on a hold that had to be computed has taken, newest first. The text can be selected and copied.
+const timesEl = newBody ? document.createElement('details') : null;
+if (timesEl) {
+  timesEl.className = 'panel times'; timesEl.open = !document.documentElement.classList.contains('touch');
+  timesEl.innerHTML = '<summary>Waiting times</summary><div></div>'; $('hud').appendChild(timesEl);
+}
+let timesShown = '';
+function showTimes() {
+  const { moves } = climber, name = (id) => wall.holds.find((h) => h.id === id)?.displayName.replace(`${wall.problem.id}/`, '') ?? 'off';
+  const lines = (moves.log || []).slice(-8).reverse().map((q) => moves.times(q, name)), text = lines.join('\n') || 'Click a hold without a saved move: its times appear here.';
+  if (text === timesShown || (timesEl.contains(getSelection()?.anchorNode) && !getSelection().isCollapsed)) return; // (a selection stays)
+  timesShown = text; timesEl.lastElementChild.textContent = text;
 }
 function showMsg(html) {
   $('msg').innerHTML = html;
@@ -569,6 +585,7 @@ function frame() {
 // and report when a hand has the top hold of the problem.
 function hallFrame(dt) {
   if (climber.notice) { toast(climber.notice); climber.notice = ''; }
+  if (timesEl?.open) showTimes();
   if (auto && climber.ready !== false && !climber.frameJob && !climber.thinking && !LIMBS.some((n) => climber.limbs[n].move)) {
     if ((auto.t -= dt) <= 0) {
       if (auto.i >= auto.beta.length) auto = null;

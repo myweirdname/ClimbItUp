@@ -1,7 +1,8 @@
-// Step 1, part 6: one move of one hand or foot as a path of whole-body poses, A → R → G → B. Not used by the game yet.
+// Step 1, part 6: one move of one hand or foot as a path of whole-body poses, A → R → G → B. Used by the new body (?body=new).
 // Chain: stancePose.js (17 numbers → body) → stanceCost.js (limits + cost of one pose) → this file (a path in which EVERY pose is allowed) → tools/moveSheet.js.
 //
-//   move = makeMove({ limb, before, after }, { passive })   before / after = situations (stancePose.js) with the old and the new hold
+//   move = makeMove({ limb, before, after }, { passive })   before / after = situations (stancePose.js) with the old and the new hold; a FOOT may have none before (it hangs free and
+//                                                            goes to a hold: how 'on') or after (it lets go: 'off'); 'hold' = from hold to hold. A hand always goes to a hold
 //   path = planPath(move, A, release, grab, B, { seed })     four stances (17 numbers each) → the path
 //   connect(move, phase, from, to, { seed })                 is there any path at all within a phase? (random intermediate stances)
 //   clock(move, frames(path, 60))                            the time of every frame, for playback: poseAt(move, clocked, seconds)
@@ -14,24 +15,32 @@
 //   Path cost = Σ cost of the pose × time + a heavy penalty per forbidden pose + SPREAD × distance. Time = what the speed limits below ask.
 //   Safety net: RRT-Connect (Kuffner & LaValle 2000; the same kind of planner as Bretl 2006): finds a path when there is one, so it tells a bad optimiser from an
 //   impossible move.
+// 20 NUMBERS: a path has three more than a stance, for the limb that moves (widen()). From hold to hold: how far it leaves its fixed way (m, along side, up, out of the hold; nothing at both
+//   holds). 'on' / 'off': the numbers of the free leg (FREE LEG in stancePose.js), next to those of the foot on its hold: in the air the leg turns from the one to the other.
+// ITS OWN HOLDS: a foot may never be deeper in the hold it leaves or goes to than when it stands on it (OWN_PLAY more): so it comes from above or from outside. (A hand closes round its hold.)
 // EXTRA LIMIT (only here, not in the stance cost): the loose hand / foot against other holds. The body against itself is in the stance cost (selfLimits in stancePose.js).
 import { makeProblem, SCALE } from './stanceCost.js';
-import { depthOf, cone } from './stancePose.js';
+import { depthOf, cone, footAt, legSlots } from './stancePose.js';
 import { makeRng, cmaRun } from './stanceSearch.js';
 import { add, sub, mul, dot, len, norm, lerp } from './body/mass.js';
 
 const D = Math.PI / 180, TAU = 2 * Math.PI;
 export const SPANS = { h: [0, 0, 0, 1, 1, 2, 2, 2], f: [0, 0, 1, 1, 2, 2] }; // phase of every span; control points = spans + 2
+const SPANS_FREE = { off: [0, 0, 0, 1, 1, 2], on: [0, 1, 1, 2, 2, 2] }; // a leg that lets go has nothing to settle afterwards, one that comes from free nothing before: that span goes where the body has to turn
+export function spansOf(move, n = 0) { let s = SPANS_FREE[move.how] || SPANS[move.kind]; while (s.length < n) s = s.flatMap((p) => [p, p]); return s; } // n = spans of a path that was split (halve), 0 = the coarse path
 export const REACH_TIME = 0.47; // s: hand from hold to hold (Low 2005, table 6-1: 0.18 speeding up + 0.28–0.30 slowing down); the foot the same [assumption]
 const PEAK = 0.8; // exponent of the time in the minimum-jerk curve: top speed at 39 % of the reach instead of 50 % (Low 2005: 0.18 of 0.47 s)
 export const ARC = { h: 0.04, f: 0.05 }; // m: arc away from the wall (as HAND_ARC / FOOT_ARC in transition.js) [assumption]
 export const RATE = { turn: 100, hip: 0.35, back: 100, limb: 200 }; // °/s pelvis (as the game) · m/s hip bone (Low 2005, table B-6: centre of mass 0.31–0.39 at release) ·
 //   °/s spine [assumption: as the pelvis] · °/s elbow and knee swivel and bending, foot turn, heel [assumption]
 const HEAD_RATE = 160; // °/s in space: in everyday tasks that need clear sight the head seldom turns faster (160 nodding, 200 turning; thesis 1721.1/36298, MIT)
-const SPREAD = 0.05; // path cost per typical step of all numbers: keeps the control points evenly spaced [assumption]
+export const SPREAD = 0.05; // path cost per typical step of all numbers: keeps the control points evenly spaced [assumption]
 const RUN_UP = 0.2; // s: from standing still to full speed [assumption]
 const FOOT_R = [0.053, 0.04], HAND_R = 0.04; // m: radius ankle, ball of the foot (with the shoe) · hand [assumption]
 const HOLD_HIT = 0.015; // m: as stanceCost.js
+const OWN_PLAY = 0.002; // m: how much deeper in its own hold a foot may be on its way than standing on it [assumption]
+const SAME = 5e-4; // m: with two carrying contacts the balance shifts the body; where another phase begins it may not shift it further than this (else the picture jumps) [assumption]
+const MORE = { hold: [0.05, 0.05, 0.05], leg: [20 * D, 25 * D, 8 * D] }; // typical steps of the three extra numbers (as the hip bone; as the numbers of a free leg in SCALE)
 const LIMIT = 1e4; // costs from here on: a broken limit (stanceCost.js)
 
 const smooth = (x) => x * x * x * (10 - 15 * x + 6 * x * x); // minimum jerk (Flash & Hogan 1985)
@@ -41,26 +50,29 @@ const handsOf = (S) => ['lh', 'rh'].filter((n) => S.limbs[n]).map((n) => S.limbs
 
 // ---- the move: which contacts when ----
 export function makeMove({ limb, before, after }, { passive = 'measured', extra = true } = {}) {
-  if (!before.limbs[limb] || !after.limbs[limb]) throw new Error(`${limb} has no old or no new hold`);
-  const a = before.limbs[limb], b = after.limbs[limb], held = (S) => (h) => S.obstacles.find((q) => q.p.every((x, i) => Math.abs(x - h.p[i]) < 1e-9))?.own.includes(limb);
-  const own = before.obstacles.map((h) => (held(after)(h) && !h.own.includes(limb) ? { ...h, own: [...h.own, limb] } : h)); // in the air: shin / forearm may touch both holds
-  return { limb, kind: limb[1], before, after, passive, extra, from: a, to: b, airObstacles: own, seen: new Map(),
-    look: { a: mean(handsOf(before)), goal: before.next.at, b: mean(handsOf(after)) } };
+  const how = !before.limbs[limb] ? 'on' : !after.limbs[limb] ? 'off' : 'hold'; if (how !== 'hold' && (limb[1] !== 'f' || (!before.limbs[limb] && !after.limbs[limb]))) throw new Error(`${limb} has no old or no new hold`);
+  const a = before.limbs[limb], b = after.limbs[limb], held = (S) => (h) => S.obstacles.find((q) => q.p.every((x, i) => Math.abs(x - h.p[i]) < 1e-9))?.own.includes(limb), hands = mean(handsOf(before));
+  const [here, there] = how === 'off' ? [after, before] : [before, after], own = here.obstacles.map((h) => (held(there)(h) && !h.own.includes(limb) ? { ...h, own: [...h.own, limb] } : h)); // in the air: shin / forearm may touch both holds
+  const slots = how === 'hold' ? {} : { [limb]: [17, 18, 19] }, scale = [...SCALE, ...MORE[how === 'hold' ? 'hold' : 'leg']], wide = (S) => ({ ...S, slots, scale });
+  before = wide(before); after = wide(after);
+  return { how, n: scale.length, scale, limb, kind: limb[1], before, after, passive, extra, from: a, to: b, airObstacles: own, seen: new Map(),
+    look: { a: hands, goal: how === 'off' ? hands : before.next.at, b: mean(handsOf(after)) } };
 }
 // Hand or foot in the air at u = 0..1: contact data as a situation wants them
 export function limbAt(move, u) {
-  const { from: a, to: b, kind } = move, w = progress(u), up = norm(lerp(a.up, b.up, w));
+  const { from: a, to: b, kind } = move, w = progress(u); if (move.how !== 'hold') return { ...(a || b), loose: true, free: a ? w : 1 - w };
+  const up = norm(lerp(a.up, b.up, w));
   let out = lerp(a.out, b.out, w); out = norm(sub(out, mul(up, dot(out, up))));
   let side = lerp(a.side, b.side, w); side = sub(side, mul(up, dot(side, up))); side = norm(sub(side, mul(out, dot(side, out))));
   const lift = mul(out, 4 * w * (1 - w) * ARC[kind]), at = (k) => add(lerp(a[k], b[k], w), lift);
-  return { type: w < 0.5 ? a.type : b.type, p: at('p'), ...(kind === 'h' ? { wrist: at('wrist') } : {}), side, up, out, loose: true };
+  return { type: w < 0.5 ? a.type : b.type, p: at('p'), ...(kind === 'h' ? { wrist: at('wrist') } : {}), side, up, out, loose: true, nudge: [4 * w * (1 - w), 17] };
 }
 // The problem (stanceCost.js) at a place of the path. The head turns from the hands to the goal before letting go, and back after grabbing
 export function problemAt(move, phase, u) {
   const key = phase + ':' + u; let pb = move.seen.get(key);
   if (!pb) {
     const { before, after, limb, look } = move;
-    const S = phase === 1 ? { ...before, obstacles: move.airObstacles, limbs: { ...before.limbs, [limb]: limbAt(move, u) }, look: look.goal }
+    const S = phase === 1 ? { ...before, obstacles: move.airObstacles, limbs: { ...before.limbs, ...after.limbs, [limb]: limbAt(move, u) }, look: look.goal }
       : phase === 0 ? { ...before, look: look.a, lookTo: [look.goal, smooth(u)] } : { ...after, look: look.b, lookTo: [look.goal, 1 - smooth(u)] };
     if (move.seen.size > 5000) move.seen.clear();
     move.seen.set(key, pb = makeProblem(S, 'rest', { passive: move.passive }));
@@ -74,17 +86,28 @@ export function problemAt(move, phase, u) {
 export function extraLimits(move, phase, P) {
   const out = new Map(), L = move.limb; if (phase !== 1) return out;
   const part = L[1] === 'f' ? cone(P.an[L], P.toe[L], FOOT_R) : cone(P.wr[L], P.grip[L], [HAND_R, HAND_R]);
-  for (const [i, h] of move.airObstacles.entries()) if (!h.own.includes(L)) out.set(`${L} against hold ${i}`, depthOf(part, cone(h.p, h.p, [h.r, h.r])) - HOLD_HIT);
+  for (const [i, h] of move.airObstacles.entries()) {
+    const ball = cone(h.p, h.p, [h.r, h.r]), deep = depthOf(part, ball), own = h.own.includes(L); let most = HOLD_HIT; if (deep < -0.3 || (own && L[1] === 'h')) continue;
+    if (own && deep > -0.02) for (const c of [move.from, move.to]) if (c && len(sub(c.p, h.p)) < h.r + 0.1) most = Math.max(most, depthOf(cone(...footAt(problemAt(move, 1, 0.5).situation, P.v, L, c), FOOT_R), ball) + OWN_PLAY);
+    out.set(`${L} against hold ${i}`, deep - most);
+  }
   return out;
+}
+// Where a phase begins or ends in the air: is the limb on its hold there, and is the body where the other phase has it? touch = the limb is on a hold at this place
+export const touches = (move, u) => (u <= 0 && move.how !== 'on') || (u >= 1 && move.how !== 'off');
+export function sameBody(move, phase, u, P, out) {
+  if ((u > 0 && u < 1) || (phase === 0 && u <= 0) || (phase === 2 && u >= 1)) return; const S = problemAt(move, phase, u).situation; if (!S.carry) return;
+  const F = S.frame, d = [P.xy[0] - P.v[0], P.xy[1] - P.v[1], dot(sub(P.X, F.o), F.n) - P.v[2]]; d.forEach((x, i) => { out.set(`same place +${i}`, x - SAME); out.set(`same place -${i}`, -x - SAME); });
 }
 
 // ---- one pose of the path ----
 // → { cost, ok, limits, P, forces, w }: cost as stanceCost.js (≥ 300 = not balanced, ≥ 1e4 = a broken limit), w = the 17 numbers with the place where the hip bone really is
-export function evalFrame(move, phase, u, v, { open = false, light = false } = {}) {
-  const e = problemAt(move, phase, u).eval(v, { open, light }), w = v.slice(), more = move.extra ? extraLimits(move, phase, e.P) : new Map();
+export function evalFrame(move, phase, u, v, { open = false, light = false, elastic = false } = {}) {
+  const e = problemAt(move, phase, u).eval(v, { open, light, elastic }), w = v.slice(), more = move.extra ? extraLimits(move, phase, e.P) : new Map();
   w[0] = e.P.xy[0]; w[1] = e.P.xy[1];
-  if (phase === 1 && (u <= 0 || u >= 1)) more.set('limb on its hold', 100 * e.P.lag - 1e-3); // letting go and grabbing happen on the holds
-  return { ...withLimits(e, more, open), w };
+  if (phase === 1 && touches(move, u)) more.set('limb on its hold', 100 * e.P.lag - 1e-3); // letting go and grabbing happen on the holds
+  sameBody(move, phase, u, e.P, more);
+  return { ...withLimits(e, more, open), w, leg: move.how !== 'hold' };
 }
 function withLimits(e, more, open) {
   if (!e.limits) return e; // (given up early: certainly above the bound)
@@ -94,22 +117,38 @@ function withLimits(e, more, open) {
 // The search problem of one of the stances: 'A' rest on the old holds, 'R' letting go (the limb still on its old hold, carries nothing), 'G' just grabbed (on its new hold,
 // carries nothing yet), 'B' rest on the new holds. R and G lie on a border between two phases: allowed on both sides of it.
 export function stanceProblem(move, key) {
-  if (key === 'A' || key === 'B') return makeProblem(key === 'A' ? move.before : move.after, 'rest', { passive: move.passive });
-  const S = key === 'R' ? move.before : { ...move.after, next: { n: move.limb, at: move.before.next.at } }, pb = makeProblem(S, key, { passive: move.passive });
-  return !move.extra ? pb : { ...pb, eval: (v, opt = {}) => { const e = pb.eval(v, opt); if (!e.limits) return e; const air = evalFrame(move, 1, key === 'R' ? 0 : 1, v, { open: true, light: true }); return withLimits(e, new Map([...air.limits].filter(([k, x]) => x > 0 && !(e.limits?.get(k) > 0))), opt.open); } };
+  if (key === 'R' && move.how === 'on') key = 'A'; if (key === 'G' && move.how === 'off') key = 'B'; // (nothing to let go, nothing to grab)
+  const plain = (S) => ({ ...S, slots: undefined, scale: undefined }); // (a stance has its 17 numbers)
+  if (key === 'A' || key === 'B') return makeProblem(plain(key === 'A' ? move.before : move.after), 'rest', { passive: move.passive });
+  const S = plain(key === 'R' ? (move.how === 'off' ? { ...move.before, next: { n: move.limb, at: move.from.p }, look: move.look.goal } : move.before) : { ...move.after, next: { n: move.limb, at: move.before.next.at } }), pb = makeProblem(S, key, { passive: move.passive });
+  return !move.extra || move.how !== 'hold' ? pb : { ...pb, eval: (v, opt = {}) => { const e = pb.eval(v, opt); if (!e.limits) return e; const air = evalFrame(move, 1, key === 'R' ? 0 : 1, v, { open: true, light: true }); return withLimits(e, new Map([...air.limits].filter(([k, x]) => x > 0 && !(e.limits?.get(k) > 0))), opt.open); } };
 }
 
 // ---- time ----
+export const LIMBS = ['lh', 'rh', 'lf', 'rf'], flexOf = (P, n) => (n[1] === 'h' ? P.ang[n]?.eflex : P.ang[n]?.kflex) ?? 0; // degrees
 const turnOf = (A, B) => { let tr = 0; for (const k of ['r', 'u', 'f']) tr += dot(A[k], B[k]); return Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / D; };
 export function stepTime(p, q, air = 0) { // seconds from pose p to pose q; air = part of the reach between them
-  let limb = 0, back = 0; for (let i = 6; i < 9; i++) back = Math.max(back, Math.abs(p.w[i] - q.w[i]) / D); for (let i = 9; i < 17; i++) limb = Math.max(limb, Math.abs(p.w[i] - q.w[i]) / D);
+  let limb = 0, back = 0; for (let i = 6; i < 9; i++) back = Math.max(back, Math.abs(p.w[i] - q.w[i]) / D); for (let i = 9; i < (p.leg ? p.w.length : 17); i++) limb = Math.max(limb, Math.abs(p.w[i] - q.w[i]) / D);
+  for (const n of LIMBS) limb = Math.max(limb, Math.abs(flexOf(p.P, n) - flexOf(q.P, n))); // knee and elbow themselves: nearly straight, a little of the hip already bends them a lot
   return Math.max(turnOf(p.P.pelvis, q.P.pelvis) / RATE.turn, len(sub(p.P.X, q.P.X)) / RATE.hip, back / RATE.back, limb / RATE.limb, air * REACH_TIME);
 }
 
 // ---- the curve ----
-export const nearTurns = (a, b) => b.map((x, i) => (i >= 9 && i <= 14 ? x - TAU * Math.round((x - a[i]) / TAU) : x)); // the same swivel / foot turn, at most half a turn from a
-const stepOf = (a, b) => { let t = 0; for (let i = 0; i < 17; i++) t += ((a[i] - b[i]) / SCALE[i]) ** 2; return Math.sqrt(t / 17); };
-function curve(C) { // clamped quadratic B-spline (de Boor), t = 0 .. spans
+export const nearTurns = (a, b) => b.map((x, i) => (i === 3 || (i >= 9 && i <= 14) ? x - TAU * Math.round((x - a[i]) / TAU) : x)); // the same yaw of the pelvis / swivel / foot turn, at most half a turn from a
+const stepOf = (a, b, scale = SCALE) => { let t = 0; for (let i = 0; i < scale.length; i++) t += ((a[i] - b[i]) / scale[i]) ** 2; return Math.sqrt(t / 17); };
+// The four stances (17 numbers) with the numbers of the path. What does nothing in a phase (the foot on the hold while the leg hangs free, and the other way round) stays as it is next to it
+export function widen(move, S) {
+  if (S.A.length === move.n) return S; const W = spread(move, S);
+  for (const [k, phase, u] of [['A', 0, 0], ['R', 0, 1], ['G', 2, 0], ['B', 2, 1]]) { const pb = W[k] && problemAt(move, phase, u), F = pb?.situation.frame; if (!pb?.situation.carry) continue; const P = pb.eval(W[k], { open: true, light: true }).P; W[k] = [P.xy[0], P.xy[1], dot(sub(P.X, F.o), F.n), ...W[k].slice(3)]; } // (two contacts: the numbers say where the balance has put the body)
+  return W;
+}
+function spread(move, { A, R, G, B }) {
+  if (move.how === 'hold') return Object.fromEntries(Object.entries({ A, R, G, B }).map(([k, v]) => [k, v && [...v, 0, 0, 0]]));
+  const own = legSlots({}, move.limb), pick = (v) => own.map((i) => v[i]), put = (v, x, y) => { const w = [...v, ...y]; own.forEach((i, k) => { w[i] = x[k]; }); return w; };
+  if (move.how === 'off') { const x = pick(R), y = pick(G || B); return { A: [...A, ...y], R: [...R, ...y], G: put(G || B, x, y), B: put(B, x, pick(B)) }; }
+  const x = pick(G), y = pick(R || A); return { A: put(A, x, pick(A)), R: put(R || A, x, y), G: [...G, ...y], B: [...B, ...y] };
+}
+export function curve(C) { // clamped quadratic B-spline (de Boor), t = 0 .. spans
   const n = C.length - 2, K = [0, 0, 0]; for (let i = 1; i < n; i++) K.push(i); K.push(n, n, n);
   return (t) => {
     if (t <= 0) return C[0].slice(); if (t >= n) return C[n + 1].slice();
@@ -117,6 +156,13 @@ function curve(C) { // clamped quadratic B-spline (de Boor), t = 0 .. spans
     for (let r = 1; r <= 2; r++) for (let j = 2; j >= r; j--) { const i = j + k - 2, a = (t - K[i]) / (K[i + 3 - r] - K[i]); d[j] = d[j].map((x, q) => d[j - 1][q] * (1 - a) + x * a); }
     return d[2];
   };
+}
+// The same curve with every span cut in two (knot insertion, by the blossom of the quadratic spline): n + 2 → 2n + 2 control points
+export function halve(C) {
+  const n = C.length - 2, K = [0, 0, 0], L = [0, 0, 0]; for (let i = 1; i < n; i++) K.push(i); for (let i = 1; i < 2 * n; i++) L.push(i / 2); K.push(n, n, n); L.push(n, n, n);
+  const mix = (p, q, a) => p.map((x, i) => x * (1 - a) + q[i] * a);
+  return Array.from({ length: 2 * n + 2 }, (_, i) => { const a = L[i + 1], b = L[i + 2], k = Math.min(n - 1, Math.floor(a)), part = (t, j, r) => (t - K[j]) / (K[j + 3 - r] - K[j]);
+    return mix(mix(C[k], C[k + 1], part(a, k + 1, 1)), mix(C[k + 1], C[k + 2], part(a, k + 2, 1)), part(b, k + 2, 2)); });
 }
 // path = { C: control points, spans }. Place (span s, part q = 0..1) → { phase, u, v }; both sides of a phase border exist
 export function placeOn(path, f, s, q) {
@@ -140,6 +186,7 @@ export function straightPath(A, release, grab, B, turn = [{}, {}, {}]) {
 // change of a path gets it from one to the other. So for every turn of more than a quarter the first guess takes the way round with the lowest path cost.
 const QUARTER = Math.PI / 2;
 export function wayRound(move, A, release, grab, B, m = 8) {
+  ({ A, R: release, G: grab, B } = widen(move, { A, R: release, G: grab, B }));
   const turn = [{}, {}, {}], value = () => { const path = straightPath(A, release, grab, B, turn); let sum = 0; for (const { phase, u, v } of frames(path, m)) sum += penalty(evalFrame(move, phase, u, v, { light: true }).cost); return sum; };
   let best = value();
   for (let k = 0; k < 3; k++) for (let i = 9; i <= 14; i++) {
@@ -159,13 +206,21 @@ export function pathValue(move, spans, Q, s0, s1, m, bound = Infinity, ends = nu
     if (!q && s > s0 && spans[s] === spans[s - 1]) continue;
     const { phase, u, v } = placeOn(path, f, s, q / m), edge = ends && ((s === s0 && !q) || (s === s1 && q === m)), old = edge && ends.get(s * 100 + q); let r;
     if (old && old.v.every((x, i) => x === v[i])) r = old.r; else { r = evalFrame(move, phase, u, v, { light: true }); if (edge) ends.set(s * 100 + q, { v, r }); }
-    sum += penalty(r.cost); if (p) sum += stepTime(p, r, phase === 1 && q ? 1 / (m * air) : 0) * (r.cost < 300 ? r.cost : 1) + SPREAD * stepOf(p.w, r.w);
+    sum += penalty(r.cost); if (p) sum += stepTime(p, r, phase === 1 && q ? 1 / (m * air) : 0) * (r.cost < 300 ? r.cost : 1) + SPREAD * stepOf(p.w, r.w, move.scale);
     p = r; if (sum > bound) return sum;
   }
   return sum;
 }
+// The first guess as control points: to R (letting go), through the air to G (just grabbed), on to B. Without G the body hangs still in R while the limb moves
+export function firstGuess(move, A, release, B, G = null, around = false) { // around: elbows and knees the way round that is free (wayRound), not always the shortest
+  ({ A, R: release, G, B } = widen(move, { A, R: release, G, B })); const turn = around && G ? wayRound(move, A, release, G, B) : [{}, {}, {}], near = (a, q, k) => { const w = nearTurns(a, q); for (const i in turn[k]) w[i] += TAU * turn[k][i]; return w; };
+  const spans = spansOf(move), n = spans.length, count = (p) => spans.filter((x) => x === p).length, b = near(A, release, 0), g = G ? near(b, G, 1) : b, c = near(g, B, 2), mix = (p, q, t) => p.map((x, i) => x + (q[i] - x) * t);
+  const C = Array.from({ length: n + 2 }, (_, i) => { const t = i === 0 ? 0 : i === n + 1 ? n - 1e-9 : i - 0.5, s = Math.min(n - 1, Math.floor(t)), p = spans[s], u = (t - spans.indexOf(p)) / count(p); return p === 0 ? mix(A, b, u) : p === 1 ? mix(b, g, u) : mix(g, c, u); });
+  C[0] = A.slice(); C[n + 1] = c.slice(); return C;
+}
 export function planPath(move, A, release, grab, B, { seed = 1, sweeps = 12, m = 5, evals = 350, sigma = 0.5, start = null, log = null } = {}) {
-  const spans = SPANS[move.kind], n = spans.length, rng = makeRng(seed), count = (p) => spans.filter((x) => x === p).length;
+  ({ A, R: release, G: grab, B } = widen(move, { A, R: release, G: grab, B }));
+  const spans = spansOf(move), n = spans.length, rng = makeRng(seed), count = (p) => spans.filter((x) => x === p).length;
   // first guess (elbows and knees the way round that is free): straight to R, on to G while the limb is in the air, on to B
   const line = straightPath(A, release, grab, B, wayRound(move, A, release, grab, B)), guess = start || ((phase, u) => line.at(phase + u));
   let C = Array.from({ length: n + 2 }, (_, i) => {
@@ -178,7 +233,7 @@ export function planPath(move, A, release, grab, B, { seed = 1, sweeps = 12, m =
     const order = Array.from({ length: n }, (_, i) => i + 1); if (k % 2 === 0) order.reverse();
     for (const i of order) {
       const s0 = Math.max(0, i - 2), s1 = Math.min(n - 1, i), ends = new Map(), f = (v, o) => { const Q = C.slice(); Q[i] = v; return { cost: value(Q, s0, s1, o?.bound, ends), ok: true }; };
-      const now = f(C[i]).cost, run = cmaRun(f, C[i], SCALE, rng, { sigma: step }); run.go(evals); if (run.best.cost < now) C[i] = Array.from(run.best.v);
+      const now = f(C[i]).cost, run = cmaRun(f, C[i], move.scale, rng, { sigma: step }); run.go(evals); if (run.best.cost < now) C[i] = Array.from(run.best.v);
     }
     const t = value(C, 0, n - 1); log?.(k, t);
     if (t < 5 && total - t < 0.01 * t && k > 4) { total = t; break; }
@@ -191,10 +246,10 @@ export function planPath(move, A, release, grab, B, { seed = 1, sweeps = 12, m =
 // Phase 1: the place of the limb (u = 0 → 1) is an 18th number, so body and limb may move together (no momentum: a pose that is allowed may also be passed backwards).
 const U_STEP = 0.15, U_GRID = 200; // part of the reach that counts as one typical step [assumption] · u rounded to this grid when a pose is checked
 export function connect(move, phase, from, to, { seed = 1, tries = 20000, reach = 0.35, fine = 0.05 } = {}) {
-  const air = phase === 1, rng = makeRng(seed), pb = problemAt(move, phase, 0.5), why = new Map(); to = nearTurns(from, to);
+  const air = phase === 1, N = move.n, W = move.scale, rng = makeRng(seed), pb = problemAt(move, phase, 0.5), why = new Map(); to = nearTurns(from, to);
   if (air) { from = [...from, 0]; to = [...to, 1]; }
-  const stepOf = (a, b) => { let t = air ? ((a[17] - b[17]) / U_STEP) ** 2 : 0; for (let i = 0; i < 17; i++) t += ((a[i] - b[i]) / SCALE[i]) ** 2; return Math.sqrt(t / 17); };
-  const fits = (q) => { const v = q.slice(0, 17), e = evalFrame(move, phase, air ? Math.round(Math.max(0, Math.min(1, q[17])) * U_GRID) / U_GRID : 0.5, v); if (e.cost < 300) return true; let k = 'equilibrium', x = 0; for (const [q, y] of e.limits) if (y > x) { x = y; k = q; } why.set(k, (why.get(k) || 0) + 1); return false; };
+  const stepOf = (a, b) => { let t = air ? ((a[N] - b[N]) / U_STEP) ** 2 : 0; for (let i = 0; i < N; i++) t += ((a[i] - b[i]) / W[i]) ** 2; return Math.sqrt(t / 17); };
+  const fits = (q) => { const v = q.slice(0, N), e = evalFrame(move, phase, air ? Math.round(Math.max(0, Math.min(1, q[N])) * U_GRID) / U_GRID : 0.5, v); if (e.cost < 300) return true; let k = 'equilibrium', x = 0; for (const [q, y] of e.limits) if (y > x) { x = y; k = q; } why.set(k, (why.get(k) || 0) + 1); return false; };
   const mix = (p, q, t) => p.map((x, i) => x + (q[i] - x) * t);
   const free = (p, q) => { const n = Math.max(1, Math.ceil(stepOf(p, q) / fine)); for (let k = 1; k <= n; k++) if (!fits(mix(p, q, k / n))) return false; return true; };
   const ends = [fits(from), fits(to)]; why.clear();
@@ -206,7 +261,7 @@ export function connect(move, phase, from, to, { seed = 1, tries = 20000, reach 
   const back = (T) => { const o = []; for (let k = T.length - 1; k >= 0; k = T[k].up) o.push(T[k].v); return o; };
   let path = null, i = 0;
   if (ends[0] && ends[1]) for (; i < tries && !path; i++) {
-    const a = rng.u(), m = mix(from, to, rng.u()), w = 0.5 + 2 * rng.u(), x = a < 0.1 ? to : a < 0.7 ? m.map((z, k) => (k < 17 ? z + rng.g() * SCALE[k] * w : Math.max(0, Math.min(1, z + 0.2 * rng.g())))) : [...nearTurns(m, pb.start(rng)), ...(air ? [rng.u()] : [])], T = i % 2;
+    const a = rng.u(), m = mix(from, to, rng.u()), w = 0.5 + 2 * rng.u(), x = a < 0.1 ? to : a < 0.7 ? m.map((z, k) => (k < N ? z + rng.g() * W[k] * w : Math.max(0, Math.min(1, z + 0.2 * rng.g())))) : [...nearTurns(m, ((s) => m.map((y, k) => s[k] ?? y))(pb.start(rng))), ...(air ? [rng.u()] : [])], T = i % 2;
     if (!grow(trees[T], x)) continue;
     const z = trees[T].at(-1).v; let r; do r = grow(trees[1 - T], z); while (r === 1);
     if (r === 2) path = [...back(trees[0]).reverse(), ...back(trees[1]).slice(1)];
@@ -218,27 +273,23 @@ export function connect(move, phase, from, to, { seed = 1, tries = 20000, reach 
 }
 
 // ---- playback: a time for every frame ----
-const AWHILE = 0.05; // s: three frames [assumption]
-// What the path numbers do not show: the turn of the head (the body may stand almost still while the eyes go to the next hold) and the bending of elbow and knee (just before a limb is
-// straight, a small step of the body is a big one of the joint: 14° in one frame). The limb in the air keeps the pace of the reach. (Not in stepTime: the search does not count it.)
-function bodyTime(move, p, q) {
-  let bend = 0; for (const n of ['lh', 'rh', 'lf', 'rf']) { const a = p.P.ang[n], b = q.P.ang[n], k = n[1] === 'h' ? 'eflex' : 'kflex'; if (a && b && !(q.phase === 1 && n === move.limb)) bend = Math.max(bend, Math.abs(a[k] - b[k])); }
-  return Math.max(turnOf(p.P.skull, q.P.skull) / HEAD_RATE, bend / RATE.limb);
-}
-// Speed along the path as high as the speed limits allow, with a run-up of RUN_UP. During the reach the limb keeps one pace (its own speed curve is in limbAt).
+// Speed along the path as high as the speed limits allow, with a run-up of RUN_UP. During the reach the limb keeps one pace (its own speed curve is in limbAt), slower only where
+// the body or a joint cannot keep up (an elbow or knee that leaves the straight position: it bends a lot for a little movement of the body).
 export function clock(move, list) {
   const E = list.map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true }) })), n = E.length, air = E.filter((f) => f.phase === 1).length - 1;
-  const need = [0]; for (let i = 1; i < n; i++) need.push(E[i].phase === 1 && E[i - 1].phase !== 1 || E[i].phase === 2 && E[i - 1].phase === 1 ? 0 : Math.max(stepTime(E[i - 1], E[i], E[i].phase === 1 ? 1 / air : 0), E[i].phase === 1 ? 0 : bodyTime(move, E[i - 1], E[i])));
-  // the reach has one pace, so there the limits of bodyTime count over AWHILE, not over one step of some 4 ms
-  const reach = E.map((_, i) => i).filter((i) => i && E[i].phase === 1 && E[i - 1].phase === 1), body = reach.map((i) => bodyTime(move, E[i - 1], E[i])), w = Math.max(1, Math.round(AWHILE / REACH_TIME * air));
-  const slow = Math.max(...reach.map((i) => need[i]), ...body.map((_, i) => body.slice(i, i + w).reduce((t, x) => t + x, 0) / w));
-  for (let i = 1; i < n; i++) if (E[i].phase === 1 && E[i - 1].phase === 1) need[i] = slow;
+  const need = [0]; for (let i = 1; i < n; i++) need.push(E[i].phase === 1 && E[i - 1].phase !== 1 || E[i].phase === 2 && E[i - 1].phase === 1 ? 0 : Math.max(stepTime(E[i - 1], E[i], E[i].phase === 1 ? 1 / air : 0), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE)); // (the turn of the head only here, not in the search: the body may stand almost still while the eyes go to the next hold)
   // rate r = part of the full speed: r² changes by at most 2 · Δτ / RUN_UP over a piece that lasts Δτ at full speed
   const r = new Array(n).fill(1); r[0] = r[n - 1] = 0;
   for (let i = 1; i < n; i++) r[i] = Math.min(r[i], Math.sqrt(r[i - 1] ** 2 + 2 * need[i] / RUN_UP));
   for (let i = n - 2; i >= 0; i--) r[i] = Math.min(r[i], Math.sqrt(r[i + 1] ** 2 + 2 * need[i + 1] / RUN_UP));
   let t = 0; E[0].t = 0; for (let i = 1; i < n; i++) E[i].t = t += need[i] ? 2 * need[i] / (r[i] + r[i - 1]) : 0;
   return E;
+}
+export const LOOK_TIME = 1 / 120; // s: poses closer in time than this are not looked between (half a frame of a 60 Hz screen; at full speed a limb turns 1.7° in it, which hides at most 0.06 mm of a peak on half a metre) [assumption]
+// The poses the game draws between two clocked frames that are further apart in time than LOOK_TIME: a knee that straightens does most of it in the last 1/100 of a span, and a limit can be broken
+// there and nowhere else. To judge a path, together with E itself
+export function drawnBetween(move, E, dt = LOOK_TIME) {
+  const out = []; for (let i = 1; i < E.length; i++) { const T = E[i].t - E[i - 1].t, n = Math.ceil(T / dt - 1e-9); for (let k = 1; k < n; k++) out.push(poseAt(move, E.slice(i - 1, i + 1), E[i - 1].t + T * k / n)); } return out;
 }
 // The frame at time t (s): the 17 numbers between two clocked frames, evaluated in the phase they belong to → { phase, u, v, P, … }
 export function poseAt(move, E, t) {

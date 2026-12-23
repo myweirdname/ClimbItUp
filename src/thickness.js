@@ -133,7 +133,7 @@ export function deriveDims(t = STD) {
 }
 export const DIMS_STD = deriveDims(STD);
 
-// ---- Shape of torso and head as spheres (step 1; used by stancePose.js / stanceCost.js only, not by the game yet) ----
+// ---- Shape of torso and head as spheres (step 1; used by stancePose.js / stanceCost.js only: the new body, ?body=new) ----
 // One radius per sausage (THICK) has no belly, no width and no top of the head: measured on the real skin, stances found with it were up to
 // 7 cm in the wall. These spheres are FITTED to the skin, not chosen: 120 random poses of the spine (within the joint limits), 400 directions;
 // the smallest 4th-power mean difference between how far the skin and how far the spheres reach in a direction. Left = right.
@@ -148,7 +148,7 @@ export const SHAPE = {
     [3, 0, 0.0783, -0.0163, 0.1426], [3, 0.0759, 0.0759, -0.0412, 0.1195], [4, 0, 0.0837, 0.09, 0.068], [4, 0, 0.1138, 0.0375, 0.0765], [4, 0, 0.1137, -0.0166, 0.082]],
 };
 
-// ---- The shoe as points on its skin (used by stancePose.js / stanceCost.js only, not by the game yet) ----
+// ---- The shoe as points on its skin (used by stancePose.js / stanceCost.js only: the new body, ?body=new) ----
 // Measured on the skin of the model (every vertex that moves with the foot or toe bone, 612 per foot, left and right mirrored: 2 mm apart). Origin = the bone in the ball
 // of the foot; [forward along the sole, towards the inner side, up from the sole], metres. pitch = angle (degrees) between the line ankle → ball and the sole. The shoe is
 // 28.7 cm long: the tip is 12.4 cm beyond the ball, the inner edge 5.0 cm, the outer edge 6.9 cm, the sole 0.8 cm below the bone.

@@ -1,6 +1,6 @@
 // Fast static equilibrium of a climbing pose (step 1): the same problem as statics.js – same equilibrium, friction pyramids,
 // hand caps, joint axes and cost Σ(τ/τmax)² + Σ_hands(|f|/fmax)² – solved over the contact forces only (3 per contact).
-// Pure arithmetic, no three.js (browser and Node). Nothing in the game uses it yet; statics.js stays as the reference
+// Pure arithmetic, no three.js (browser and Node). Used by the new body (?body=new); statics.js stays as the reference
 // (tools/fastStaticsTest.js compares the two).
 //
 // Why it is faster: statics.js carries two unknowns per joint axis through the whole QP. Here the joint moments are written as
@@ -14,10 +14,11 @@
 //   shoulder: 'swing' (default) or 'ball' = the axes of statics.js and the prototype, only to compare with them (see shoulderAxes)
 //   curves:  strength of legs and elbow depends on the joint angle (strengthCurves.js)
 // Both need P.ang (joint angles as anatomy.js) and are off by default.
+import { solveForces as solveFlat } from './flatStatics.js';
 import { v3, add, sub, mul, dot, cross, len, norm, segmentsOf } from './mass.js';
 import { strengthOf, G } from './strength.js';
 import { passiveMoments } from './passive.js';
-import { curveFactor, curveAngle } from './strengthCurves.js';
+import { curveFactor, curveAngle, backFactor } from './strengthCurves.js';
 
 const FOOT_EPS = 1e-6; // as statics.js: only makes the foot forces unique
 const MAX_SIGN_ITERATIONS = 40;
@@ -72,7 +73,7 @@ const AXES = {
 
 const CURVED = Object.fromEntries(['hip', 'knee', 'ankle', 'elbow'].map((t) => [t, AXES[t].map(([, p, n]) => [`${t}.${p}`, `${t}.${n}`])]));
 // One row per joint axis: τ / W = a·f + b (W = weight, f = contact forces in units of W), maxima m0 / m1 in units of W.
-function jointRows(body, P, seg, C, strength, curves, shoulder) {
+function jointRows(body, P, seg, C, strength, curves, shoulder, only = null) { // only = one limb: its own rows (and the trunk's for an arm: they carry its weight)
   const nf = 3 * C.length, W = seg.M * G, rows = [];
   const byLimb = {};
   let Mu = 0, cu = [0, 0, 0];
@@ -93,6 +94,7 @@ function jointRows(body, P, seg, C, strength, curves, shoulder) {
       if (own < 1 && i < 2) { const S = strength[type], m = (S.flex + S.ext + S.abd + S.add) / 4 / W; m0 = m + (m0 - m) * own; m1 = m + (m1 - m) * own; }
       const K = ang && CURVED[type]?.[i];
       if (K) { const deg = curveAngle(type, ang); m0 *= curveFactor(body.sex, K[0], deg); m1 *= curveFactor(body.sex, K[1], deg); }
+      if (curves && type === 'trunk' && axis === 'flex' && P.ang.spine) m1 *= backFactor(P.ang.spine.flex);
       const a = new Float64Array(nf);
       for (let q = 0; q < C.length; q++) if (limbs.includes(C[q].limb)) {
         const p = C[q].p, x = p[0] - at[0], y = p[1] - at[1], z = p[2] - at[2];
@@ -104,16 +106,16 @@ function jointRows(body, P, seg, C, strength, curves, shoulder) {
 
   const pel = { r: v3(P.pelvis.r), u: v3(P.pelvis.u), f: v3(P.pelvis.f) }, ch = { r: v3(P.chest.r), u: v3(P.chest.u), f: v3(P.chest.f) };
   const elbowFallback = norm(cross(mul(ch.u, -1), ch.f)), kneeFallback = norm(cross(pel.u, pel.f));
-  joint('trunk', 'trunk', v3(P.lumbar), [{ m: Mu, com: cu }], ['lh', 'rh'],
+  if (!only || only[1] === 'h') joint('trunk', 'trunk', v3(P.lumbar), [{ m: Mu, com: cu }], ['lh', 'rh'],
     [norm(cross(pel.u, pel.f)), norm(cross(pel.u, pel.r)), pel.u]);
-  for (const n of ['lh', 'rh']) {
+  for (const n of ['lh', 'rh']) if (!only || only === n) {
     const sh = v3(P.sh[n]), el = v3(P.el[n]), wr = v3(P.wr[n]), segs = byLimb[n];
     const h = norm(sub(el, sh)), side = n === 'rh' ? 1 : -1, [axes, own] = shoulder === 'ball' ? [ballAxes(ch, h, side), 1] : shoulderAxes(ch, h, side);
     joint('shoulder', `${n}.shoulder`, sh, segs, [n], axes, own);
     joint('elbow', `${n}.elbow`, el, segs.slice(1), [n],
       [hingeAxis(sub(el, sh), sub(wr, el), P.elAxis?.[n] ? v3(P.elAxis[n]) : elbowFallback)]);
   }
-  for (const n of ['lf', 'rf']) {
+  for (const n of ['lf', 'rf']) if (!only || only === n) {
     const hp = v3(P.hip[n]), kn = v3(P.kn[n]), an = v3(P.an[n]), toe = v3(P.toe[n]), segs = byLimb[n];
     joint('hip', `${n}.hip`, hp, segs, [n], swingAxes(pel, norm(sub(kn, hp)), n === 'rf' ? 1 : -1));
     const kax = hingeAxis(sub(kn, hp), sub(an, kn), P.knAxis?.[n] ? v3(P.knAxis[n]) : kneeFallback);
@@ -294,6 +296,49 @@ function minimise(red, H0, g0, iq) {
   return y;
 }
 
+// The same minimum with one extra unknown: every limit may be missed by `slack`, at a high price. → { y, slack }
+const INSIDE = 1e-3, SLACK_PRICE = 1000; // body weights: room asked for, so that a path never ends a rounding error outside [assumption] · price per body weight [assumption: far above any joint cost]
+function loosen(red, H0, g0, iq, room) {
+  const n = g0.length, H = [...H0.map((r) => [...r, 0]), [...new Array(n).fill(0), 1]], rows = iq.map((q) => ({ c: [...q.c, 1], e: q.e + room })); rows.push({ c: [...new Array(n).fill(0), 1], e: 0 });
+  const y = minimise(red.map((r) => ({ ...r, a: [...r.a, 0] })), H, [...g0, SLACK_PRICE], rows); return y && { y: y.slice(0, n), slack: Math.max(0, y[n]) };
+}
+
+// ---- the same solution for a pose that is almost the same: for slopes ----
+// Per set of contacts fixed: the ways to change the forces without changing their sum and moment (Z), the directions of the limits, and f0 = part[0] + x · part[1] + z · part[2]
+// for a centre of mass at (x, z). Near a solved pose the same limits stay active and every joint keeps the direction of its moment, so one small linear system is left.
+export function forceSystem(body, contacts) {
+  const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? null : null }; });
+  const o = C[0].p, at = (x, z) => eliminate(C, [o[0] + x, o[1], o[2] + z]), e = at(0, 0), ex = at(1, 0), ez = at(0, 1); if (!e || !ex || !ez) return null; // (contacts on one line: no fixed system)
+  const nf = 3 * C.length, n = e.Z.length, w = new Float64Array(nf), H0 = [], part = [e.f0, ex.f0.map((x, k) => x - e.f0[k]), ez.f0.map((x, k) => x - e.f0[k])];
+  for (let q = 0; q < C.length; q++) w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = C[q].hand && C[q].fmax ? (W / C[q].fmax) ** 2 : FOOT_EPS;
+  for (let i = 0; i < n; i++) H0.push(e.Z.map((z) => { let s = 0; for (let k = 0; k < nf; k++) s += w[k] * e.Z[i][k] * z[k]; return s; }));
+  return { C, W, Z: e.Z, part, o, w, H0, n, nf };
+}
+// → { rows, f, y, active, hold } of a solved pose, or null when there is no regular solution (then the caller uses solveForces for the differences too)
+export function solveBase(sys, body, P, seg, { passive, strength }) {
+  const rows = jointRows(body, P, seg, sys.C, strength, true, 'swing'), pas = passive ? passiveMoments(body, P, { strength, scale: passive }) : null; if (pas) takePassive(rows, pas, sys.W);
+  const f0 = f0At(sys, seg.com), { Z, H0, n, nf, w } = sys, g0 = Z.map((z) => { let s = 0; for (let k = 0; k < nf; k++) s += w[k] * z[k] * f0[k]; return s; });
+  const red = rows.map((r) => ({ a: Z.map((z) => dotn(r.a, z)), b: r.b + dotn(r.a, f0), m0: r.m0, m1: r.m1 })), iq = inequalities(sys.C, f0, Z, sys.W, 1), y = minimise(red, H0, g0, iq); if (!y) return null;
+  let least = Infinity; const active = []; iq.forEach((q, i) => { const s = dotn(q.c, y) - q.e; if (s < least) least = s; if (s < 1e-7) active.push(i); });
+  if (least < INSIDE && loosen([], H0.map((r, i) => r.map((_, j) => +(i === j))), y.map((x) => -x), iq, INSIDE).slack > 0) return null;
+  if (active.length > n) return null; const f = Float64Array.from(f0); Z.forEach((z, i) => addTo(f, y[i], z));
+  const sign = rows.map((r) => dotn(r.a, f) + r.b >= 0); return { rows, y, active, sign, redA: red.map((r) => r.a), u: squares(sys, rows, f, sign), shares: pas ? pas.shares : null };
+}
+const f0At = (sys, com) => { const x = com[0] - sys.o[0], z = com[2] - sys.o[2], [a, b, c] = sys.part, f = new Float64Array(sys.nf); for (let k = 0; k < f.length; k++) f[k] = a[k] + x * b[k] + z * c[k]; return f; };
+const takePassive = (rows, pas, W) => { for (const q of pas.moments) { const r = rows.find((x) => x.joint === q.joint && x.axis === q.axis); if (r) r.b -= q.m / W; } };
+const squares = (sys, rows, f, sign) => { const u = rows.map((r, i) => (dotn(r.a, f) + r.b) / (sign[i] ? r.m0 : r.m1)); for (let q = 0; q < sys.C.length; q++) if (sys.C[q].hand && sys.C[q].fmax) for (let k = 0; k < 3; k++) u.push(f[3 * q + k] * sys.W / sys.C[q].fmax); return u; };
+// The forces of a pose close to the one of `base` → { u, shares } (or null: singular). only = the one limb that differs
+export function solveNear(sys, base, body, P, seg, { passive, strength }, only = null) {
+  const own = jointRows(body, P, seg, sys.C, strength, true, 'swing', only), pas = passive ? passiveMoments(body, P, { strength, scale: passive }) : null; if (pas) takePassive(own, pas, sys.W);
+  const { Z, n, nf, w, H0 } = sys; let rows = own, A = null; if (only) { const by = new Map(own.map((r) => [r.joint + r.axis, r])); rows = base.rows.map((r) => by.get(r.joint + r.axis) || r); A = rows.map((r, i) => (r === base.rows[i] ? base.redA[i] : Z.map((z) => dotn(r.a, z)))); } else A = rows.map((r) => Z.map((z) => dotn(r.a, z)));
+  const f0 = f0At(sys, seg.com), q = base.active.length, size = n + q, M = Array.from({ length: size }, () => new Array(size + 1).fill(0));
+  for (let i = 0; i < n; i++) { let s = 0; const z = Z[i]; for (let k = 0; k < nf; k++) s += w[k] * z[k] * f0[k]; M[i][size] = -s; for (let j = 0; j < n; j++) M[i][j] = H0[i][j]; }
+  for (let r = 0; r < rows.length; r++) { const R = rows[r], m = base.sign[r] ? R.m0 : R.m1, k = 1 / (m * m), a = A[r], b = R.b + dotn(R.a, f0); for (let i = 0; i < n; i++) { const x = k * a[i], Mi = M[i]; Mi[size] -= x * b; for (let j = 0; j < n; j++) Mi[j] += x * a[j]; } }
+  if (q) { const iq = inequalities(sys.C, f0, Z, sys.W, 1); for (let t = 0; t < q; t++) { const c = iq[base.active[t]]; for (let i = 0; i < n; i++) { M[n + t][i] = c.c[i]; M[i][n + t] = -c.c[i]; } M[n + t][size] = c.e; } }
+  const y = solveDense(M, size), f = Float64Array.from(f0); for (let i = 0; i < n; i++) { if (!Number.isFinite(y[i]) || Math.abs(y[i]) > 1e3) return null; addTo(f, y[i], Z[i]); }
+  return { u: squares(sys, rows, f, base.sign), shares: pas ? pas.shares : null };
+}
+
 // body: { mass, height, sex }; P: pose as mass.js (+ elAxis, knAxis; + ang for passive / curves);
 // contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands) }] – as statics().
 // opts: fmax (N, for hand contacts without their own), passive, curves, strength (strengthOf(body)),
@@ -301,7 +346,8 @@ function minimise(red, H0, g0, iq) {
 // Result { ok: true, effort = joints + hands, joints, hands (both cost terms), F (N per limb), tau, util (joint → axis),
 //          tooWeak (joints above 100 % although the forces may be divided in any way), maxJoint: { name, util }, share: { hands, feet } (part of the weight carried), discomfort (passive on), W, com }
 //        or { ok: false, W, com }.
-export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, shoulder = 'swing', seg = segmentsOf(body, P) } = {}) {
+export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P) } = {}) {
+  if (!elastic) return solveFlat(body, P, contacts, { fmax, passive, curves, strength, relax, light, shoulder, seg }); // the same calculation on flat lists of numbers, faster (flatStatics.js)
   const W = seg.M * G;
   const C = contacts.map((c) => {
     const n = norm(v3(c.n));
@@ -338,7 +384,12 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     for (let k = 0; k < nf; k++) g0[i] += w[k] * Z[i][k] * f0[k];
   }
   const red = rows.map((r) => ({ a: Z.map((z) => dotn(r.a, z)), b: r.b + dotn(r.a, f0), m0: r.m0, m1: r.m1 }));
-  const iq = inequalities(C, f0, Z, W, relax), y = minimise(red, H0, g0, iq);
+  const iq = inequalities(C, f0, Z, W, relax); let y = minimise(red, H0, g0, iq), slack = 0;
+  if (elastic) { // how far from balanced, as a number with a slope: the path search needs a way back
+    let least = Infinity; if (y) for (const q of iq) least = Math.min(least, dotn(q.c, y) - q.e);
+    if (!y) { const q = loosen(red, H0, g0, iq, 0); if (!q) return fail; y = q.y; slack = q.slack + INSIDE; }
+    else if (least < INSIDE) slack = loosen([], H0.map((r, i) => r.map((_, j) => +(i === j))), y.map((x) => -x), iq, INSIDE).slack; // is there a division with some room everywhere?
+  }
   if (!y) return fail;
 
   const f = Float64Array.from(f0);
@@ -346,7 +397,13 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     Z.forEach((z, i) => addTo(f, y[i], z)); let j = 0, h = 0;
     for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) h += (f[3 * q] * f[3 * q] + f[3 * q + 1] * f[3 * q + 1] + f[3 * q + 2] * f[3 * q + 2]) * (W / C[q].fmax) ** 2;
     for (const r of rows) { const t = dotn(r.a, f) + r.b, u = t >= 0 ? t / r.m0 : t / r.m1; j += u * u; }
-    return { ok: true, effort: j + h, joints: j, hands: h, discomfort: pas ? pas.discomfort : 0 };
+    const out = { ok: true, effort: j + h, joints: j, hands: h, discomfort: pas ? pas.discomfort : 0 };
+    if (elastic) { // the cost as a sum of squares, and what is missing for equilibrium (≤ 0 = balanced with room to spare, in body weights)
+      const u = []; for (const r of rows) { const t = dotn(r.a, f) + r.b; u.push(t >= 0 ? t / r.m0 : t / r.m1); }
+      for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) for (let k = 0; k < 3; k++) u.push(f[3 * q + k] * W / C[q].fmax);
+      out.u = u; out.unbalance = slack - INSIDE; out.shares = pas ? pas.shares : null;
+    }
+    return out;
   }
   Z.forEach((z, i) => addTo(f, y[i], z));
   const F = {}, share = { hands: 0, feet: 0 };

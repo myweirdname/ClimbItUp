@@ -59,7 +59,7 @@ const PLANE_Z0 = {
 // stance cost (step 1); the game itself does not know the pad. `depth` only if the shape has its own (hall): the cost asks for it then.
 export const withFloor = (w, y) => (y == null ? w : {
   name: `${w.name} + pad`,
-  dist: (p) => Math.min(w.dist(p), p.y - y),
+  dist: (p, enough) => Math.min(w.dist(p, enough), p.y - y), // (enough: see hallShape.js)
   normal: (p, out = new THREE.Vector3()) => (p.y - y < w.dist(p) ? out.set(0, 1, 0) : w.normal(p, out)),
   segDist: (a, b) => Math.min(w.segDist(a, b), a.y - y, b.y - y),
   closest: (p, out = new THREE.Vector3()) => (p.y - y < w.dist(p) ? out.set(p.x, y, p.z) : w.closest(p, out)),

@@ -1,5 +1,5 @@
 // Step 1, part 2: draws a computed whole-body pose P on the character. Nothing is corrected afterwards (no wallSafe, no push): what is wrong in P is wrong in the picture.
-// Chain: stancePose.js (17 numbers → P) → stanceCost.js / movePath.js (which P) → this file (bones). Not used by the game yet.
+// Chain: stancePose.js (17 numbers → P) → stanceCost.js / movePath.js (which P) → this file (bones). Used by the new body (?body=new).
 //
 //   drawPose(c, P, gripsAt(holds))                      a stance; holds = { lh, rh, lf, rf }: hold object or null
 //   drawPose(c, f.P, gripsAt(holds, { limb, to }, f))   a frame f = { phase, u, P } of movePath.js poseAt; holds = those BEFORE the move, to = the new hold

@@ -72,6 +72,10 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
   grid-template: "x u y" 34px "l z r" 34px "w d v" 34px / 34px 34px 34px; gap: 3px;
 }
 .newbody .arrows { opacity: 0.4; }
+.times { top: 100px; right: 12px; width: 300px; max-height: 40vh; overflow: auto; font-size: 11px; line-height: 1.45; pointer-events: auto; font-variant-numeric: tabular-nums; }
+.times summary { cursor: pointer; font-weight: 600; }
+.times div { white-space: pre-line; -webkit-user-select: text; user-select: text; }
+.touch .times { top: max(96px, calc(env(safe-area-inset-top) + 88px)); right: max(8px, env(safe-area-inset-right)); width: min(300px, 60vw); }
 .newbody .tpad .tbtn, .newbody.touch .tpad .tbtn { pointer-events: none; color: #777; background: #ddd; border: 0; border-radius: 8px; }
 #app canvas { touch-action: none; }
 

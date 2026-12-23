@@ -1,6 +1,6 @@
-// Step 1, part 4: finds the cheapest stance of a `problem`. Knows only the problem, not the body and not the cost; not used by the game yet.
+// Step 1, part 4: finds the cheapest stance of a `problem`. Knows only the problem, not the body and not the cost; used by the new body (?body=new).
 //
-//   search(problem, { seed = 1, sure = 4, starts = 192, most = 480, warm = null }) → { v, cost, ok, blocked, runs, evals, second, trust }
+//   search(problem, { seed = 1, sure = 4, starts = 96, most = 288, warm = null }) → { v, cost, ok, blocked, runs, evals, second, trust }
 //
 // The problem (made by stanceCost.js):
 //   n, scale[n]         number of free numbers and the size of a typical step in each
@@ -13,24 +13,23 @@
 //   valley (optional)   { i, gap }: a stance at least `gap` away in number i counts as another valley (hip distance, 10 cm)
 //   turn (optional)     which number is a full turn (radians; the pelvis about the vertical, number 3 when not given; null = none): every other start is turned any way
 //
-// Method: multistart with a local search from EVERY start, followed by basin hopping, in rounds, until the answer has been found again often enough.
-//   1. 24 starts per round, spread over the grid. Each: a short CMA-ES run (Hansen, arXiv 1604.00772), then SQP to the bottom (Nocedal & Wright 2006, ch. 18:
+// Method: ISLANDS (independent small searches) that have to agree. Each island = 24 starts, a local search from EVERY one of them, then 5 rounds of 16 jumps (basin hopping).
+//   1. 24 starts, spread over the grid. Each: a short CMA-ES run (Hansen, arXiv 1604.00772), then SQP to the bottom (Nocedal & Wright 2006, ch. 18:
 //      quadratic model + linearised limits + damped BFGS + second-order correction). SQP may begin from a stance that breaks limits: it repairs them far better than
 //      CMA-ES. When that fails: more CMA-ES, SQP again. No start is dropped because it looks bad early: measured, the start that led to the best stance was once
 //      number 190 of 192 after CMA-ES.
-//   2. 16 jumps from the four cheapest stances that differ (monotonic basin hopping with SQP, as for spacecraft trajectories; Wales & Doye 1997): all numbers at once, mostly a
-//      little and now and then very far (Cauchy steps: Englander & Englander 2014).
-//   3. TRUST: from how many different starts was the best cost reached (within 1 %), directly or by a jump from another stance? Fewer than `sure`, or fewer than `starts` starts in all → another round, up to
-//      `most` starts. Reason: a valley as wide as the one that was found h times is still unseen with a chance of about e^-h (h = 4: 2 %). A narrower valley
-//      can hide behind a wide one that is found again at once (measured: 11 confirmations and still 11 % too expensive). Against that: at least 192 starts, so that a valley that only
-//      1.5 % of the starts reach (the smallest share measured for a best stance that starts do reach) is missed at most 5 % of the time (.985^192). It stays an indication, no proof.
+//   2. Jumps (monotonic basin hopping with SQP, as for spacecraft trajectories; Wales & Doye 1997): all numbers at once, mostly a little and now and then very far (Cauchy
+//      steps: Englander & Englander 2014). Measured: a jump finds the best stance with about 5 times less work than a start. They leave from `basesOf` below.
+//   3. TRUST: on how many islands was the best cost reached (within 1 %)? Fewer than `sure` → another island, up to `most` starts. Islands know nothing of each other, so this counts
+//      independent finds; confirmations inside one search do not (measured: 22 of them, and still 12 % too expensive). It stays an indication, NO proof: a stance that one
+//      island in 13 finds is missed by 4 islands 7 times out of 10. For stances that are kept: several seeds (stanceJobs.js).
 //   Tested and left out because it did not help: dropping starts half-way (good and bad ones only differ when nearly all the work is done), jumping from one stance per hip
 //      distance, mixing two stances, a trust-region ratio test in SQP, starts with the knees and elbows turned any way.
 // Every start and jump has its own random numbers, made from (seed, number): the work can be spread over background workers in any order (searchPlan,
 // searchTask below) and the answer stays the same. Nothing is remembered between two searches: same problem and seed = same output.
 // A given stance (`warm`) needs only one short CMA-ES run and SQP twice; it stays in its own valley, so it proves nothing about the best one.
 //
-// trust = { starts, allowed (starts that ended in an allowed stance), found (different starts that reached the best cost), sure (true = found often enough) }
+// trust = { starts, allowed (starts that ended in an allowed stance), found (islands that reached the best cost), sure (true = enough islands agree) }
 // second = cheapest stance in another valley, with its cost: needed to choose the smallest movement among nearly equal stances.
 //   edge: true = it lies against the `gap` border, so there is no real separate valley on that side.
 // blocked = names of what stands in the way when no allowed stance was found ('equilibrium' or limit names).
@@ -221,7 +220,8 @@ export function sqp(problem, v0, { iters = 120, trust = 1.5, tol = 1e-4, wall = 
 
 // ---- one start, one jump: the pieces that can be divided over workers ----
 const SET = { first: 250, more: 300, tries: 3, step: .4, far: 6 }; // evaluations of CMA-ES at first / when SQP fails, how often; size of a jump and its cut-off in typical steps [assumption: chosen on the bench]
-const ROUND = { starts: 24, jumps: 16, tops: 4, same: .01, copy: .003, apart: 2 }; // 24 = every cell of the grid once. same: costs this close count as the same answer; copy: … as the same stance; apart: another stance, in typical steps [assumption]
+const ISLAND = { least: 4, most: 12, sure: 4 }; // how many islands at least / at most, and how many must reach the best cost [chosen on measurements of 17 hard stances]
+const ROUND = { starts: 24, hops: 5, jumps: 16, tops: 4, same: .01, copy: .003, apart: 2 }; // 24 = every cell of the grid once. same: costs this close count as the same answer; copy: … as the same stance; apart: another stance, in typical steps [assumption]
 const rngOf = (seed, k) => makeRng(Math.imul(seed, 0x9E3779B1) ^ Math.imul(k + 1, 0x85EBCA6B));
 const turnOf = (problem) => (problem.turn === undefined ? 3 : problem.turn);
 export function startOf(problem, seed, k) {
@@ -255,11 +255,18 @@ function distinct(problem, list, count) { // the first ones (list = cheapest fir
   for (const r of list) if (out.length < count && out.every((q) => far(q, r) && r.cost > q.cost * (1 + ROUND.copy))) out.push(r);
   return out;
 }
+// Where an island jumps from: the cheapest stance per quarter turn of the pelvis, then the cheapest others that differ. Without this all bases soon face the same way, and
+// a stance with the body turned sideways is never reached (keeping the best of every kind: MAP-Elites, Mouret & Clune, arXiv 1504.04909)
+function basesOf(problem, list, count) { // list = cheapest first
+  const t = turnOf(problem), all = distinct(problem, list, count); if (t === null) return all;
+  const side = (r) => ((Math.round(r.v[t] / (Math.PI / 2)) % 4) + 4) % 4, first = [0, 1, 2, 3].map((q) => list.find((r) => side(r) === q)).filter(Boolean).sort(byCost);
+  return [...first, ...all.filter((r) => !first.includes(r))].slice(0, count);
+}
 // The search is cut into TASKS (plain data) that do not need each other, so that they can be done by background workers in any order with the same answer:
 //   searchPlan(problem, options)  generator: yields lists of tasks, wants their results in the same order, returns the result of search()
 //   searchTask(problem, task)     does one → { ok, cost, v, evals }
 //   search(problem, options)      all of it here, one after the other
-export const SEARCH_VERSION = 'every-start-1'; // raise it when the search gives another answer for the same problem (stored with every saved stance)
+export const SEARCH_VERSION = 'islands-1'; // raise it when the search gives another answer for the same problem (stored with every saved stance)
 function improve(problem, from, wall) { // to the very bottom; never worse than what it started from
   let b = { ok: from.ok, cost: from.cost, v: from.v }, evals = 0;
   for (let k = 0; k < 4; k++) { const r = sqp(problem, b.v, { wall }); evals += r.evals; if (!r.ok || !(r.cost < b.cost)) break; const small = b.cost - r.cost < 1e-4 * b.cost; b = { ok: true, cost: r.cost, v: r.v }; if (small) break; }
@@ -284,20 +291,21 @@ export function searchTask(problem, t) {
   return { ok: r.ok, cost: r.cost, v: Array.from(r.v), evals: r.evals };
 }
 
-export function* searchPlan(problem, { seed = 1, sure = 4, starts = 192, most = Math.max(480, starts), warm = null, valleys = true } = {}) {
+export function* searchPlan(problem, { seed = 1, sure = ISLAND.sure, starts = ISLAND.least * ROUND.starts, most = Math.max(ISLAND.most * ROUND.starts, starts), warm = null, valleys = true } = {}) {
   let evals = 0; const add = (list) => { for (const r of list) evals += r.evals; return list.map(({ ok, cost, v }) => ({ ok, cost, v })); }, plain = ({ ok, cost, v }) => ({ ok, cost, v });
-  let found = [], runs = [], trust = null, n = 0, jumps = 0, sideJumps = 5e5; // found = all allowed stances: [{ ok, cost, v, root }], root = the start it comes from
-  const all = []; // [stance, the stance it jumped from or null]
-  const more = function* () { // rounds until the best cost has been reached from `sure` different starts
+  let found = [], runs = [], trust = null, sideJumps = 5e5; // found = all allowed stances: [{ ok, cost, v, root }], root = the island it comes from
+  const islands = [], size = ROUND.starts; // [{ list: its own allowed stances }]
+  const more = function* () { // islands until the best cost has been reached on `sure` of them
     for (;;) {
-      found.sort(byCost); const level = found.length ? found[0].cost * (1 + ROUND.same) : 0, roots = new Set();
-      for (const [s, from] of all) if (s.cost <= level && !(from && from.cost <= level)) roots.add(s.root);
-      trust = { starts: n, allowed: n - runs.length, found: roots.size, sure: roots.size >= sure && n >= starts }; if (trust.sure || n >= most) return;
-      const first = n; n = Math.min(most, n + ROUND.starts);
-      add(yield Array.from({ length: n - first }, (_, i) => ({ do: 'start', seed, k: first + i }))).forEach((r, i) => { const s = { ...r, root: first + i }; if (r.ok) { found.push(s); all.push([s, null]); } else runs.push(s); });
-      found.sort(byCost); const tops = distinct(problem, found, ROUND.tops); if (!tops.length) continue;
-      const from = Array.from({ length: ROUND.jumps }, (_, i) => tops[i % tops.length]); // all from the stances of before the jumps: none waits for another
-      add(yield from.map((t) => ({ do: 'jump', seed, k: jumps++, v: t.v }))).forEach((r, i) => { if (r.ok) { const s = { ...r, root: from[i].root }; found.push(s); all.push([s, from[i]]); } });
+      found.sort(byCost); const level = found.length ? found[0].cost * (1 + ROUND.same) : 0, n = islands.length, same = islands.filter((I) => I.list.some((s) => s.cost <= level)).length;
+      trust = { starts: n * size, allowed: n * size - runs.length, found: same, sure: same >= sure && n * size >= starts }; if (trust.sure || n * size >= most) return;
+      const fresh = Array.from({ length: n * size < starts ? Math.ceil(starts / size) - n : 1 }, (_, i) => ({ id: n + i, list: [] })); islands.push(...fresh); // (the first ones side by side)
+      const first = add(yield fresh.flatMap((I) => Array.from({ length: size }, (_, i) => ({ do: 'start', seed, k: I.id * size + i })))), keep = (r, I) => { const s = { ...r, root: I.id }; I.list.push(s); found.push(s); };
+      first.forEach((r, i) => { const I = fresh[Math.floor(i / size)]; if (r.ok) keep(r, I); else runs.push({ ...r, root: I.id }); });
+      for (let h = 0; h < ROUND.hops; h++) { // every island only from its own stances
+        const from = fresh.flatMap((I) => { const tops = basesOf(problem, I.list.sort(byCost), ROUND.tops); return tops.length ? Array.from({ length: ROUND.jumps }, (_, i) => ({ I, v: tops[i % tops.length].v, k: (I.id * ROUND.hops + h) * ROUND.jumps + i })) : []; }); if (!from.length) break;
+        add(yield from.map((t) => ({ do: 'jump', seed, k: t.k, v: t.v }))).forEach((r, i) => { if (r.ok) keep(r, from[i].I); });
+      }
     }
   };
   if (warm) { runs = add(yield [{ do: 'warm', seed, v: Array.from(warm) }]); if (runs[0].ok) found = [runs[0]]; } else yield* more();
@@ -318,7 +326,7 @@ export function* searchPlan(problem, { seed = 1, sure = 4, starts = 192, most = 
     end.forEach((r, c) => { const { wall, root } = chains[c]; if (!second || r.cost < second.cost) second = { v: r.v, cost: r.cost, root, edge: Math.abs(r.v[i] - wall.at) < .02 * gap }; });
     if (second.cost >= top.cost) break;
     const old = top, by = { ok: true, cost: second.cost, v: second.v, root: second.root }; // the other valley turns out cheaper: that is the answer; is it found again often enough?
-    found.unshift(by); all.push([by, old]); yield* more(); found[0] = top = yield* deepen(found[0]); second = { v: old.v, cost: old.cost, edge: false };
+    found.unshift(by); islands[by.root].list.push(by); yield* more(); found[0] = top = yield* deepen(found[0]); second = { v: old.v, cost: old.cost, edge: false };
   }
   return { v: top.v, cost: top.cost, ok: true, blocked: [], runs: found, evals, second: second && { v: second.v, cost: second.cost, edge: second.edge }, trust };
 }

@@ -1,5 +1,5 @@
 // Step 1: a SITUATION = everything the stance cost (stanceCost.js) and the path search (movePath.js) need to know, as plain data: the body, the
-// limbs on their holds, the holds that can be in the way, the stance frame and the next move. Not used by the game yet.
+// limbs on their holds, the holds that can be in the way, the stance frame and the next move. Used by the new body (?body=new).
 //
 // It is made from the HOLDS only, never from where the body is now: the same holds give the same situation, however the climber got there. So a
 // computed stance can be stored under a key (situationKey) and computed anywhere (worker, Node, beforehand).
@@ -123,6 +123,17 @@ export function moveSituations(body, grips, on, next, opts) {
   if (!R.next) return { R, G: null };
   const after = { ...on, [next.n]: next.hold }, limbs = { ...R.limbs, [next.n]: limbOn(grips, after, next.n) };
   return { R, G: { ...R, limbs, obstacles: obstaclesOf(body, grips, after, limbs, next.n) } };
+}
+
+// The situations of a whole move as the path search wants them (movePath.js makeMove: before, after) and those of its two stances: R = letting go, G = just grabbed.
+//   from hold to hold: R = before, G = after · a FOOT that lets go (hold null): G = null, it hangs free as in the rest stance after it · a free foot that grabs: R = null
+export function pathSituations(body, grips, on, { n, hold }, opts) {
+  if (hold == null) {
+    const before = makeSituation(body, grips, on, opts), after = makeSituation(body, grips, { ...on, [n]: null }, opts), hands = ['lh', 'rh'].filter((h) => before.limbs[h]).map((h) => before.limbs[h].p);
+    return { before, after, R: { ...before, next: { n, at: before.limbs[n].p }, look: hands[0].map((_, i) => hands.reduce((s, p) => s + p[i], 0) / hands.length) }, G: null };
+  }
+  const { R, G } = moveSituations(body, grips, on, { n, hold }, opts);
+  return { before: R, after: G, R: on[n] == null ? null : R, G };
 }
 
 // ---- keys ----

@@ -1,11 +1,11 @@
 // Leg strength as a function of the joint angle: a factor on the peak moments of strength.js (which are Anderson's C1 values).
-// Pure arithmetic, no three.js (browser and Node). A MEASURE only: nothing in the game uses it yet (step 1).
+// Pure arithmetic, no three.js (browser and Node). Used by the new body (?body=new).
 //
 // Source: Anderson, Madigan & Nussbaum 2007 (J Biomech 40:3105, doi 10.1016/j.jbiomech.2007.03.022), isometric part of the model,
 // T(θ) = C1·cos(C2·(θ − C3)), table 3, 18–25 years, θ in rad, + = flexion / dorsiflexion.
 // Elbow: Pinter et al. 2010 (J Electromyogr Kinesiol 20:923), 11 people, isometric, T/Tnorm = a + b·θ + c·θ² + d·θ³, 0 = straight,
 // divided by the top of the curve (1.296 / 1.279), held outside the measured range. The same for both sexes.
-// Shoulder, trunk and hip ab/adduction/rotation have no curve (no source): factor 1.
+// Bending the back backwards: Graves et al. 1990 (see BACK). Shoulder, the other trunk directions and hip ab/adduction/rotation have no curve (no source): factor 1.
 
 const D = Math.PI / 180;
 
@@ -23,14 +23,30 @@ const RANGE = { hip: [-0.5, 1.3], knee: [0, 1.8], ankle: [-0.6, 0.5] };
 const CUBIC = { 'elbow.flex': { k: [0.896, -1.31, 2.01, -0.648], range: [32, 120] }, 'elbow.ext': { k: [-0.417, 4.27, -3.35, 0.773], range: [20, 116] } }; // range in degrees
 for (const c of Object.values(CUBIC)) { c.top = 0; for (let d = c.range[0]; d <= c.range[1]; d += 0.01) c.top = Math.max(c.top, cubic(c.k, d * D)); }
 function cubic(k, x) { return k[0] + x * (k[1] + x * (k[2] + x * k[3])); }
-// Bending an elbow that is already bent far, part of the top: 32 young adults, isometric at 130° against 90°, 0.73–0.85 (Sato et al. 2021, PMC8489980). Held beyond 130° [assumption].
+// Bending an elbow that is already bent far, part of the top: 32 young adults, isometric at 130° against 90°, 0.73–0.85 (Sato et al. 2021, PMC8489980).
 export const AT130 = 0.75;
+// An elbow that is almost closed. Women of 18-29 close it to 149° by themselves (Zwerus et al. 2017, 57 women): there the muscles give all they have just to keep it closed (share 1) and nothing is
+// left to pull with. Further needs a push from outside. No source gives the course before that: [assumption] as steep as the general end-of-range curve (passive.js), ×4 per 10°.
+// The share is an end-of-range cost (passive.js); the strength that is left falls from AT130 at 130° to nothing at 149° along the same curve.
+export const ELBOW_OWN = 149, ELBOW_STEP = 10;
+export const elbowShare = (deg) => Math.pow(4, (deg - ELBOW_OWN) / ELBOW_STEP);
+// Straightening the back: Graves et al. 1990 (Spine 15:289, 80 women, isometric, pelvis fixed): 237.3 N·m in full flexion, 134.6 in full extension, a straight line over 72° ("linear and descending
+// from flexion to extension"). The normal range in anatomy.js is 45° flexion + 25° extension = 70°, so their full extension = 25° hollow [assumption]. strength.js is taken as the upright value.
+// Held beyond 25° hollow. A round back gets no more than the upright value: the gain measured there (54 N·m) is less than what the stretched tissue gives (61 N·m at 31° in passive.js), which counts already.
+export const BACK = { flexed: 237.3, extended: 134.6, range: 72, end: 25 };
+const BACK_ROUND = 2; // degrees on both sides of upright and of the end without a kink, as ROUND in passive.js [assumption]
+const ramp = (x) => (x <= -BACK_ROUND ? 0 : x >= BACK_ROUND ? x : (x + BACK_ROUND) ** 2 / (4 * BACK_ROUND));
+export function backFactor(flex) { // flex: + = round, − = hollow (degrees)
+  const slope = (BACK.flexed - BACK.extended) / BACK.range, upright = BACK.extended + slope * BACK.end;
+  return 1 - slope / upright * (ramp(-flex) - ramp(-flex - BACK.end));
+}
 const NO_LOWER_END = 'ankle.plantar';
 const FLOOR = 0.05; // [assumption] never less than 5 % of the peak (nothing is divided by zero)
 
 // Factor (FLOOR..1) for 'hip.ext', 'knee.flex', 'ankle.plantar', … at the joint angle in degrees; 1 where there is no curve.
 export function curveFactor(sex, key, deg) {
-  if (key === 'elbow.flex' && deg > 120) { const x = cubic(CUBIC[key].k, 120 * D) / CUBIC[key].top; return x + (AT130 - x) * Math.min(1, (deg - 120) / 10); }
+  if (key === 'elbow.flex' && deg > 130) return Math.max(FLOOR, AT130 * (1 - elbowShare(deg)) / (1 - elbowShare(130)));
+  if (key === 'elbow.flex' && deg > 120) { const x = cubic(CUBIC[key].k, 120 * D) / CUBIC[key].top; return x + (AT130 - x) * (deg - 120) / 10; }
   const e = CUBIC[key]; if (e) return Math.max(FLOOR, cubic(e.k, Math.min(e.range[1], Math.max(e.range[0], deg)) * D) / e.top);
   const c = TABLE[sex === 'male' ? 'male' : 'female'][key]; // a child uses the female columns, as in strength.js [assumption]
   if (!c) return 1;
