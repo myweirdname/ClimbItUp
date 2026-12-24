@@ -7,7 +7,6 @@ import { RigClimber } from './rigClimber.js';
 import { VERSION } from './version.js';
 import { keepFresh } from './fresh.js';
 import { loadReach } from './reach.js';
-import { CLOTHING } from './bodies.js';
 import { createHall } from './hall/hall.js';
 import { enableTestMode } from './hall/testMode.js';
 import { wall as wallShape } from './wallShape.js';
@@ -39,10 +38,9 @@ const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wal
 // the rules only report (hall/testMode.js). The body still assumes "vertical plane z = 0" everywhere (step Z1 = before state).
 const isHall = wallMode === 'hall';
 const seed = +(params.get('seed') || 7);
-// Flexibility of the body (anatomy.js): 1 = average adult (norm), 2 = extremely flexible. Basis for the
-// later RPG element (flexibility as a character attribute).
-const FLEXIBILITY_OPTIONS = [['1', '1 – average'], ['1.5', '1.5 – flexible'], ['2', '2 – very flexible']];
-const flexibility = FLEXIBILITY_OPTIONS.some(([k]) => k === params.get('flexibility')) ? +params.get('flexibility') : 1;
+// Flexibility of the body (anatomy.js), only via ?flexibility=: 1 = average adult (norm), 1.5 or 2 = extremely flexible. Basis for the
+// later RPG element (flexibility as a character attribute). The new body does not use it yet.
+const flexibility = ['1.5', '2'].includes(params.get('flexibility')) ? +params.get('flexibility') : 1;
 
 // ---------- Scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -85,7 +83,8 @@ scene.add(sun, sun.target);
 
 // reachability maps of the characters (the game rules compute with the anatomical body)
 await loadReach();
-const wall = isHall ? createHall(scene) : createWall(scene, { mode: wallMode, seed });
+const newBody = isHall && params.get('body') === 'new' && charFile === 'ErikaArcher.glb'; // see plannedClimber below
+const wall = isHall ? createHall(scene, { links: newBody }) : createWall(scene, { mode: wallMode, seed });
 // shape of the wall for the body: the hall has its own (step a2), otherwise the plane z = 0
 wallShape.use(isHall ? wall.shape : null);
 if (isHall) {
@@ -102,54 +101,18 @@ const startHolds = () => (route ? route.start : wall.startFor(charFile));
 // ?body=new (hall, Erika, problems with a computed start): the new body (plannedClimber.js). Moves computed beforehand go at once, any other hold is computed while she thinks
 // (freeMoves.js). ?passive=penalty = the other tendon variant · ?workers=2 = that many background workers · ?ahead=0 = computes nothing before it is asked ·
 // ?fresh=1 = does not use or keep answers in the browser storage (to measure the waiting time again)
-const newBody = isHall && params.get('body') === 'new' && charFile === 'ErikaArcher.glb';
 async function plannedClimber() {
   const [{ PlannedClimber }, { loadMoves }] = await Promise.all([import('./plannedClimber.js'), import('./plannedMoves.js')]);
   document.documentElement.classList.add('newbody'); // the arrow keys do nothing for this body: grey
-  return new PlannedClimber(scene, charFile, { moves: await loadMoves(['vert-1'], params.get('passive') === 'penalty' ? 'penalty' : 'measured', { free: true, look: params.get('ahead') !== '0', service: params.get('fresh') === '1' ? { store: null } : {}, ...(+params.get('workers') ? { workers: +params.get('workers') } : {}) }),
+  const c = new PlannedClimber(scene, charFile, { moves: await loadMoves(['vert-1'], params.get('passive') === 'penalty' ? 'penalty' : 'measured', { free: true, look: params.get('ahead') !== '0', service: params.get('fresh') === '1' ? { store: null } : {}, ...(+params.get('workers') ? { workers: +params.get('workers') } : {}) }),
     holds: wall.holds, floor: wall.floor, groups: Object.fromEntries(wall.problems.flatMap((p) => p.holds.map((h) => [h.id, p.id]))) });
+  return c;
 }
 const climber = newBody ? await plannedClimber() : charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
-// Limit on the extra wall attempts per stance (RigClimber.wallTryLimit, a number of attempts, default 200): choice in the debug
-// screen, remembered via ?tries= (number of attempts)
+// Old body, for testing only: ?tries= limit on the extra wall attempts per stance (RigClimber.wallTryLimit, default 200),
+// ?search= limit on the stance search (RigClimber.stanceBudget, evaluations per technique, default 45; 0 = until converged)
 if (params.get('tries') && climber.wallTryLimit != null) climber.wallTryLimit = Math.max(0, Math.round(+params.get('tries')) || 0);
-const tryLimitSel = document.getElementById('tryLimit');
-if (tryLimitSel && climber.wallTryLimit != null) {
-  const cur = climber.wallTryLimit;
-  const opts = [0, 1, 2, 3, 5, 10, 20, 60, 200, 500];
-  if (!opts.includes(cur)) opts.push(cur), opts.sort((a, b) => a - b);
-  for (const s of opts) tryLimitSel.add(new Option(s === 0 ? '0 (none)' : `${s} ${s === 1 ? 'try' : 'tries'}`, s, false, s === cur));
-  tryLimitSel.onchange = () => {
-    climber.wallTryLimit = +tryLimitSel.value;
-    params.set('tries', tryLimitSel.value);
-    history.replaceState(null, '', '?' + params);
-  };
-} else if (tryLimitSel) tryLimitSel.parentElement.style.display = 'none';
-// Limit on the stance search (RigClimber.stanceBudget, evaluations per technique, default 45; 0 = until converged): choice in
-// the debug screen, remembered via ?search=
-const DEFAULT_SEARCH = climber.stanceBudget;
 if (params.get('search') && climber.stanceBudget != null) climber.stanceBudget = +params.get('search') || Infinity;
-const searchSel = document.getElementById('searchLimit');
-if (searchSel && climber.stanceBudget != null) {
-  const cur = climber.stanceBudget;
-  const opts = [45, 100, 200, Infinity];
-  if (!opts.includes(cur)) opts.push(cur), opts.sort((a, b) => a - b);
-  for (const s of opts) searchSel.add(new Option(s === Infinity ? 'until done' : `${s} tries`, s === Infinity ? 0 : s, false, s === cur));
-  searchSel.onchange = () => {
-    climber.stanceBudget = +searchSel.value || Infinity;
-    if (climber.stanceBudget === DEFAULT_SEARCH) params.delete('search'); else params.set('search', searchSel.value);
-    history.replaceState(null, '', '?' + params);
-  };
-} else if (searchSel) searchSel.parentElement.style.display = 'none';
-// Clothing counts as thickness (bodies.js CLOTHING, ?clothing=0 = not): choice in the debug screen; reloads (the wall depends on it)
-const clothingSel = document.getElementById('clothing');
-if (clothingSel) {
-  clothingSel.value = CLOTHING ? '1' : '0';
-  clothingSel.onchange = () => {
-    if (clothingSel.value === '1') params.delete('clothing'); else params.set('clothing', '0');
-    location.search = '?' + params;
-  };
-}
 climber.flexibility = flexibility;
 if (isHall) enableTestMode(climber);
 climber.obstacles = wall.holds; // the body may not go through holds
@@ -171,19 +134,6 @@ for (const [key, label, off] of WALLS) {
   wallSel.add(o);
 }
 wallSel.onchange = () => reloadWith('wall', wallSel.value);
-// Flexibility: apply immediately (no reload), remembered in the address bar. The stick figure has no joint model.
-// (an old index.html from the browser cache does not have the select yet: then just skip)
-const flexibilitySel = document.getElementById('flexibility');
-if (flexibilitySel) {
-  for (const [key, label] of FLEXIBILITY_OPTIONS) flexibilitySel.add(new Option(label, key, false, +key === flexibility));
-  document.getElementById('flexibilityPick').style.display = charFile === 'stick' ? 'none' : '';
-  flexibilitySel.onchange = () => {
-    climber.flexibility = +flexibilitySel.value;
-    if (climber.anat) climber.anat.flexibility = climber.flexibility;
-    params.set('flexibility', flexibilitySel.value);
-    history.replaceState(null, '', '?' + params);
-  };
-}
 
 // Route choice (only for a wall with routes) + legend
 const routeSel = document.getElementById('route');
@@ -221,7 +171,7 @@ if (probSel) {
   }
 }
 // do not send Q/E/A/D and arrows to the game while a select is open
-for (const el of [charSel, wallSel, flexibilitySel, routeSel, probSel]) el?.addEventListener('keydown', (e) => e.stopPropagation());
+for (const el of [charSel, wallSel, routeSel, probSel]) el?.addEventListener('keydown', (e) => e.stopPropagation());
 const onlyBox = document.getElementById('routeOnly');
 onlyBox.onchange = () => { routeOnly = onlyBox.checked; applyRouteLook(); };
 const dot = (color) => `<i style="background:#${color.toString(16).padStart(6, '0')}"></i>`;
@@ -236,8 +186,8 @@ function hallLegend() {
   const p = wall.problem;
   document.getElementById('legend').innerHTML = wall.problems.filter((q) => q.sectionId === p.sectionId)
     .map((q) => `<span>${dot(q.colorId)}${q === p ? '<b>' + q.displayName + '</b>' : q.displayName}</span>`).join('');
-  document.getElementById('shapes').textContent = `Test hall – ${p.displayName}: ${p.goalText}. Colour = problem, shape = hold type; ` +
-    (newBody ? 'new body: starts on the red “Ladder” problem. Its own moves go at once; any other hold has to be computed first, which takes minutes. Stamina and falling are off. ▶ plays the fixed moves.'
+  document.getElementById('shapes').textContent = `Test hall – ${p.displayName}: ${p.goalText}. Colour = problem${newBody ? ' (grey = linking hold, no problem)' : ''}, shape = hold type; ` +
+    (newBody ? 'new body, free climbing: every hold of the hall may be used. With a limb picked, a bright hold can certainly be reached, a faint one may be tried, a dark one cannot. She works out her start and every new move (usually some seconds, a hard one up to minutes; Esc, right-click or ✕ Stop stops it). Stamina and falling are off. ▶ plays the fixed moves.'
       : 'all holds allowed. Stamina and falling are off, the rules only report. ▶ plays the fixed moves.');
 }
 if (isHall) hallLegend();
@@ -286,12 +236,39 @@ function showTimes() {
   if (text === timesShown || (timesEl.contains(getSelection()?.anchorNode) && !getSelection().isCollapsed)) return; // (a selection stays)
   timesShown = text; timesEl.lastElementChild.textContent = text;
 }
+// New body: while a move is being computed, what she is thinking about stays on screen, with the way to stop it (Escape, right click, the button)
+const thinkingEl = newBody ? document.createElement('div') : null;
+const LIMB_NAMES = { lh: 'left hand', rh: 'right hand', lf: 'left foot', rf: 'right foot' };
+if (thinkingEl) {
+  thinkingEl.id = 'thinking'; thinkingEl.className = 'panel';
+  const touch = document.documentElement.classList.contains('touch');
+  thinkingEl.style.cssText = `display:none;left:50%;transform:translateX(-50%);${touch ? 'bottom:max(186px, calc(env(safe-area-inset-bottom) + 176px))' : 'top:12px'};width:max-content;max-width:${touch ? '90vw' : '420px'};text-align:center;pointer-events:auto;line-height:1.45`;
+  thinkingEl.innerHTML = `<b></b><div></div><button type="button" style="margin-top:4px;padding:6px 16px;border:0;border-radius:8px;background:#ffe08a;color:#1d2430;font:600 14px system-ui,sans-serif;cursor:pointer;touch-action:manipulation">✕ Stop</button>${touch ? '' : '<small style="display:block;opacity:0.7">or press Esc, or right-click</small>'}`;
+  thinkingEl.querySelector('button').addEventListener('click', () => stopThinking());
+  $('hud').appendChild(thinkingEl);
+}
+const stopThinking = () => !!climber.stopThinking?.();
+// "Diagonal to the right, hold f"
+function holdText(hold) {
+  const p = wall.problems.find((q) => q.holds.includes(hold));
+  return p ? `${p.displayName}, hold ${hold.displayName.split('/')[1]}` : 'a grey linking hold';
+}
+function showThinking() {
+  if (!thinkingEl) return;
+  const t = climber.thinkingAbout;
+  thinkingEl.style.display = t ? 'block' : 'none';
+  if (!t) return;
+  const [title, text] = thinkingEl.children, head = `Thinking about: ${LIMB_NAMES[t.limb]} → ${holdText(t.hold)}`;
+  if (title.textContent !== head) title.textContent = head;
+  if (text.textContent !== t.text) text.textContent = t.text;
+}
 function showMsg(html) {
   $('msg').innerHTML = html;
   $('msg').style.display = html ? 'block' : 'none';
 }
 
 // ---------- Input ----------
+const TAP_MOVE = 12, TAP_TIME = 500; // px, ms: less than this is a click or a tap, not a drag
 let selected = null;
 let hovered = null;
 const keys = new Set();
@@ -324,13 +301,13 @@ function restart() {
   best = 0;
   selected = null;
   time = 0;
-  showMsg('');
+  showMsg((shownNoStart = climber.ready === false ? '' : noStartMsg()));
 }
 
 addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (KEYMAP[k]) selected = selected === KEYMAP[k] ? null : KEYMAP[k];
-  else if (k === 'escape') selected = null;
+  else if (k === 'escape') { if (!stopThinking()) selected = null; } // (first stops a computation, else drops the chosen limb)
   else if (k === 'r') restart();
   if (e.key.startsWith('Arrow')) {
     keys.add(e.key);
@@ -351,10 +328,19 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   grabAt(e.clientX, e.clientY);
 });
 
+// Right click (without dragging, that turns the camera) stops a computation
+let rightAt = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'touch' && e.button === 2) rightAt = { x: e.clientX, y: e.clientY, moved: false }; });
+renderer.domElement.addEventListener('pointermove', (e) => { if (rightAt && Math.hypot(e.clientX - rightAt.x, e.clientY - rightAt.y) > TAP_MOVE) rightAt.moved = true; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch' || e.button !== 2) return;
+  if (rightAt && !rightAt.moved) stopThinking();
+  rightAt = null;
+});
+
 // ---------- Touch: tap vs drag ----------
 // Tap = one finger, moved < TAP_MOVE px, < TAP_TIME ms. Dragging (one finger) rotates the camera, two fingers zoom:
 // OrbitControls does that itself (controls.touches). A second finger never turns it into a tap.
-const TAP_MOVE = 12, TAP_TIME = 500;
 const fingers = new Set();
 let tap = null;
 const cvs = renderer.domElement;
@@ -516,11 +502,36 @@ function updateHighlights() {
 }
 
 // ---------- Loop ----------
+// An error in one frame may not stop the game: the loop goes on, and every different error is shown once on the screen and logged.
+const frameErrors = [];
+function reportError(e) {
+  const text = String(e?.message || e); if (frameErrors.includes(text) || frameErrors.length >= 20) return;
+  frameErrors.push(text); console.error('game loop:', e);
+  let el = document.getElementById('gameError');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'gameError'; el.onclick = () => { el.style.display = 'none'; };
+    el.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);max-width:90%;padding:8px 14px;border-radius:8px;background:#8b1e1e;color:#fff;font:13px system-ui,sans-serif;z-index:20;cursor:pointer';
+    document.body.appendChild(el);
+  }
+  el.style.display = 'block'; el.textContent = `Something went wrong: ${text}. Press R to restart, or reload the page. (click to close)`;
+}
+function guard(part) { try { part(); } catch (e) { reportError(e); } }
+// New body, a problem without a computed start: the message stays on screen (it is also given as a short notice)
+const noStartMsg = () => (climber.noStart ? `${climber.noStart}<small>${climber.starting ? 'Another problem can be chosen meanwhile.' : 'Choose another problem.'}</small>` : '');
+let shownNoStart = '';
 const clock = new THREE.Clock();
 let overview = false;
 let wasLoading = false;
 function frame() {
+  requestAnimationFrame(frame); // first: whatever fails below, there is a next frame
   const dt = Math.min(clock.getDelta(), 1 / 30);
+  guard(() => simulate(dt));
+  guard(updateHighlights);
+  if (isHall) guard(() => hallFrame(dt));
+  guard(() => view(dt));
+  guard(() => renderer.render(scene, camera));
+}
+function simulate(dt) {
 
   const input = {
     x: (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0),
@@ -529,7 +540,7 @@ function frame() {
   const wasState = climber.state;
   const loading = climber.ready === false;
   if (loading) showMsg(climber.loadError ? `Loading failed<small>${climber.loadError}</small>` : 'Loading character…');
-  else if (wasLoading) showMsg('');
+  else if (wasLoading || noStartMsg() !== shownNoStart) showMsg((shownNoStart = noStartMsg()));
   wasLoading = loading;
   climber.setSelected(selected);
   climber.update(dt, input, FRAME_BUDGET);
@@ -544,9 +555,8 @@ function frame() {
     }
   }
 
-  updateHighlights();
-  if (isHall) hallFrame(dt);
-
+}
+function view(dt) {
   // Camera follows the climber (not in the overview of the whole wall, see game.overview)
   if (!overview) {
     const desired = isHall ? climber.hip.clone().add(new THREE.Vector3(0, 0.35, 0))
@@ -577,15 +587,13 @@ function frame() {
   }
   if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').classList.remove('show');
   updateDebug(dt);
-
-  renderer.render(scene, camera);
-  requestAnimationFrame(frame);
 }
 // Test hall per frame: play the fixed moves (next move once nothing is on its way and the body is no longer "thinking"),
 // and report when a hand has the top hold of the problem.
 function hallFrame(dt) {
   if (climber.notice) { toast(climber.notice); climber.notice = ''; }
   if (timesEl?.open) showTimes();
+  showThinking();
   if (auto && climber.ready !== false && !climber.frameJob && !climber.thinking && !LIMBS.some((n) => climber.limbs[n].move)) {
     if ((auto.t -= dt) <= 0) {
       if (auto.i >= auto.beta.length) auto = null;
@@ -645,7 +653,7 @@ async function replayBeta(beta = wall.betaFor(charFile) || (wall.pathFor && wall
 
 // handy for debugging in the console
 window.game = {
-  climber, wall, scene, camera, controls, isHand, replayBeta, charFile, isHall, playBeta, aimCamera,
+  showThinking, frameErrors, climber, wall, scene, camera, controls, isHand, replayBeta, charFile, isHall, playBeta, aimCamera,
   // test hall: choose another problem without reloading (for the measuring tools; see also the select)
   problem: (id) => { wall.setProblem(id); if (probSel) probSel.value = wall.problem.id; restart(); aimCamera(); hallLegend(); return wall.problem; },
   render: () => renderer.render(scene, camera),

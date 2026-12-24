@@ -21,7 +21,7 @@
 //          nudge: [k, first] = a limb in the air may leave its fixed way: k times the numbers v[first …] (m, along side, up, out)
 //          free: 0..1 (feet) = on its way between this hold (0) and hanging free (1): thigh, knee and foot turn from the one to the other (blendLeg)
 //   slots: { lf / rf: [3 indices] } where the numbers of a free leg are (a path of a leg that lets go needs them next to those of the foot on its hold)
-//   look: point the head looks at, or none (head straight on the chest) · carry: [limb, limb] when only two contacts carry (both set by makeProblem)
+//   look: point the head looks at, or none (head straight on the chest) · carry: [limb, limb] or [limb] when only two contacts or one carry (both set by makeProblem)
 //   next: { n, at } joint target (wrist / ankle) of the next hold, or null · obstacles: [{ p, r, own: [limbs that hold it] }] · wall: see stanceCost.js
 //
 // P = the pose format of body/mass.js (toe = the ball of the foot, not always the contact point; + footAx = axes of the feet, on = which point of the sole [forward, inward from
@@ -31,6 +31,8 @@
 //   eyes (EYES), and never beyond the NORM of LIM.neck (turn 60°, up / down 45°, an ellipse in between). lookTo: [point, 0..1] = on its way to a second aim. Neck bone 40 %, head 60 %.
 // TWO CONTACTS (S.carry). Two points cannot resist a moment about the line through them, so the centre of mass has to lie in the vertical plane through
 //   both. A search never hits that by chance: it is SOLVED, the hip bone goes to the nearest place where that holds and every limb reaches. P.off = what is left (m).
+// ONE CONTACT (S.carry with one limb: hanging on one hand). One point resists no moment at all, so the centre of mass has to lie on the vertical line through it (Bretl & Lall 2008).
+//   Solved in the same way, now in both level directions (balanceOnOne).
 //
 // FREE LEG. Its knee swivel, foot turn and heel have no meaning, so those three numbers are: thigh forward (+), knee bent (+, never the other way), thigh outward (+), from hanging straight
 //   down. Down = gravity, forward = the front of the pelvis after the smallest turn that hangs the pelvis upright. No turn of the thigh about its own axis, foot relaxed [assumption].
@@ -424,7 +426,7 @@ export function stancePose(S, v) {
   }
   const place = (x, y) => add(add(add(F.o, mul(F.u, x)), mul(F.v, y)), mul(F.n, v[2]));
   const at = (X) => bodyOn(S, v, T, X, { grip: { ...grip }, wr: { ...wr }, toe: { ...toe }, an: { ...an }, footAx: { ...footAx }, on }, L);
-  const two = S.carry && balanceOnTwo(S, place(v[0], v[1]), at, reach);
+  const two = S.carry && (S.carry.length === 1 ? balanceOnOne : balanceOnTwo)(S, place(v[0], v[1]), at, reach);
   if (two) { const [P, d, off] = two, q = sub(P.X, F.o); P.shift = d; P.off = off; P.xy = [dot(q, F.u), dot(q, F.v)]; return P; }
   const [x, y, gap] = nearestInDiscs(v[0], v[1], discs), P = at(place(x, y));
   P.miss += gap; P.off = 0; P.shift = Math.hypot(x - v[0], y - v[1]); P.xy = [x, y];
@@ -455,6 +457,23 @@ function balanceOnTwo(S, X0, at, reach) {
     q = r;
   }
   return [q.P, q.d, Math.abs(q.g)];
+}
+
+// One carrying contact: the place of the hip bone near X0 where the centre of mass lies on the vertical line through that contact → [P, distance from X0 (m), what is left (m)]. Two unknowns
+// (x, z, level); the height is the one nearest to X0 at which every limb reaches its hold. The centre of mass moves nearly as far as the body, so what is still missing is the next step
+// (about 9 steps). The best try counts: when a loose arm falls to another side the steps may not settle, and then P.off says so and the pose is refused.
+function balanceOnOne(S, X0, at, reach) {
+  const p = S.limbs[S.carry[0]].p, body = BODY.get(S.body.key), roots = reach.map(([end, root, R]) => [sub(sub(end, root), X0), R]); let x = 0, z = 0, best = null;
+  for (let i = 0; i < 25; i++) {
+    let lo = -Infinity, hi = Infinity, gap = 0;
+    for (const [c, R] of roots) { const q = R * R - (x - c[0]) ** 2 - (z - c[2]) ** 2, w = q > 0 ? Math.sqrt(q) : 0; if (q < 0) gap += Math.sqrt(-q); lo = Math.max(lo, c[1] - w); hi = Math.min(hi, c[1] + w); }
+    if (lo > hi) gap += lo - hi;
+    const y = lo > hi ? (lo + hi) / 2 : Math.max(lo, Math.min(hi, 0)), P = at(add(X0, [x, y, z])); P.miss += gap;
+    const com = segmentsOf(body, massPose(P)).com, dx = com[0] - p[0], dz = com[2] - p[2], off = Math.hypot(dx, dz);
+    if (!best || off < best[2]) best = [P, Math.hypot(x, y, z), off]; if (off < ON_LINE) break;
+    x -= dx; z -= dz;
+  }
+  return best;
 }
 
 // A loose limb reaches no further than its own length: its end (and the tip beyond it) comes back along the line to shoulder / hip. → how much was missing (m)

@@ -2,6 +2,7 @@
 // limit is broken. A search with slopes needs that: it looks at how the number changes to find the way back.
 //
 //   steadyJoints(P, body, limits)  joint limits of a limb with a broken joint limit, in place
+//   suddenStep(at, end, names)     how suddenly a joint moves in a finished path, as the game shows it: { jump: m/s, jumpAt } (only reported, never refused; JUMP = above this it shows)
 //   signedReach(P, S)              m: how much every limb falls short (> 0) or how much room is left (< 0), when the hip bone may slide parallel to the wall
 //
 // Where the plain angles jump although the pose hardly changes:
@@ -11,6 +12,20 @@
 import { bounds, LIM } from './anatomy.js';
 
 const D = Math.PI / 180, COS75 = Math.cos(75 * D), ACROSS = 1 - Math.cos(30 * D), SQUARE = Math.sin(10 * D); // where the angles start to count less: outside what is allowed (75° = LIM.hip.abd90) [30° and 10°: assumption]
+// A sudden step: a joint that is faster in one frame of the screen than in the frame before AND the frame after it (m/s more). Whether such a step falls inside one frame or is cut in two is chance, so
+// the same movement is looked at with STARTS different starts of the frames. at(t) = the places of the joints ([x, y, z] each) t seconds after the start. The one measure for the path search
+// (pathSearch.js: the computed pose) and the test in the page (tools/plannedTest.js: the drawn model).
+export const JUMP = 1; // m/s = 1.7 cm in one frame [assumption]
+const RATE = 60, STARTS = 8;
+export const JOINTS = ['lh', 'rh', 'lf', 'rf'].flatMap((n) => (n[1] === 'h' ? ['shoulder', 'elbow', 'wrist'] : ['hip', 'knee', 'ankle']).map((x) => `${n} ${x}`)).concat(['hips', 'head']);
+export function suddenStep(at, end, names = JOINTS) {
+  const out = { jump: 0 };
+  for (let o = 0; o < STARTS; o++) {
+    const steps = []; let last = null; for (let t = o / STARTS / RATE; t < end; t += 1 / RATE) { const now = at(t); if (last) steps.push(now.map((p, j) => len(p, last[j]) * RATE)); last = now; }
+    for (let k = 0; k < steps.length; k++) for (const j of steps[k].keys()) { const d = steps[k][j] - Math.max(steps[k - 1]?.[j] ?? 0, steps[k + 1]?.[j] ?? 0); if (d > out.jump) { out.jump = d; out.jumpAt = `${names[j]} ${Math.round(100 * (k + 1 + o / STARTS) / RATE) / 100} s`; } }
+  }
+  return out;
+}
 const len = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 // x on the turn of the circle where the nearest end of [−lo, hi] is the one it is compared with
 const turned = (x, lo, hi) => { const mid = (hi - lo) / 2; return x - 360 * Math.round((x - mid) / 360); };

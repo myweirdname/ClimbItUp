@@ -2,7 +2,7 @@
 //
 //   const T = await import('./tools/plannedTest.js');
 //   T.all()                          everything below → { ok, red: [...], … }
-//   T.play()                         the fixed moves from start to top, every frame measured on the drawn model
+//   T.play()                         the fixed moves from start to top, every frame measured on the drawn model. `limbs` = feet, wrists and elbows (limbTest.js), information
 //   T.refusals()                     from every rest stance: every limb to every hold; what is refused changes nothing. Without the stance service, so everything that was not computed beforehand is refused
 //   T.stillAllowed()                 the saved stances and paths, judged by the limits of the cost of now (they may come from an older one, plannedMoves.js)
 //   await T.clicks()                 clicking and resetting during a move and while she thinks (with a pretended stance service)
@@ -17,14 +17,15 @@ import { makeSituation, pathSituations } from '../src/situation.js';
 import { makeProblem, COST_VERSION } from '../src/stanceCost.js';
 import { makeMove } from '../src/movePath.js';
 import { task } from '../src/pathPlanner.js';
+import { suddenStep, JUMP, JOINTS } from '../src/pathLimits.js';
+import { tally } from './limbTest.js';
 
 // [allowed]: wall and mat 0 · hold 1.5 cm (HOLD_HIT, stanceCost.js) · joints 0 · model against the computed pose 1 mm · hand and foot on their hold 5 mm · speed of a joint 5 m/s (a reach
 // of 1.2 m in 0.47 s with a minimum-jerk curve: top speed about twice the mean) · jump: a joint in one frame faster than in the frame before AND the frame after, 1 m/s = 1.7 cm [assumption]
-export const LIMITS = { wall: 0.01, mat: 0.01, hold: 1.5, joint: 0.01, mm: 1, contact: 5, speed: 5, jump: 1 };
+export const LIMITS = { wall: 0.01, mat: 0.01, hold: 1.5, joint: 0.01, mm: 1, contact: 5, speed: 5, jump: JUMP };
 const RATE = 60, still = { x: 0, y: 0 }, game = () => window.game, r2 = (x) => Math.round(100 * x) / 100;
 const tidy = (x) => Math.round(x * 1e9) / 1e9; // m: drawing the same stance again gives the same places up to rounding (1e-16, and it does not grow)
 const joints = (c) => ['lh', 'rh', 'lf', 'rf'].flatMap((n) => c.B[n].slice(0, 3).map(wp)).concat([wp(c.B.hips), wp(c.B.head)]);
-const NAMES = LIMBS.flatMap((n) => ['shoulder', 'elbow', 'wrist'].map((x, i) => `${n} ${n[1] === 'h' ? x : ['hip', 'knee', 'ankle'][i]}`)).concat(['hips', 'head']);
 const state = (c) => JSON.stringify([c.phase, c.rest?.key, LIMBS.map((n) => c.limbs[n].hold?.id ?? null), joints(c).map((p) => p.toArray().map(tidy))]);
 const betaOf = () => game().wall.betaFor();
 
@@ -41,24 +42,20 @@ export function measure(c) {
   return out;
 }
 
-// a joint that is faster in one frame than in the frame before AND after it, m/s. Whether a sudden step falls inside one frame or is cut in two is chance, so the same move with 8 other starts of the frames
-function jumpOf(c, starts = 8) {
-  const m = c.move, t0 = m.t, out = { jump: 0 };
-  for (let o = 0; o < starts; o++) {
-    const steps = []; let last = null; for (let t = o / starts / RATE; t < m.end; t += 1 / RATE) { m.t = t; c.draw(); c.updateDerivedRig(1); const now = joints(c); if (last) steps.push(now.map((p, j) => p.distanceTo(last[j]) * RATE)); last = now; }
-    for (let k = 0; k < steps.length; k++) for (const j of steps[k].keys()) { const d = steps[k][j] - Math.max(steps[k - 1]?.[j] ?? 0, steps[k + 1]?.[j] ?? 0); if (d > out.jump) { out.jump = d; out.jumpAt = `${NAMES[j]} ${r2((k + 1 + o / starts) / RATE)} s`; } }
-  }
+// a joint that is faster in one frame than in the frame before AND after it, on the drawn model (the same measure as in the path search: suddenStep)
+function jumpOf(c) {
+  const m = c.move, t0 = m.t, out = suddenStep((t) => { m.t = t; c.draw(); c.updateDerivedRig(1); return joints(c).map((p) => p.toArray()); }, m.end, JOINTS);
   m.t = t0; c.draw(); c.updateDerivedRig(1); return out;
 }
 
 export function play({ from = 0 } = {}) {
-  const { climber: c, wall } = game(), rows = [], red = [], times = [], beta = betaOf(); c.reset(wall.start); const trace = [];
+  const { climber: c, wall } = game(), rows = [], red = [], times = [], beta = betaOf(), body = tally(); c.reset(wall.start); const trace = [];
   let last = joints(c);
   for (const [i, [n, hold]] of beta.entries()) {
     const res = c.startMove(n, hold), row = { move: i + 1, limb: n, to: hold?.displayName, ok: res.ok, reason: res.reason, frames: 0 }; rows.push(row); if (!res.ok) { red.push(`move ${i + 1} refused: ${res.reason}`); break; }
-    row.seconds = r2(c.move.end); const jump = jumpOf(c);
+    row.seconds = r2(c.move.end); const jump = jumpOf(c), standing = ['lf', 'rf'].filter((f) => f !== n && c.limbs[f].hold), up = Object.fromEntries(standing.map((f) => [f, c.grips[c.limbs[f].hold.id].up])); body.start();
     for (let k = 0; k < 40 * RATE; k++) { // (until she stands still again, and one frame of the rest stance after it)
-      const moving = !!c.move, t0 = performance.now(); c.update(1 / RATE, still); times.push(performance.now() - t0); const q = measure(c), now = joints(c); q.speed = Math.max(...now.map((p, j) => p.distanceTo(last[j]) * RATE)); last = now; trace.push(now.map((p) => p.toArray().map(tidy))); row.frames++;
+      const moving = !!c.move, t0 = performance.now(); c.update(1 / RATE, still); times.push(performance.now() - t0); const q = measure(c), now = joints(c); body.add(c.pose0, 1 / RATE, { standing, up, where: `move ${i + 1}, ${r2(row.frames / RATE)} s` }); q.speed = Math.max(...now.map((p, j) => p.distanceTo(last[j]) * RATE)); last = now; trace.push(now.map((p) => p.toArray().map(tidy))); row.frames++;
       for (const k2 of Object.keys(LIMITS)) if (q[k2] > (row[k2] ?? -1)) { row[k2] = q[k2]; if (q[k2 + 'At']) row[k2 + 'At'] = `${q[k2 + 'At']} ${r2(row.frames / RATE)} s`; }
       if (!moving) break;
     }
@@ -66,7 +63,7 @@ export function play({ from = 0 } = {}) {
     for (const [k, x] of Object.entries(LIMITS)) { if (row[k] > x) red.push(`move ${i + 1}: ${k} ${r2(row[k])} ${row[k + 'At'] || ''}`); row[k] = r2(row[k]); }
   }
   const top = LIMBS.some((n) => n[1] === 'h' && c.limbs[n].hold === wall.top); if (!top) red.push('top not reached');
-  times.sort((a, b) => a - b); return { ok: !red.length, red, top, rows, ms: { median: r2(times[times.length >> 1]), p95: r2(times[Math.floor(times.length * 0.95)]), max: r2(times.at(-1)) }, trace: JSON.stringify(trace) };
+  times.sort((a, b) => a - b); return { ok: !red.length, red, top, rows, limbs: body.table(), ms: { median: r2(times[times.length >> 1]), p95: r2(times[Math.floor(times.length * 0.95)]), max: r2(times.at(-1)) }, trace: JSON.stringify(trace) };
 }
 
 export function refusals() {
@@ -97,7 +94,7 @@ export async function clicks() {
     no(!c.startMove(...beta[0]).ok || c.phase !== 'thinks', 'does not think'); run(0.5); no(c.phase !== 'thinks' || c.limbs[beta[0][0]].move, 'moves before the answer is there');
     give(answer); await wait(); c.update(1 / RATE, still); no(c.phase !== 'moves', 'does not go when the answer is there'); c.reset(wall.start);
     c.startMove(...beta[0]); c.reset(wall.start); give(answer); await wait(); run(0.2); no(state(c) !== fresh, 'an answer after a reset still starts a move');
-    c.startMove(...beta[0]); give({ ok: false, why: 'path' }); await wait(); no(c.phase !== 'rest' || c.notice !== "Can't get there from here", 'a "no" is not reported'); run(0.2); no(state(c) !== fresh, 'a "no" changed something');
+    c.startMove(...beta[0]); give({ ok: false, why: 'path' }); await wait(); no(c.phase !== 'rest' || !c.notice.startsWith('Not found from this stance'), 'a "no" is not reported'); run(0.2); no(state(c) !== fresh, 'a "no" changed something');
     c.startMove(...beta[0]); const first = give; c.startMove('lh', wall.holds.find((h) => c.judge('lh', h).ok === null)); first(answer); await wait(); no(c.phase !== 'thinks', 'the replaced question still started a move');
   } finally { M.request = request; M.moves.set(key, answer); c.reset(wall.start); }
   return { ok: !red.length, red };

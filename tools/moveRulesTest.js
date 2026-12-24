@@ -104,6 +104,11 @@ async function rulesTest({ say, info }) {
     const v = await rules.judge(ON, 'rh', 'hi').promise;
     say(q.state === 'unknown' && v.ok && v.drop === 'lf' && rules.service.asked.every((x) => !x.job.situation.limbs.lf), 'out of reach only because of the low foot: that foot comes off');
   }
+  { // a hold on another face of the wall (another route, around a corner): the quick rules only measure lengths, whatever way the hold faces
+    const side = { ...grip('side', 0.6, 2.0), side: [0, 0, -1], out: [1, 0, 0] }, under = { ...grip('roof', 0.2, 2.3), up: [0, 0, 1], out: [0, -1, 0] };
+    const rules = rulesWith(standIn(() => true), gripMap([...Object.values(GRIPS), side, under]));
+    say(rules.quick(ON, 'rh', 'side').state === 'unknown' && rules.quick(ON, 'rh', 'roof').state === 'unknown', 'a hold around a corner or under a roof within reach is not refused at once');
+  }
   { // letting go
     const rules = rulesWith(standIn(() => true)), v = await rules.judge(ON, 'lf', null).promise;
     say(v.ok && v.on.lf === null && rules.service.asked.length === 1 && rules.service.asked[0].job.role === 'rest' && !rules.service.asked[0].job.situation.limbs.lf, 'letting go: a resting stance without that limb');

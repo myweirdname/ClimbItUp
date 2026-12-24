@@ -8,7 +8,7 @@
 //                                 background (freeMoves.js). Without it an unknown move is refused.
 //
 //   rest   = { key, on, ok, v: [17], cost, … }                   key = situationKey: cost version, variant, body, wall, holds
-//   answer = { ok: true, limb, from, to, keyR, keyG, path: { C, spans }, frames, time: [s], end: rest }    end = the rest stance after it, exactly where the path ends
+//   answer = { ok: true, limb, from, to, keyR, keyG, path: { C, spans, more }, frames, time: [s], end: rest }    end = the rest stance after it, exactly where the path ends
 //          | { ok: false, why: 'stance' | 'path' | 'loose limb', blocked }
 //   A move only counts from exactly the stance it was computed for: its path starts there.
 //   version (of a rest and an answer) = the cost version it was computed with, undefined = the one of now. A set of an older cost still plays: wall, holds, body and variant have to be
@@ -22,11 +22,12 @@ export class SavedMoves {
       r.version = s.version; if (!r.ok) continue;
       if (!this.rests.has(r.key)) this.rests.set(r.key, r);
       const m = s.moves[k]; if (!m || m.ok === null) continue; // (not computed yet)
-      const { ok, why, blocked, limb, from, to, keyR, keyG, C, spans, time } = m;
-      this.moves.set(moveName(r, limb, to), ok ? { ok, version: s.version, limb, from, to, keyR, keyG, path: { C, spans }, frames: s.frames, time, end: s.rests[k + 1] } : { ok: false, why, blocked });
+      const { ok, why, blocked, limb, from, to, keyR, keyG, C, spans, more, time } = m;
+      this.moves.set(moveName(r, limb, to), ok ? { ok, version: s.version, limb, from, to, keyR, keyG, path: { C, spans, more }, frames: s.frames, time, end: s.rests[k + 1] } : { ok: false, why, blocked });
     }
   }
-  start(on) { for (const r of this.rests.values()) if (Object.keys(on).every((n) => r.on[n] === on[n])) return r; return null; }
+  // belongs(rest): made for this wall, body and stance frame. The same holds can have a stance of another frame too (climbed to from another problem): that one is no start here
+  start(on, belongs = null) { let other = null; for (const r of this.rests.values()) if (Object.keys(on).every((n) => r.on[n] === on[n])) { if (!belongs || belongs(r)) return r; other ||= r; } return other; }
   get(rest, limb, hold) { return this.moves.get(moveName(rest, limb, hold)) || null; }
 }
 

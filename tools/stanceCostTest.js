@@ -3,6 +3,7 @@
 //   Node:     node --import <loader with a stub for 'three'> tools/stanceCostTest.js
 //             The checks need the research prototype and its stances (not in the repository): environment variables CLIMB_PROTO (folder) and
 //             CLIMB_MINIMA (json file).
+//             Runs strengthTest.js too. Exit code 1 = red, 2 = nothing red but the prototype is missing.
 //   Browser:  S = await import('/tools/stanceCostTest.js'); await S.inGame()   = the same body as the game (torso, angles, situationOf)
 //             K.compare(3, { solver: S.solver('balance'), port: null })          = smoke test with the real search on a real situation
 import { panel, skeleton } from './staticsTest.js';
@@ -73,11 +74,11 @@ const jitter = (v, scale, R, s) => v.map((x, i) => x + s * scale[i] * R.g());
 
 // The cost put together here a second time from its parts (one flat panel, no neck). OLD = the parts the prototype had: foot friction 1.0, elbow extension of strength.js, first
 // choice of shoulder axes, no tilt of the foot; NEW = those of stanceCost.js (S = the situation of the problem: with the room for the shoe)
-const OLD = { mu: MU.foot, strength: strengthOf, shoulder: 'ball', tilt: 0 }, NEW = { mu: FOOT_GRIP, strength: strengthFor, shoulder: 'swing', tilt: 1 };
+const OLD = { mu: MU.foot, strength: strengthOf, shoulder: 'ball', tilt: 0, muscle: (s, P) => ({ ...s, trunk: { ...s.trunk, ext: s.trunk.ext / backFactor(P.ang.spine.flex) } }) }, NEW = { mu: FOOT_GRIP, strength: strengthFor, shoulder: 'swing', tilt: 1 };
 export function assembled(S, v, role, passive, how) {
   const body = BODIES[S.body.key], P = stancePose(S, v), W = body.mass * G, strength = how.strength(body), load = LIMBS.filter((n) => S.limbs[n] && !(role !== 'rest' && n === S.next.n));
   const C = load.map((n) => { const c = S.limbs[n]; return n[1] === 'h' ? { limb: n, p: c.p, n: holdNormal(c), t1: c.side, mu: MU.hand, fmax: c.fmax * W } : { limb: n, p: c.p, n: c.up, t1: c.side, mu: how.mu }; });
-  const F = solveForces(body, massPose(P), C, { passive: passive === 'balance' ? { legs: 1, assumed: 1 } : false, curves: true, strength, shoulder: how.shoulder }); if (!F.ok) return null;
+  const F = solveForces(body, massPose(P), C, { passive: passive === 'balance' ? { legs: 1, assumed: 1 } : false, curves: true, strength: how.muscle ? how.muscle(strength, P) : strength, shoulder: how.shoulder }); if (!F.ok) return null;
   const m = passive === 'penalty' && passiveMoments(body, P, { strength, scale: { legs: 1, assumed: 1, costs: true } });
   return F.effort + (m ? m.discomfort + m.moments.reduce((s, q) => s + (q.m / q.max) ** 2, 0) : F.discomfort) + how.tilt * ['lf', 'rf'].filter((n) => P.ang[n]).reduce((s, n) => s + genericShare(P.ang[n].inv, FOOT_TILT.inv) ** 2 + genericShare(-P.ang[n].inv, FOOT_TILT.ev) ** 2, 0) + 1e-4 * (Math.min(1, P.shift) / 0.06) ** 2;
 }
@@ -109,11 +110,27 @@ const ADDED = (q) => /^own |shoe wall$|foot tilt|elbow end$|^twist of a hollow b
 const GONE = ['knees', 'lh elbow torso', 'rh elbow torso']; // limits of the prototype that selfLimits replaces ('own …', see selfTest)
 
 // b. cost against the prototype: poses around the known minima (inside the limits) and anywhere (limits)
+// The prototype has the trunk and the elbow of before step1-5.1. To compare its cost as a number, both sides get the same ones here: the prototype the measured trunk (its list of passive moments
+// is an input), written out a second time, and our side the prototype's strength
+// of a hollow back (OLD.muscle). The strength of an elbow bent beyond 120° also changed: those poses are only asked whether they are allowed.
+const MCGILL = { flex: [2, 0.29, 16, 1.34], ext: [2, 0.17, 22, 0.86], lat: [2, 0.32, 20, 2.16], rot: [2, 0.13, 24, 0.64] }; // stiffness at the first and last measured angle: degrees, N·m/°
+const stiff = (d, x) => { const [x0, k0, x1, k1] = MCGILL[d], b = Math.log(k1 / k0) / (x1 - x0), a = k0 * Math.exp(-b * x0); return x > 0 ? (a / b) * (Math.exp(b * x) - 1) : 0; };
+const share = (x, [norm0, extreme]) => 0.1 * 4 ** ((x - norm0) / (extreme - norm0));
+function withTrunk(pas, P, S, carries) {
+  const { flex, lat, rot } = P.ang.spine, E = LIM.spine, x = -flex, held = upTo(x, 22), hollow = carries ? stiff('ext', x) : stiff('ext', held) + (share(x, E.ext) - share(held, E.ext)) * S.trunk.ext;
+  const m = { flex: hollow - stiff('flex', flex), lat: stiff('lat', -lat) - stiff('lat', lat), rot: stiff('rot', rot) - stiff('rot', -rot) }, max = { flex: m.flex < 0 ? S.trunk.flex : S.trunk.ext, lat: S.trunk.lat, rot: S.trunk.rot };
+  const elbow = ['lh', 'rh'].filter((n) => P.ang[n]).reduce((s, n) => s + elbowShare(P.ang[n].eflex) ** 2 - share(P.ang[n].eflex, LIM.elbow.flex) ** 2, 0);
+  return { c: [...pas.c.filter(([j]) => j !== 'trunk'), ...['flex', 'lat', 'rot'].map((k) => ['trunk', k, m[k], max[k]])], extra: pas.extra - share(rot, E.rot) ** 2 - share(-rot, E.rot) ** 2 + elbow };
+}
 export function againstProto(L, cases, prob, minima) {
-  const out = { poses: 0, cost: 0, parts: 0, disagree: 0, noForces: 0, outside: 0, folded: 0, limit: 0, names: new Set() }, R = makeRng(5);
+  const out = { poses: 0, compared: 0, cost: 0, parts: 0, disagree: 0, noForces: 0, outside: 0, folded: 0, limit: 0, names: new Set() }, R = makeRng(5);
   for (const passive of ['balance', 'penalty']) cases.forEach((cs, ci) => {
     const { pb, S, ours, role } = pairOf(L, prob(...cs), passive);
-    const protoCost = (v) => { const e = L.evalFull(pb, v); return { ...e, c: e.c + (e.r ? 1e-4 * (Math.min(1, e.P.shift) / 0.06) ** 2 : 0) }; };
+    const S0 = strengthOf(BODIES[S.body.key]), carries = passive === 'balance';
+    const protoCost = (v) => {
+      const e = L.evalFull(pb, v); if (!e.r) return e; const pas = withTrunk(L.passiveOf(e.P, pb), e.P, S0, carries), r = L.fast(pb, e.P, carries ? pas.c : null); if (!r.ok) return { ...e, r: null };
+      return { ...e, r, c: r.effort + pas.extra + (carries ? 0 : pas.c.reduce((s, [, , m, most]) => s + (m / most) ** 2, 0)) + 1e-4 * (Math.min(1, e.P.shift) / 0.06) ** 2 };
+    };
     for (let k = 0, tr = 0; k < 8 && tr < 4000; tr++) {
       // the prototype slides to the holds limb by limb (depends on their order): it gets the place that we found, without a slide of its own
       const v = jitter(minima[ci].v, ours.scale, R, 0.02 + 0.3 * R.u()), [x, y] = stancePose(S, v).xy, w = [x, y, ...v.slice(2)], b = protoCost(w), raw = new Map(); L.violation(pb, b.P || L.pose(pb, w), null, raw);
@@ -122,7 +139,8 @@ export function againstProto(L, cases, prob, minima) {
       if ((a != null) !== !!b.r) { out.disagree++; continue; }
       if (at) out.parts = Math.max(out.parts, Math.abs(ours.eval(at).cost / assembled(ours.situation, at, role, passive, NEW) - 1)); // (makeProblem puts the new parts together in the same way)
       if (a == null) continue;
-      k++; out.poses++; out.cost = Math.max(out.cost, Math.abs(a / b.c - 1));
+      k++; out.poses++; if (['lh', 'rh'].some((n) => b.P.ang[n]?.eflex > 120)) continue;
+      out.compared++; out.cost = Math.max(out.cost, Math.abs(a / b.c - 1));
     }
     for (let k = 0; k < 150; k++) { // any pose: every limit the prototype has, with the same number
       let v = L.start(pb, R); const p0 = stancePose(S, v); if (p0.miss > 1e-7) continue; // (no place where every limb reaches: each its own "least bad" place)
@@ -323,9 +341,16 @@ const lerpAt = (a, b, p) => { const ab = sub(b, a); return add(a, mul(ab, dot(su
 export async function prototypeParts() {
   try { const { pathToFileURL } = await import('node:url'), part = (f) => import(pathToFileURL(`${process.env.CLIMB_PROTO}/${f}`).href); return { L: await part('lib.mjs'), ...(await part('b.mjs')), ...(await part('c.mjs')) }; } catch (e) { console.log(String(e)); return null; }
 }
+// strengths, hand calculations and reference costs (strengthTest.js), in a process of its own: it brings its own stand-in for three.js
+async function strengthLines(say) {
+  const { spawnSync } = await import('node:child_process'), { fileURLToPath } = await import('node:url'), r = spawnSync(process.execPath, ['--no-deprecation', fileURLToPath(new URL('./strengthTest.js', import.meta.url))], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  say(r.status === 0, `strengthTest.js:\n${(r.stdout + r.stderr).trimEnd()}`);
+}
 async function main() {
-  const say = (ok, s) => console.log((ok ? 'ok   ' : 'RED  ') + s), X = await prototypeParts();
-  if (!X) { console.log('prototype not found: nothing to compare with'); return; }
+  // exit code: 1 = something is red · 2 = nothing red, but the prototype was not there, so most was not checked
+  const say = (ok, s) => { if (!ok) process.exitCode = 1; console.log((ok ? 'ok   ' : 'RED  ') + s); }, X = await prototypeParts();
+  await strengthLines(say);
+  if (!X) { console.log('NOT CHECKED: prototype not found, nothing to compare with'); process.exitCode ||= 2; return; }
   const fs = (await import('node:fs')).default, minima = JSON.parse(fs.readFileSync(process.env.CLIMB_MINIMA)).design;
   const a = anglesTest(X.L.REF); say(a.max <= 1e-6, `angles = game: ${a.cases} cases, largest difference ${a.max.toExponential(1)}°`);
   const g = rangeTest(pairOf(X.L, X.prob(...X.CASES[0]), 'measured').S);
@@ -333,8 +358,7 @@ async function main() {
   const z = endsTest(BODIES['ErikaArcher.glb']); say(z.graves < 1e-9 && z.round < 1e-9 && z.elbow < 1e-9 && z.jump < 0.01 && z.hollow < 1e-9, `hollow back and closed elbow: strength on the measured line (${z.graves.toExponential(1)}), a round back no stronger (${z.round.toExponential(1)}), elbow 0.75 at 130° and nothing left at 149° (${z.elbow.toExponential(1)}), largest step per 0.01° ${z.jump.toExponential(1)}, beyond 22° hollow the general curve (${z.hollow.toExponential(1)})`);
   const b = againstProto(X.L, X.CASES, X.prob, minima);
   say(b.parts < 1e-9, `cost = its parts put together again: largest difference ${(b.parts * 100).toExponential(1)} %`);
-  // information since the measured trunk and the bent elbow (step1-5.1): the prototype has the old ones. With those two put back in a copy: 1.8e-2 %
-  say(b.poses >= 100 && !b.disagree, `[difference = trunk and elbow on purpose] cost with the old parts = prototype: ${b.poses} poses, largest difference ${(b.cost * 100).toExponential(1)} %, ${b.disagree} disagree about allowed`);
+  say(b.poses >= 100 && b.compared >= 40 && !b.disagree && b.cost < 1e-3, `cost with the old parts = prototype with the measured trunk: ${b.compared} poses with elbows up to 120°, largest difference ${(b.cost * 100).toExponential(1)} %; ${b.poses} poses, ${b.disagree} disagree about allowed`);
   say(b.limit < 1e-5 && b.outside > 300 && /* the prototype stops sliding at 1e-7 m = 1e-5 in its miss limit */ !b.names.length, `limits = prototype (without ${GONE.join(', ')}; ours without 'own …', shoe and tilt of the foot): ${b.outside} poses (${b.folded} fully folded ones left out), largest difference ${b.limit.toExponential(1)} ${b.names.join('; ')}`);
   const R = makeRng(21), list = X.CASES.flatMap((cs, ci) => { const { S, role, ours } = pairOf(X.L, X.prob(...cs), 'balance'); return [0, 0.05, 0.1, 0.2, 0.3].map((s) => ({ S, role, v: jitter(minima[ci].v, ours.scale, R, s) })); });
   { // also: one hand free, no feet, and holds in the way

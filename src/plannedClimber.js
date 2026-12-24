@@ -8,6 +8,10 @@
 //   A click while she moves is the NEXT move: judged at once from the stance she is going to, started when she is there. A new click replaces the one that waits.
 // A MOVE   is allowed when it is known to be possible. Refused: nothing changes, she stays where she is. "Too far" is certain (lengthOk); "can't find" is what the whole search did
 //   not find, which is no proof. When she can only hold it with a foot off, that foot comes off first (answer.steps: two movements in a row), with a notice. A hand never does.
+//   A second click on the hold she is thinking about changes nothing. Any hold of the hall can be chosen, of whatever route (a bouldering hall: climbing sideways is the point).
+//   A misclick costs nothing: stopThinking() drops the computation, another click replaces it. thinkingAbout = what she is computing now, for the screen.
+// NO START  a problem without a computed start stance: she stands on the pad in front of it, noStart says why, no move is accepted.
+//   While a start is being worked out (moves.first) noStart says so, and she steps onto the wall when it is there; choosing another problem stops it.
 // AHEAD    from the moment a move begins, likely next moves from the stance she is going to are computed in the background (freeMoves.js).
 // Stamina and falling are off in the hall.
 import * as THREE from 'three';
@@ -15,7 +19,7 @@ import { RigClimber } from './rigClimber.js';
 import { Climber } from './climber.js';
 import { LIMBS, isHand, contactPoint } from './rules.js';
 import { PAIR } from './util.js';
-import { wp, wristTarget } from './rig.js';
+import { wp, wristTarget, rotateWorld } from './rig.js';
 import { wall } from './wallShape.js';
 import { bodyData, gripsOf, frameData, makeSituation, pathSituations, situationKey, wallKey } from './situation.js';
 import { makeProblem } from './stanceCost.js';
@@ -23,8 +27,11 @@ import { makeMove, frames, poseAt } from './movePath.js';
 import { drawPose, gripsAt } from './poseRig.js';
 
 const SAY = { far: 'Too far from your other holds', unknown: 'Not computed yet', stance: "Can't find a way to hold that", path: "Can't get there from here", 'loose limb': 'Letting go of a hold is not possible yet',
-  old: 'The saved moves do not belong to this version', think: 'Thinking…', foot: 'Foot comes off first' };
+  old: 'The saved moves do not belong to this version', start: 'No computed start for this problem yet', starting: 'Working out how to start…', stopped: 'Stopped thinking', tried: 'Not found from this stance', failed: 'Computing this move failed – click again to retry', think: 'Thinking…', foot: 'Foot comes off first' };
 const NEAR_WALL = 0.1; // m: the hip bone is never nearer to the wall (as the cheap rules study) [assumption]
+const STAND_OFF = 0.8; // m in front of the foremost start hold: where she stands on the pad when there is no computed start [assumption]
+const BRIGHT = [0.55, 0.8], WEAK = [0.18, 0.3]; // light of a hold, and when it is pointed at [assumption: chosen by eye from screenshots]
+const ARM_OUT = 0.15;  // sideways share of the direction of a hanging arm, to keep it beside the hips [assumption]
 const V = (a) => new THREE.Vector3(...a);
 
 export class PlannedClimber extends RigClimber {
@@ -33,10 +40,10 @@ export class PlannedClimber extends RigClimber {
   constructor(scene, file, { moves, holds, floor, groups = {} }) {
     super(scene, file);
     this.ownRules = true; // testMode.js: nothing is allowed that this class refuses
-    Object.assign(this, { moves, floor, byId: new Map(holds.map((h) => [h.id, h])), wallHolds: holds, groups, rest: null, move: null, next: null, queue: [], notice: '' });
+    Object.assign(this, { moves, floor, byId: new Map(holds.map((h) => [h.id, h])), wallHolds: holds, groups, noStart: '', turn0: null, rest: null, move: null, next: null, queue: [], notice: '' });
   }
   get phase() { return this.move ? 'moves' : this.next ? 'thinks' : 'rest'; }
-  get thinking() { return this.phase === 'thinks'; }
+  get thinking() { return this.phase === 'thinks' || !!this.starting; }
 
   // ---- situations: from the holds only ----
   options() { return { frame: this.frame0, floor: this.floor }; }
@@ -45,32 +52,61 @@ export class PlannedClimber extends RigClimber {
 
   reset(start) {
     if (!this.ready) { this.pendingStart = start; return; }
+    this.starting?.cancel(); this.starting = null;
     Climber.prototype.reset.call(this, start); // holds, stance frame
     if (!this.data) { this.data = bodyData(this); this.grips = gripsOf(this.wallHolds, this.data.foot); this.wallId = wallKey(wall.shape); }
     this.frame0 = frameData(this.standF); this.reachable = new Map(); this.move = this.next = null; this.queue = []; this.stand = null;
     this.moves.open?.({ body: this.data, grips: this.grips, frame: this.frame0, floor: this.floor, shape: wall.shape, wallId: this.wallId, groups: this.groups });
-    this.mixer.stopAllAction(); this.dqs.on = this.fix.dqs;
-    const on = Object.fromEntries(LIMBS.map((n) => [n, start[n] ? start[n].id : null])), rest = this.moves.start(on), old = rest && this.key(makeSituation(this.data, this.grips, on, this.options()), 'rest', rest.version) !== rest.key;
-    this.rest = old ? null : rest; this.character.visible = !!this.rest; // (without a computed stance there is nothing true to draw)
-    if (!this.rest) { this.notice = old ? SAY.old : 'No computed start for this problem yet'; return; }
+    this.mixer.stopAllAction(); this.dqs.on = this.fix.dqs; this.turn0 ||= this.character.quaternion.clone(); // (as loaded: facing the wall)
+    const on = Object.fromEntries(LIMBS.map((n) => [n, start[n] ? start[n].id : null])), S0 = makeSituation(this.data, this.grips, on, this.options()), belongs = (r) => this.key(S0, 'rest', r.version) === r.key, rest = this.moves.start(on, belongs), old = rest && !belongs(rest) && !this.moves.first;
+    this.rest = rest && belongs(rest) ? rest : null; this.noStart = this.rest ? '' : old ? SAY.old : SAY.start; this.character.visible = true;
+    if (!this.rest) { this.standOnPad(start); if (!old && this.moves.first) this.workOutStart(start, on); else this.notice = this.noStart; return; }
     this.stand = this.poseOf(this.rest); this.draw(); this.updateDerivedRig(1); this.comVel.set(0, 0, 0); this.moves.ahead?.(this.rest);
   }
 
+  workOutStart(start, on) {
+    const q = this.starting = this.moves.first(on), mine = (then) => (a) => { if (this.starting !== q) return; this.starting = null; then(a); }; q.since = performance.now(); this.noStart = SAY.starting;
+    q.promise.then(mine((a) => { if (a?.ok) this.reset(start); else this.notice = this.noStart = SAY.start; }), mine((e) => { console.error(e); this.notice = this.noStart = SAY.start; }));
+  }
+
+  // Without a computed stance on the holds there is nothing true to draw ON them: she stands on the crash pad and looks at the problem, arms hanging
+  standOnPad(start) {
+    const at = LIMBS.filter((n) => start[n]).map((n) => contactPoint(start[n], n)), B = this.B;
+    for (const [b, q] of [...B.torso, ...B.bind]) b.quaternion.copy(q); // T-pose
+    for (const n of ['lh', 'rh']) for (const ch of B[n + 'Grip']?.chains || []) ch.bones.forEach((b, i) => b.quaternion.copy(ch.base[i]));
+    this.character.quaternion.copy(this.turn0);
+    this.character.position.set(at.reduce((s, p) => s + p.x, 0) / at.length, this.floor, Math.max(...at.map((p) => p.z)) + STAND_OFF);
+    this.character.updateMatrixWorld(true);
+    for (const n of ['lh', 'rh']) {
+      const [up, low] = B[n], d = wp(low).sub(wp(up)).normalize();
+      rotateWorld(up, new THREE.Quaternion().setFromUnitVectors(d, new THREE.Vector3(Math.sign(d.x) * ARM_OUT, -1, 0).normalize()));
+    }
+    for (const n of LIMBS) { const l = this.limbs[n]; l.hold = null; l.move = null; }
+    this.pose0 = this.stand = null; this.marker.visible = false;
+    this.hip.copy(wp(B.hips)); this.com.copy(this.hip).add(this.comOffset()); this.comVel.set(0, 0, 0);
+    for (const n of LIMBS) this.limbs[n].pos.copy(wp(B[n][2]));
+  }
+
   // ---- what is allowed ----
-  // The stance the next move starts from, and what is known about a move from there: { ok, reason, answer } (ok null = not known)
+  // The stance the next move starts from, and what is known about a move from there: { ok, reason, answer, tried }. ok true = computed, it can be done · false = certain that it cannot (too far, common
+  // sense) · null = not known. tried = the whole search has looked from exactly this stance (its numbers are in the name of the answer, plannedMoves.js) and found nothing: no proof
   get base() { return this.queue.length ? this.queue.at(-1).end : this.move ? this.move.answer.end : this.rest; }
   judge(n, hold) {
-    const from = this.base; if (!from) return { ok: false, reason: SAY.unknown }; if (!hold) return { ok: false, reason: SAY['loose limb'] };
+    const from = this.base; if (!from) return { ok: false, reason: this.noStart || SAY.unknown }; if (!hold) return { ok: false, reason: SAY['loose limb'] };
     if (from.on[n] === hold.id) return { ok: false, reason: 'Already on that hold' };
     for (const q of LIMBS) if (q !== n && from.on[q] === hold.id && isHand(q) !== isHand(n)) return { ok: false, reason: isHand(q) ? 'Your hand is there' : 'Your foot is there' };
-    const answer = this.moves.get(from, n, hold.id); if (answer) return answer.ok ? { ok: true, answer } : { ok: false, answer, reason: this.whyNot(answer) };
-    if (this.moves.quick) { const q = this.moves.quick(from.on, n, hold.id); return q.state === 'no' ? { ok: false, reason: q.text } : { ok: null, reason: SAY.unknown }; }
-    return this.lengthOk(from, n, hold.id) ? { ok: null, reason: SAY.unknown } : { ok: false, reason: SAY.far };
+    const answer = this.moves.get(from, n, hold.id); if (answer) return answer.ok ? { ok: true, answer } : { ok: answer.why === 'loose limb' ? false : null, tried: true, answer, reason: this.whyNot(answer) };
+    const open = { ok: null, reason: SAY.unknown };
+    if (this.moves.quick) { const q = this.moves.quick(from.on, n, hold.id); return q.state === 'no' ? { ok: false, reason: q.text } : open; }
+    return this.lengthOk(from, n, hold.id) ? open : { ok: false, reason: SAY.far };
   }
-  whyNot({ why, text, blocked }) { if (text) return text; const what = why === 'stance' && [...new Set((blocked || []).flatMap(([, list]) => (list || []).slice(0, 1).map((q) => (Array.isArray(q) ? q[0] : q))))].filter((q) => typeof q === 'string'); return SAY[why] + (what?.length ? ` (${what.join(', ')})` : ''); }
-  check(n, hold) { const j = this.judge(n, hold); return { ok: j.ok === true || (j.ok === null && !!this.moves.request), reason: j.reason || '' }; }
+  whyNot({ why, text, blocked }) {
+    const words = text ? /\((.*)\)$/.exec(text)?.[1] : why === 'stance' && [...new Set((blocked || []).flatMap(([, list]) => (list || []).slice(0, 1).map((q) => (Array.isArray(q) ? q[0] : q))))].filter((q) => typeof q === 'string').join(', ');
+    return why === 'stance' || why === 'path' ? SAY.tried + (words ? ` (${words})` : why === 'path' ? ' (no way to get there)' : '') : text || SAY[why];
+  }
+  check(n, hold) { const j = this.judge(n, hold); return { ok: j.ok === true || (j.ok === null && !j.tried && !!this.moves.request), reason: j.reason || '' }; }
   // A limb for a hold when none is chosen: first one that is known to be able to
-  autoPick(hold) { const known = LIMBS.filter((n) => this.judge(n, hold).ok === true); return known.length ? known.sort((a, b) => this.rootPos(a).distanceTo(hold.pos) - this.rootPos(b).distanceTo(hold.pos))[0] : super.autoPick(hold); }
+  autoPick(hold) { if (this.asking(hold)) return this.next.limb; const known = LIMBS.filter((n) => this.judge(n, hold).ok === true); return known.length ? known.sort((a, b) => this.rootPos(a).distanceTo(hold.pos) - this.rootPos(b).distanceTo(hold.pos))[0] : super.autoPick(hold); }
   // Is there any place of the hip bone from which every limb can reach its hold, stretched out? If not, no stance exists: that is certain. (nearest point of balls and planes by
   // projecting in turn; a ball = longest line from the hip bone to the wrist, or to the ball of the foot)
   lengthOk(from, n, id) {
@@ -81,26 +117,33 @@ export class PlannedClimber extends RigClimber {
     for (let k = 0; k < 400 && !ok; k++) { let gap = 0; for (const b of balls) { const l = p.distanceTo(b.c); if (l > b.r) { gap = Math.max(gap, l - b.r); p.lerpVectors(b.c, p.clone(), b.r / l); } } const s = N.dot(p) - d; if (s < 0) { gap = Math.max(gap, -s); p.addScaledVector(N, -s); } ok = gap < 1e-4; }
     this.reachable.set(key, ok); return ok;
   }
-  // Colour of a hold (main.js): white = possible, weak white = not computed, blinking = being computed, red = no. limb = the chosen limb or null
+  // Colour of a hold (main.js): bright = certainly possible (computed) · weak = not known, may be tried (also when the search found nothing from this stance: no proof) · blinking = being computed ·
+  // no light, and red when pointed at = certainly impossible. limb = the chosen limb or null
   tint(limb, hold, hovered) {
-    if (this.thinking && this.next.hold === hold) return { ok: true, light: 0.35 + 0.35 * Math.sin(performance.now() / 150) };
+    if (this.next && this.thinking && this.next.hold === hold) return { ok: true, light: 0.35 + 0.35 * Math.sin(performance.now() / 150) };
     if (!this.base || (!limb && !hovered)) return null;
     const all = (limb ? [limb] : LIMBS).map((n) => this.judge(n, hold).ok);
-    if (all.includes(true)) return { ok: true, light: hovered ? 0.6 : 0.35 }; if (all.includes(null)) return { ok: true, light: hovered ? 0.2 : 0.08 };
+    if (all.includes(true)) return { ok: true, light: hovered ? BRIGHT[1] : BRIGHT[0] }; if (all.includes(null)) return { ok: true, light: hovered ? WEAK[1] : WEAK[0] };
     return hovered ? { ok: false, light: 0.9 } : null;
   }
 
   // ---- moves ----
+  asking(hold) { return !!hold && !!this.next && !this.next.answer && this.next.hold === hold; } // being computed for this hold
   startMove(n, hold) {
+    if (this.asking(hold) && this.next.limb === n) return { ok: true }; // the same click again: the computation goes on
     const j = this.judge(n, hold), { request } = this.moves;
-    if (j.ok === false || (j.ok === null && !request)) return { ok: false, reason: j.reason };
+    if (j.ok === false || j.tried && !j.ok || (j.ok === null && !request)) return { ok: false, reason: j.reason }; // (tried: the same search from the same stance gives the same answer)
     this.moves.cancel?.(); const q = this.next = { limb: n, hold, answer: j.answer || null };
     if (!q.answer) request(this.base, n, hold.id).then((a) => { // (null: stopped · another click or a reset has replaced it meanwhile: the answer is not used)
-      if (this.next !== q) return; if (a?.ok) q.answer = a; else { this.next = null; this.notice = a ? this.whyNot(a) : SAY.unknown; }
-    }, (e) => { console.error(e); if (this.next === q) { this.next = null; this.notice = SAY.unknown; } });
+      if (this.next !== q) return; if (a?.ok) q.answer = a; else { this.next = null; this.notice = a ? this.whyNot(a) : SAY.unknown; this.moves.ahead?.(this.base); }
+    }, (e) => { console.error(e); if (this.next === q) { this.next = null; this.notice = SAY.failed; } });
     if (this.move && q.answer) this.notice = 'Next move chosen'; else if (!this.move && q.answer) this.begin();
     return { ok: true };
   }
+  // The computation that is running now, or null: { limb, hold, text }. It can be the next move while she is still moving
+  get thinkingAbout() { const q = this.next; return q && !q.answer ? { limb: q.limb, hold: q.hold, text: this.moves.thought?.() || SAY.think } : null; }
+  // Stops it: nothing changes, she stays where she is (a movement that is on its way goes on). false = there was nothing to stop
+  stopThinking() { if (!this.thinkingAbout) return false; this.next = null; this.moves.cancel?.(); this.notice = SAY.stopped; if (this.base) this.moves.ahead?.(this.base); return true; }
   begin() {
     const { answer } = this.next; this.next = null; this.queue = answer.steps?.slice() || [answer]; if (answer.drop) this.notice = SAY.foot;
     if (!this.step()) { this.queue = []; this.notice = SAY.old; return; }
@@ -123,10 +166,11 @@ export class PlannedClimber extends RigClimber {
 
   // ---- per frame ----
   update(dt) {
+    if (this.starting) this.noStart = `${SAY.starting} ${Math.floor((performance.now() - this.starting.since) / 1000)} s`;
     if (!(dt > 0) || !this.ready || !this.rest) return;
     if (this.move && (this.move.t += dt) >= this.move.end) this.arrive();
     if (!this.move && this.queue.length) this.step();
-    if (!this.move && this.next) { if (this.next.answer) this.begin(); else this.notice = this.moves.thought?.() || SAY.think; }
+    if (!this.move && this.next?.answer) this.begin();
     this.draw(); this.updateDerivedRig(dt); this.updateStamina(dt); this.updateMarker();
   }
   draw() {

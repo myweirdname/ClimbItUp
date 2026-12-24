@@ -36,8 +36,9 @@ if (NODE) {
   registerHooks({ resolve: (spec, ctx, next) => (spec === 'three' || spec.startsWith('https://cdn.jsdelivr.net/npm/three@') ? { url, shortCircuit: true } : next(spec, ctx)) });
 }
 const THREE = await import('three');
-const { makeSituation, moveSituations, situationKey, wallKey, reachOf, gripsOf, bodyData, frameData, frameOfStart } = await import('../src/situation.js');
+const { makeSituation, moveSituations, hangSituation, situationKey, wallKey, reachOf, gripsOf, bodyData, frameData, frameOfStart } = await import('../src/situation.js');
 const { wall, withFloor, planeShape } = await import('../src/wallShape.js');
+const { SHOE } = await import('../src/thickness.js');
 const { unionShape } = await import('../src/hall/hallShape.js');
 const { makeProblem, COST_VERSION } = await import('../src/stanceCost.js');
 
@@ -87,6 +88,12 @@ function keysTest(say) {
   say(R.next.n === 'rh' && diff(R.next, G.next) === 0 && diff(R.obstacles.map((h) => h.p), G.obstacles.map((h) => h.p)) === 0, 'R and G: same next, same holds in the way');
   say(key(R, 'R') !== key(G, 'G') && key(R, 'R') !== key(S) && key(S) !== situationKey(S, { wall: 'w2' }) && key(S) !== situationKey(S, { wall: 'w1', passive: 'penalty' })
     && key(S) !== situationKey(S, { wall: 'w1', version: 'x' }) && key(S) !== key(makeSituation(body, grips, on, { frame })), 'key differs by role, wall, variant, version, pad');
+  { // another shoe = another key (the shoe decides where a foot can stand); with the shoe of the saved sets the key has no extra part, so those still fit
+    const erika = () => makeSituation({ ...body, key: 'ErikaArcher.glb' }, grips, on, opts), shoe = SHOE['ErikaArcher.glb'], was = shoe.pitch, before = key(erika());
+    shoe.pitch = was + 1; const after = key(erika()); shoe.pitch = was;
+    say(before !== after && key(erika()) === before, 'key differs with another shape of the shoe');
+    say(!before.split('|')[3].includes('+'), 'the shoe of the saved sets adds nothing to the key (a changed SHOE needs the sets computed again)');
+  }
   say(S.obstacles.length === 5 && S.obstacles.every((h) => h.p[1] < 5), `holds out of reach (${reachOf(body).toFixed(2)} m) are left out`);
   say(S.obstacles.find((h) => h.p[0] === -0.3).own.join() === 'lh', 'own hold of a limb is marked');
   // two hands on one hold: each its half; in G the partner stays where it was
@@ -97,6 +104,8 @@ function keysTest(say) {
   // letting go
   const off = moveSituations(body, grips, on, { n: 'lf', hold: null }, opts);
   say(off.R.next === null && off.G === null && !makeSituation(body, grips, { ...on, lf: null }, opts).limbs.lf, 'a limb that lets go: no G; absent = free');
+  const two = { lh: 'a', rh: 'b', lf: null, rf: null }, hang = hangSituation(body, grips, two, 'rh', opts);
+  say(hang && Object.keys(hang.limbs).join() === 'lh' && key(hang) === key(makeSituation(body, grips, { lh: 'a' }, opts)) && hangSituation(body, grips, on, 'rh', opts) === null && hangSituation(body, grips, { ...two, lh: null, lf: 'c' }, 'rh', opts) === null, 'hanging between two holds: only when one hand is all that carries');
   say(JSON.stringify(S) === JSON.stringify(JSON.parse(JSON.stringify(S))), 'plain data (survives JSON)');
 }
 

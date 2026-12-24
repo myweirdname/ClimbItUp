@@ -15,6 +15,9 @@
 // Notation per hold: [u, v, type] or [u, v, type, { on, holdTurn, grabAngle }] (on = 'L'/'R'/'V1.top'…, holdTurn = rad about the
 // wall normal, grabAngle = grip direction in rad relative to "up along the panel": 0 = normal, π = undercling).
 //
+// Linking holds (linkHolds): extra holds between sections for climbing sideways. They belong to no problem (route = −1), are
+// grey and are numbered AFTER all problem holds, so the numbers in saved moves stay the same: only ever add at the end of the list.
+//
 // A problem: holds with a letter, start = 'lh rh lf rf', beta = fixed moves 'limb:hold' ('lf:-' = let go),
 // top = the last hold (with a hand). Designed for the reference body (±1.70 m, arm ±0.53 m – B4), with normal
 // human moves; the current body cannot do them YET (deliberate: that is the "before" state).
@@ -170,5 +173,20 @@ export const HALL_DEF = {
         g: [-0.1, 2.5, 'jug', { on: 'L' }], h: [-0.2, 1.2, 'edge', { on: 'L' }],
         i: [0.4, 3.0, 'edge', { on: 'L' }], k: [0.0, 3.45, 'jug', { on: 'L' }] },
       start: 'a b c d', beta: 'rh:e rf:f lh:g lf:h rh:i lh:k' },
+  ],
+  // grey linking holds (see above); the key is the name: 'link/<key>'
+  linkHolds: [
+    // roof → vertical/slab (S6, left of 'Over the kink')
+    { sectionId: 'S6', holdCount: { a: [-1.35, 1.7, 'jug'], b: [-0.8, 1.8, 'jug'], c: [-1.35, 0.6, 'edge'], d: [-0.8, 0.6, 'edge'] } },
+    // inside corner → volumes
+    { sectionId: 'S7', holdCount: { e: [0.17, 1.85, 'jug', { on: 'R' }], f: [0.17, 0.6, 'edge', { on: 'R' }] } },
+    { sectionId: 'S9', holdCount: { g: [-1.4, 1.85, 'jug'], h: [-1.4, 0.6, 'edge'] } },
+    // slightly → steeply overhanging (S4 v = distance along the panel)
+    { sectionId: 'S4', holdCount: { i: [-1.25, 2.03, 'jug'], j: [-0.75, 1.9, 'jug'], k: [-1.25, 0.47, 'edge'], l: [-0.75, 0.38, 'edge'] } },
+    // steeply overhanging → foot of the roof section (low: the wall jumps 1.17 m at 1.8 m height)
+    { sectionId: 'S4', holdCount: { m: [1.4, 1.31, 'jug'], n: [1.42, 0.35, 'edge'] } },
+    { sectionId: 'S5', holdCount: { o: [-1.15, 1.2, 'jug'], p: [-0.65, 1.55, 'jug'], q: [-1.15, 0.35, 'edge'], r: [-0.65, 0.5, 'edge'] } },
+    // between the two roof problems
+    { sectionId: 'S5', holdCount: { s: [0.5, 1.75, 'jug'], t: [0.5, 0.6, 'edge'] } },
   ],
 };

@@ -1,5 +1,5 @@
 // Fast static equilibrium of a climbing pose (step 1): the same problem as statics.js – same equilibrium, friction pyramids,
-// hand caps, joint axes and cost Σ(τ/τmax)² + Σ_hands(|f|/fmax)² – solved over the contact forces only (3 per contact).
+// hand caps, joint axes and cost Σ(τ/τmax)² + Σ_hands(|f|/fref)² – solved over the contact forces only (3 per contact).
 // Pure arithmetic, no three.js (browser and Node). Used by the new body (?body=new); statics.js stays as the reference
 // (tools/fastStaticsTest.js compares the two).
 //
@@ -101,7 +101,7 @@ function geometryOf(contacts, fmax, W, relax) {
     if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]);
     a = norm(a);
     const hand = c.limb[1] === 'h';
-    return { limb: c.limb, code: CODE[c.limb], p: v3(c.p).slice(), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? fmax : null };
+    return { limb: c.limb, code: CODE[c.limb], p: v3(c.p).slice(), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
   });
   const nf = 3 * C.length, o = [0, 0, 0]; if (nf > MAX_N) throw new Error('fastStatics: more than 4 contacts');
   for (const c of C) for (let k = 0; k < 3; k++) o[k] += c.p[k] / C.length;
@@ -132,7 +132,7 @@ function geometryOf(contacts, fmax, W, relax) {
     }
   }
   const n = Zs.length, Z = new Float64Array(n * nf); Zs.forEach((z, i) => Z.set(z, i * nf));
-  const w = new Float64Array(nf); C.forEach((c, q) => { w.fill(c.hand && c.fmax ? (W / c.fmax) ** 2 : FOOT_EPS, 3 * q, 3 * q + 3); });
+  const w = new Float64Array(nf); C.forEach((c, q) => { w.fill(c.hand && c.fmax ? (W / c.fref) ** 2 : FOOT_EPS, 3 * q, 3 * q + 3); });
   const H0 = new Float64Array(n * n), g3 = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
   for (let i = 0; i < n; i++) {
     for (let j = 0; j <= i; j++) { let s = 0; for (let k = 0; k < nf; k++) s += w[k] * Zs[i][k] * Zs[j][k]; H0[i * n + j] = H0[j * n + i] = s; }
@@ -317,7 +317,7 @@ function minimise(n, H0, g0, m, C, e) {
 }
 
 // body: { mass, height, sex }; P: pose as mass.js (+ elAxis, knAxis; + ang for passive / curves);
-// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands) }] – as statics().
+// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands: the cap), fref? (N, hands: the measure in the cost; default = fmax) }] – as statics().
 // opts: fmax (N, for hand contacts without their own), passive, curves, strength (strengthOf(body)),
 //       relax (≥ 1: μ × relax and from 2 on the hand cap × 4; for a graded penalty when there is no equilibrium [assumption]).
 // Result { ok: true, effort = joints + hands, joints, hands (both cost terms), F (N per limb), tau, util (joint → axis),
@@ -344,7 +344,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
   for (let i = 0; i < n; i++) for (let k = 0; k < nf; k++) f[k] += YY[i] * Z[i * nf + k];
   if (light) { // the search only needs the cost
     let j = 0, h = 0;
-    for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) h += (f[3 * q] * f[3 * q] + f[3 * q + 1] * f[3 * q + 1] + f[3 * q + 2] * f[3 * q + 2]) * (W / C[q].fmax) ** 2;
+    for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) h += (f[3 * q] * f[3 * q] + f[3 * q + 1] * f[3 * q + 1] + f[3 * q + 2] * f[3 * q + 2]) * (W / C[q].fref) ** 2;
     for (let r = 0; r < NR; r++) { const t = TT[r], u = t >= 0 ? t / M0[r] : t / M1[r]; j += u * u; }
     return { ok: true, effort: j + h, joints: j, hands: h, discomfort: pas ? pas.discomfort : 0 };
   }
@@ -354,7 +354,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     const fi = [f[3 * q], f[3 * q + 1], f[3 * q + 2]];
     F[c.limb] = mul(fi, W);
     share[c.hand ? 'hands' : 'feet'] += fi[1];
-    if (c.hand && c.fmax) handCost += dot(fi, fi) * (W / c.fmax) ** 2;
+    if (c.hand && c.fmax) handCost += dot(fi, fi) * (W / c.fref) ** 2;
   });
   const tau = {}, util = {};
   let jointCost = 0;

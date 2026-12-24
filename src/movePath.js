@@ -121,7 +121,7 @@ export function stanceProblem(move, key) {
   const plain = (S) => ({ ...S, slots: undefined, scale: undefined }); // (a stance has its 17 numbers)
   if (key === 'A' || key === 'B') return makeProblem(plain(key === 'A' ? move.before : move.after), 'rest', { passive: move.passive });
   const S = plain(key === 'R' ? (move.how === 'off' ? { ...move.before, next: { n: move.limb, at: move.from.p }, look: move.look.goal } : move.before) : { ...move.after, next: { n: move.limb, at: move.before.next.at } }), pb = makeProblem(S, key, { passive: move.passive });
-  return !move.extra || move.how !== 'hold' ? pb : { ...pb, eval: (v, opt = {}) => { const e = pb.eval(v, opt); if (!e.limits) return e; const air = evalFrame(move, 1, key === 'R' ? 0 : 1, v, { open: true, light: true }); return withLimits(e, new Map([...air.limits].filter(([k, x]) => x > 0 && !(e.limits?.get(k) > 0))), opt.open); } };
+  return !move.extra || move.how !== 'hold' ? pb : { ...pb, eval: (v, opt = {}) => { const e = pb.eval(v, opt); if (!e.limits) return e; const air = evalFrame(move, 1, key === 'R' ? 0 : 1, [...v, 0, 0, 0], { open: true, light: true }); return withLimits(e, new Map([...air.limits].filter(([k, x]) => x > 0 && !(e.limits?.get(k) > 0))), opt.open); } };
 }
 
 // ---- time ----
@@ -172,7 +172,25 @@ export function placeOn(path, f, s, q) {
 export function frames(path, m = 12) { // m steps per span; the border between two phases appears twice (once in each phase)
   const f = path.at || curve(path.C), out = [];
   for (let s = 0; s < path.spans.length; s++) for (let q = 0; q <= m; q++) if (q || !s || path.spans[s] !== path.spans[s - 1]) out.push(placeOn(path, f, s, q / m));
-  return out;
+  if (path.more?.m !== m) return out;
+  const put = new Map(); for (const [i, q] of path.more.at) (put.get(i) || put.set(i, []).get(i)).push(part(path, f, out[i - 1], out[i], q)); // (see fineFrames)
+  return Object.assign(out.flatMap((x, i) => [...(put.get(i) || []), x]), { uneven: true });
+}
+// the pose at part q of the way between two poses of the same phase
+function part(path, f, a, b, q) { const u = a.u + (b.u - a.u) * q; return { phase: a.phase, u, v: f(path.spans.indexOf(a.phase) + u * path.spans.filter((x) => x === a.phase).length) }; }
+// Poses to add between the frames of a finished path: { m, at: [[number of the frame after it, part of the way], …] }. The game draws straight lines in time between frames, and clock() only sees how
+// far apart two frames are. A leg that comes off the straight position does nearly all of its bending in the last part of a step (the bend grows with the square root of what the hip gives), so the knee
+// waited and then snapped at three times the speed limit (vert-1-C move 2: 9.6° in 14 ms of a step of 48 ms). A step is cut in two as long as its halves together take longer than the whole, or one half
+// much longer than the other, and always when it lasts longer than LOOK_TIME (a snap in one corner of it can hide from its halves): then the limits of RATE hold for what is drawn. UNEVEN, DEEPEST: [assumption, numerical]. No pose changes, only when it is shown.
+const UNEVEN = 0.02, DEEPEST = 8;
+export function fineFrames(move, path, m = 60) {
+  const f = path.at || curve(path.C), at = [], see = (x) => ({ ...x, ...evalFrame(move, x.phase, x.u, x.v, { open: true, light: true }) }), pace = (a, b) => (b.phase === 1 ? b.u - a.u : 0);
+  const cut = (a, b, A, B, i, q0, q1, deep) => { // A, B = the two frames, a, b = the poses at parts q0 and q1 between them
+    const T = stepTime(a, b, pace(a, b)); if (!deep || T < LOOK_TIME / 16) return; const q = (q0 + q1) / 2, c = see(part(path, f, A, B, q)), x = stepTime(a, c, pace(a, c)), y = stepTime(c, b, pace(c, b));
+    if (T <= LOOK_TIME && x + y <= T * (1 + UNEVEN) && Math.abs(x - y) <= UNEVEN * T) return; cut(a, c, A, B, i, q0, q, deep - 1); at.push([i, q]); cut(c, b, A, B, i, q, q1, deep - 1);
+  };
+  const E = frames({ C: path.C, spans: path.spans }, m).map(see); for (let i = 1; i < E.length; i++) if (E[i].phase === E[i - 1].phase) cut(E[i - 1], E[i], E[i - 1], E[i], i, 0, 1, DEEPEST);
+  return { m, at };
 }
 // The straight lines A → R → G → B in the 17 numbers: the first guess of the planner, and what the path is compared with
 // turn = what is added to the shortest turns: per stretch (A→R, R→G, G→B) { number: whole turns } (see wayRound)
@@ -277,7 +295,7 @@ export function connect(move, phase, from, to, { seed = 1, tries = 20000, reach 
 // the body or a joint cannot keep up (an elbow or knee that leaves the straight position: it bends a lot for a little movement of the body).
 export function clock(move, list) {
   const E = list.map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true }) })), n = E.length, air = E.filter((f) => f.phase === 1).length - 1;
-  const need = [0]; for (let i = 1; i < n; i++) need.push(E[i].phase === 1 && E[i - 1].phase !== 1 || E[i].phase === 2 && E[i - 1].phase === 1 ? 0 : Math.max(stepTime(E[i - 1], E[i], E[i].phase === 1 ? 1 / air : 0), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE)); // (the turn of the head only here, not in the search: the body may stand almost still while the eyes go to the next hold)
+  const need = [0]; for (let i = 1; i < n; i++) need.push(E[i].phase === 1 && E[i - 1].phase !== 1 || E[i].phase === 2 && E[i - 1].phase === 1 ? 0 : Math.max(stepTime(E[i - 1], E[i], E[i].phase === 1 ? (list.uneven ? E[i].u - E[i - 1].u : 1 / air) : 0), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE)); // (the turn of the head only here, not in the search: the body may stand almost still while the eyes go to the next hold)
   // rate r = part of the full speed: r² changes by at most 2 · Δτ / RUN_UP over a piece that lasts Δτ at full speed
   const r = new Array(n).fill(1); r[0] = r[n - 1] = 0;
   for (let i = 1; i < n; i++) r[i] = Math.min(r[i], Math.sqrt(r[i - 1] ** 2 + 2 * need[i] / RUN_UP));

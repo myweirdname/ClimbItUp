@@ -69,14 +69,22 @@ export function strengthOf(body, scale = {}) {
   };
 }
 
-// What one hand can hold on a hold type, as a fraction of body weight (cap on the normal force + cost term (|f| / fmax)²).
-//  - jug: women, one hand on a fixed horizontal bar of 25 mm, largest force before the hand slips: 0.94 ± 0.18 and 0.93 ± 0.14 (Young et al. 2009, tables 2 and 3,
+// Two numbers per hold type for one hand, as a fraction of body weight.
+// GRIP_BW = what it can hold: a hard limit on the normal force (new body, stanceCost.js).
+// FMAX_BW = what its effort is measured against: cost term (|f| / fref)². For the new body only a measure, no statement about her strength: with a higher one the arms get cheaper against
+//           the legs and she squats more [decided: stays as it was]. The force arrows of the old body (forceView.js) and statics.js use it for both.
+// GRIP_BW jug 1.2 [derived, not measured: nobody measured women who climb with one hand on a big hold; range 0.95 to 1.35]. Two ways, both through Young et al. 2009 (bar / hand grip = 1.54 for women):
+//   hand grip of women who climb 6.1 ± 0.9 N/kg (n = 14, González-Martín et al. 2025, doi 10.3390/app15137161, table 2) × 1.54 / 9.81 = 0.96, one SD higher 1.10
+//   0.935 (Young, women who do not climb) × climbers / others in the same table 2: three fingers 5.1 / 3.7 → 1.29, half crimp 5.6 / 3.9 → 1.34
+//   A short largest force, not one she can keep up. The other types: the sources below.
+//  - jug (FMAX_BW): women, one hand on a fixed horizontal bar of 25 mm, largest force before the hand slips: 0.94 ± 0.18 and 0.93 ± 0.14 (Young et al. 2009, tables 2 and 3,
 //    two groups of 6, not climbers; men 1.17 and 1.07). Probably on the low side for women who climb.
 //  - ledge: the same [assumption: a ledge does not hold better than a big hold].
 //  - crimp: women who climb, one hand on an edge of 23 mm: 0.47 to 0.71 (Augste et al. 2022, Zihlmann et al. 2025).
 //  - sloper: [assumption], no source found.
 // Hold types as in the game (holds.js). Sensitivity × 0.6 / 1.5 in test (iv).
 export const FMAX_BW = { jug: 0.93, ledge: 0.93, crimp: 0.6, sloper: 0.5 };
+export const GRIP_BW = { jug: 1.2, ledge: 0.93, crimp: 0.6, sloper: 0.5 };
 
 // Friction coefficients (pyramid with 4 edges in statics.js).
 //  - foot: 1.0 HALF FOUNDED (secondary source: ±1.14 shoe rubber on a plastic hold, ±0.68 on rough granite); sensitivity 0.7–1.1.

@@ -7,7 +7,7 @@
 //
 // HARD LIMITS (limits: Map(name → excess), ≤ 0 = fine; metres, or degrees / 100, so that 1 cm weighs as much as 1°):
 //   miss: every limb reaches its hold · body not through the wall, not through a hold · joints within "extreme" (LIM in anatomy.js, coupled) ·
-//   heel ≤ 45° · shoe not in the wall or the crash pad (its own hold it may touch) · body not through itself ('own …', selfLimits) · only two contacts carry: 'two contacts' (centre of mass above their line, solved in stancePose.js). And equilibrium inside the friction cones and the hand capacity (not a number: ok / not ok).
+//   heel ≤ 45° · shoe not in the wall or the crash pad (its own hold it may touch) · body not through itself ('own …', selfLimits) · only two contacts carry, or one: 'two contacts' (centre of mass above their line / straight above or below the one, solved in stancePose.js; one name for both, moveRules.js reads it). And equilibrium inside the friction cones and the hand capacity (not a number: ok / not ok).
 // ROLES, one cost: 'rest' = all contacts carry (a limb marked `loose` is in the air and is no contact). Letting go and grabbing are two stances with the same
 //   carrying contacts (Bretl 2006), and the body may move between them:
 //   'R' (release) = the limb of the next move (situation.next.n) is still on its hold but carries nothing. The situation is the one BEFORE the move.
@@ -15,7 +15,7 @@
 //   In both the head looks at the new hold (next.at). In the result `ok` = limits kept and in equilibrium (what the search needs); `can` = also within the strength of
 //   every joint: rules that ask "is this possible" read `can`, never `ok`.
 //
-// COST = Σ over the joint axes of statics.js (muscle moment / maximum)²  +  Σ over the carrying hands (|f| / fmax)²  +  end of range
+// COST = Σ over the joint axes of statics.js (muscle moment / maximum)²  +  Σ over the carrying hands (|f| / fref)²  +  end of range
 //        +  neck  +  a tiny term for the slide of the hip bone (SHIFT; it only makes the 17 numbers unique)
 //   maximum = strength.js, for the legs, the elbow and a hollow back × the curve over the joint angle (strengthCurves.js). f = contact forces that make this sum smallest.
 // NECK: Σ (moment of the weight of the head about the neck joint / strength)² on the three axes of the chest, + end of range. The same in every variant. The head
@@ -42,12 +42,13 @@ import { wall, withFloor } from './wallShape.js';
 import { stancePose, massPose, selfLimits, shoePoints, turnLimb, legSlots, shoeOf } from './stancePose.js';
 import { solveForces, forceSystem, solveBase, solveNear } from './body/fastStatics.js';
 import { passiveMoments, genericShare, ELBOW_END } from './body/passive.js';
-import { strengthOf, FMAX_BW, MU, G } from './body/strength.js';
+import { strengthOf, FMAX_BW, GRIP_BW, MU, G } from './body/strength.js';
 import { add, sub, mul, dot, cross, len, lerp, norm, segmentsOf } from './body/mass.js';
 import { heldAngles } from './pathLimits.js';
+import { turnedTooFar } from './footStance.js';
 
 export { selfLimits };
-export const COST_VERSION = 'step1-5.3'; // raise it when the cost of a given stance changes (stored with every saved stance)
+export const COST_VERSION = 'step1-5.4'; // raise it when the cost of a given stance changes (stored with every saved stance)
 const D = Math.PI / 180, LIMBS = ['lh', 'rh', 'lf', 'rf'];
 
 // ---- choices (all metres unless said otherwise; the same as the research prototype) ----
@@ -85,7 +86,7 @@ const NOTHING = 1000;
 export const SCALE = [0.05, 0.06, 0.06, 15 * D, 6 * D, 8 * D, 8 * D, 6 * D, 8 * D, 20 * D, 20 * D, 20 * D, 20 * D, 25 * D, 25 * D, 8 * D, 8 * D];
 
 // contact normal of a hand: along the panel, for a cut-in hold on an overhang turned into the wall by the angle of the overhang.
-// c.tilt (degrees) and c.fmax (body weights) override the hold type.
+// c.tilt (degrees) and c.fmax (body weights: the limit and the measure of the cost) override the hold type.
 export function holdNormal(c) {
   const over = Math.max(0, Math.asin(Math.max(-1, Math.min(1, -c.out[1]))) / D);
   const t = (c.tilt ?? (INCUT[c.type] ? over : 0)) * D;
@@ -96,7 +97,7 @@ function contactsOf(S, load, body, factor) {
   return load.map((n) => {
     const c = S.limbs[n];
     return n[1] === 'h'
-      ? { limb: n, p: c.p, n: holdNormal(c), t1: c.side, mu: MU.hand, fmax: (c.fmax ?? FMAX_BW[FMAX_TYPE[c.type]]) * factor * W }
+      ? { limb: n, p: c.p, n: holdNormal(c), t1: c.side, mu: MU.hand, fmax: (c.fmax ?? GRIP_BW[FMAX_TYPE[c.type]]) * factor * W, fref: (c.fmax ?? FMAX_BW[FMAX_TYPE[c.type]]) * factor * W }
       : { limb: n, p: c.p, n: c.up, t1: c.side, mu: FOOT_GRIP };
   });
 }
@@ -122,7 +123,7 @@ function planOf(P) {
   balls.forEach((q, i) => { q.i = i; });
   return { key, wall: balls.map((q) => q.name + ' wall'), links: linksOf(balls).map(([a, b]) => ({ a: a.i, b: b.i, name: `${a.name}-${b.name}` })) };
 }
-const LN = Object.fromEntries(LIMBS.map((n) => [n, Object.fromEntries(['knee wall', 'hip joint wall', 'ankle wall', 'toes wall', 'shoe wall', 'foot tilt in', 'foot tilt out', 'elbow wall', 'shoulder wall', 'hand wall', 'fingers wall', 'foot in', 'foot out', 'heel', 'knee back', 'foot', 'elbow end', 'upper arm', 'forearm', 'thigh', 'shin'].map((k) => [k, `${n} ${k}`]))]));
+const LN = Object.fromEntries(LIMBS.map((n) => [n, Object.fromEntries(['knee wall', 'hip joint wall', 'ankle wall', 'toes wall', 'shoe wall', 'foot tilt in', 'foot tilt out', 'elbow wall', 'shoulder wall', 'hand wall', 'fingers wall', 'foot in', 'foot out', 'foot turned', 'heel', 'knee back', 'foot', 'elbow end', 'upper arm', 'forearm', 'thigh', 'shin'].map((k) => [k, `${n} ${k}`]))]));
 const JN = new Map(); const jn = (n, k) => { let m = JN.get(n); if (!m) JN.set(n, m = new Map()); let s = m.get(k); if (!s) m.set(k, s = n + k); return s; };
 const HN = new Map(); const hn = (name, i) => { let a = HN.get(name); if (!a) HN.set(name, a = []); return a[i] ||= `${name} hold ${i}`; };
 const WN = new Map(); const wn = (name) => { let a = WN.get(name); if (!a) WN.set(name, a = `${name} wall`); return a; };
@@ -180,6 +181,7 @@ export function limitsOf(S, P, shape, role = 'rest', bound = Infinity, only = nu
       put(LN[n]['foot in'], (a.yaw - K.ir[1] * k - Y[1]) / 100); put(LN[n]['foot out'], (-a.yaw - K.er[1] * k - Y[1]) / 100);
       put(LN[n]['foot tilt in'], (a.inv - FOOT_TILT.inv[1]) / 100); put(LN[n]['foot tilt out'], (-a.inv - FOOT_TILT.ev[1]) / 100);
       if (P.bend?.[n] !== undefined) put(LN[n]['knee back'], -P.bend[n] / D / 100); // (a free leg: the knee only bends one way)
+      const turned = turnedTooFar(S, P, n); if (turned !== null) put(LN[n]['foot turned'], turned / 100); // (a foot that stands stays the way it was put down)
       const c = S.limbs[n], q = sub(P.an[n], P.toe[n]); if (!c || c.free !== undefined) continue;
       const up = Math.atan2(dot(q, c.up), dot(q, cross(P.footAx[n].r, c.up))) / D; put(LN[n].heel, Math.max(up - HEEL_MAX, -90 - up) / 100); // (beyond ± 90° the foot would be upside down)
     }
@@ -306,7 +308,7 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
   const load = LIMBS.filter((n) => S.limbs[n] && !S.limbs[n].loose && !(role !== 'rest' && n === S.next.n)), contacts = contactsOf(S, load, body, fmax);
   const wallOnly = S.wall || wall.shape, limbs = { ...S.limbs }; // (room in front of the wall for the shoe; the crash pad is a limit only)
   for (const n of ['lf', 'rf']) if (limbs[n]) { const p = limbs[n].p; limbs[n] = { ...limbs[n], room: wallOnly.dist(VA.set(p[0], p[1], p[2])) }; }
-  S = { ...S, limbs, wall: wallOnly, look: S.look !== undefined ? S.look : lookOf(S, load, role), carry: load.length === 2 ? load : null };
+  S = { ...S, limbs, wall: wallOnly, look: S.look !== undefined ? S.look : lookOf(S, load, role), carry: load.length === 1 || load.length === 2 ? load : null };
   const legs = scale.legs ?? 1, assumed = scale.assumed ?? 1;
   const inBalance = passive === 'penalty' ? false : passive === 'measured' ? { legs, assumed: 0, part: 'within' } : { legs, assumed }; // carries
   const inCost = passive === 'balance' ? null : passive === 'measured' ? { legs, assumed, part: 'beyond' } : { legs, assumed, costs: true }; // costs

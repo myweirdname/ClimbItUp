@@ -18,11 +18,13 @@ export const log = []; // (in the page only: the order in which the toy plans fi
 const toy = {
   version: 'v1',
   key(job) { return `toy|${this.version}|${job.name}`; },
-  open: (job) => ({ job }),
-  task({ job }, t) {
+  open: (job, shape) => ({ job, shape }),
+  task({ job, shape }, t) {
     if (job.fail && t.i === 1) throw new Error('toy failure');
     if (job.forever) for (;;) spin(1000);
-    spin(job.ms ?? 3); return { x: mix(t.seed, t.i), good: t.i === job.good };
+    if (job.beats) { const end = performance.now() + job.ms; while (performance.now() < end) shape.dist({ x: 0, y: 0, z: 1 }); } // (long, but asks the wall all the time, as a search does)
+    else spin(job.ms ?? 3);
+    return { x: mix(t.seed, t.i), good: t.i === job.good };
   },
   yes: (r) => r.good,
   async plan(job, ctx, run, note) {
@@ -109,6 +111,29 @@ export async function run() {
   }
   {
     const s = make({ workers: 0 }), p = s.request(job('page', { ms: 20 })); await later(30); s.cancel(s.keyOf(job('page'))); say(await within(p, 500) === null && same(await within(s.request(job('a')), 5000), answers[0].a), 'cancelling without workers'); s.stop();
+  }
+
+  // sign of life: a worker that died without a word or hangs is started again; a long computation is left alone
+  {
+    const warn = console.warn, error = console.error; console.warn = console.error = () => {};
+    const real = spawn || ((url) => new Worker(url, { type: 'module' })); let made = 0, lose = 1;
+    const lossy = (url) => { // the first `lose` workers die silently at their first task
+      const w = real(url), dies = made++ < lose; let dead = false;
+      const out = { onmessage: null, onerror: null, terminate: () => w.terminate(), postMessage: (m) => { dead ||= dies && m.type === 'task'; if (!dead) w.postMessage(m); } };
+      w.onmessage = (e) => out.onmessage?.(e); w.onerror = (e) => out.onerror?.(e); return out;
+    };
+    const fast = { silence: 800, beat: 50 };
+    const s = make({ spawn: lossy, ...fast }), got = await within(s.request(job('a')), 8000);
+    say(same(got, answers[0].a) && s.count.restarts === 1, `a worker that dies without a word is started again and the job gets its answer (${s.count.restarts} restart)`); s.stop();
+    made = 0; lose = 99; const t = make({ spawn: lossy, ...fast }), end = await within(t.request(job('a')).then(() => 'answer', (e) => e.message), 8000);
+    say(/no sign of life/.test(end) && t.count.restarts === 2 && !t.work.size, `dead twice on the same task: the job fails (${end}, ${t.count.restarts} restarts)`); t.stop();
+    const h = make({ ...fast }), hung = await within(h.request(job('hang', { forever: true, n: 1 })).then(() => 'answer', (e) => e.message), 8000);
+    say(/no sign of life/.test(hung) && same(await within(h.request(job('a')), 5000), answers[0].a), 'a task that hangs fails, the next job is computed'); h.stop();
+    const l = make({ ...fast, wall: { id: 'w', plane: { o: [0, 0, 0], n: [0, 0, 1] } } }), long = await within(l.request(job('long', { beats: true, ms: 1600, n: 1 })), 20000);
+    say(long?.ok === true && l.count.restarts === 0, `a task twice as long as the silence limit is left alone while it gives signs of life (${l.count.restarts} restarts)`); l.stop();
+    const mute = make({ workers: 2, ...fast, spawn: () => ({ postMessage() {}, terminate() {} }) });
+    say(same(await within(mute.request(job('a')), 8000), answers[0].a), 'workers that never say they are ready: the page computes'); mute.stop();
+    console.warn = warn; console.error = error;
   }
 
   // failure, priority, "possible"

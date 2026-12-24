@@ -18,6 +18,7 @@ import { hallBlocks, unionShape } from './hallShape.js';
  * https://polyhaven.com/a/rock_face – scaled down to 512 px (assets/textures/rock_face_*_512.jpg). Looks only.
  */
 
+const LINK_COLOR = 0x9a948c; // grey: hold that belongs to no problem (as on the natural wall, wall.js)
 const UP = new THREE.Vector3(0, 1, 0);
 const v3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const DEG = Math.PI / 180;
@@ -225,7 +226,8 @@ function parseProblem(p) {
 }
 
 // ---------- The hall ----------
-export function createHall(scene) {
+// links: also the grey linking holds (layout.js). Only for the new body: the old one would climb some problems differently or touch them on its way
+export function createHall(scene, { links = false } = {}) {
   const group = new THREE.Group();
   scene.add(group);
   const M = rockMaterials();
@@ -281,40 +283,44 @@ export function createHall(scene) {
   // holds
   const holds = [];
   const problems = [];
+  // one hold on section `sec` from its data [u, v, type, opt]; route = index of its problem, −1 = linking hold
+  const addHold = (sec, displayName, [u, v, type, opt = {}], colorId, route, turn) => {
+    let P, vl;
+    if (opt.on && faces[opt.on]) { P = faces[opt.on]; vl = v; }
+    else if (opt.on) { P = sec.panels.find((q) => q.seg === opt.on); vl = v; }
+    else { P = panelAt(sec, v); vl = v - P.v0; }
+    if (!P) throw new Error(`hall: hold ${displayName} – unknown face ${opt.on}`);
+    const { geo, depth } = holdGeometry(type);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: colorId, roughness: 0.6, transparent: true }));
+    const pos = at(P, u, vl, depth / 2);
+    mesh.position.copy(pos);
+    mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(P.U, P.V, P.N));
+    const holdTurn = opt.holdTurn ?? turn, grabAngle = opt.grabAngle ?? 0;
+    mesh.rotateZ(holdTurn + grabAngle);
+    mesh.castShadow = true;
+    group.add(mesh);
+    const hold = {
+      id: holds.length, displayName, type, pos: mesh.position.clone(), mesh, grip: HOLD_TYPES[type].grip,
+      route, role: 'hall',
+      // hold frame (frame.js): panel rotated by the grip direction (not by holdTurn: looks only); origin on the panel
+      frame: panelHoldFrame(at(P, u, vl, 0), P.U, P.V, P.N, grabAngle),
+      rot: holdTurn, // (match width, holds.js shareOffset: rotation about the normal, like mesh.rotation.z on the natural wall)
+      hallInfo: { sectionId: sec.id, faceKey: P.key, u, v: vl, holdTurn, grabAngle, n: P.N.clone(), up: null, side: null },
+    };
+    hold.hallInfo.up = hold.frame.up.clone(); hold.hallInfo.side = hold.frame.side.clone(); // (follow the grip direction, Z1 bug)
+    mesh.userData.hold = hold;
+    holds.push(hold);
+    return hold;
+  };
   let spin = 0;
   for (const [pi, p] of HALL_DEF.problemDefs.entries()) {
     const sec = byId[p.sectionId];
     const parsed = parseProblem(p);
     const H = {};
-    for (const [key, [u, v, type, opt = {}]] of Object.entries(p.holdCount)) {
-      let P, vl;
-      if (opt.on && faces[opt.on]) { P = faces[opt.on]; vl = v; }
-      else if (opt.on) { P = sec.panels.find((q) => q.seg === opt.on); vl = v; }
-      else { P = panelAt(sec, v); vl = v - P.v0; }
-      if (!P) throw new Error(`hall: hold ${p.id}/${key} – unknown face ${opt.on}`);
-      const { geo, depth } = holdGeometry(type);
-      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: p.colorId, roughness: 0.6, transparent: true }));
-      const pos = at(P, u, vl, depth / 2);
-      mesh.position.copy(pos);
-      mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(P.U, P.V, P.N));
+    for (const [key, def] of Object.entries(p.holdCount)) {
       // small random rotation like on the natural wall (fixed: same hall at every start), + grip direction
       spin = (spin * 9301 + 49297) % 233280;
-      const holdTurn = opt.holdTurn ?? (spin / 233280 - 0.5) * 0.4, grabAngle = opt.grabAngle ?? 0;
-      mesh.rotateZ(holdTurn + grabAngle);
-      mesh.castShadow = true;
-      group.add(mesh);
-      const hold = {
-        id: holds.length, displayName: `${p.id}/${key}`, type, pos: mesh.position.clone(), mesh, grip: HOLD_TYPES[type].grip,
-        route: pi, role: 'hall',
-        // hold frame (frame.js): panel rotated by the grip direction (not by holdTurn: looks only); origin on the panel
-        frame: panelHoldFrame(at(P, u, vl, 0), P.U, P.V, P.N, grabAngle),
-        rot: holdTurn, // (match width, holds.js shareOffset: rotation about the normal, like mesh.rotation.z on the natural wall)
-        hallInfo: { sectionId: sec.id, faceKey: P.key, u, v: vl, holdTurn, grabAngle, n: P.N.clone(), up: null, side: null },
-      };
-      hold.hallInfo.up = hold.frame.up.clone(); hold.hallInfo.side = hold.frame.side.clone(); // (follow the grip direction, Z1 bug)
-      mesh.userData.hold = hold;
-      holds.push(hold);
-      H[key] = hold;
+      H[key] = addHold(sec, `${p.id}/${key}`, def, p.colorId, pi, (spin / 233280 - 0.5) * 0.4);
     }
     const get = (k) => {
       if (k === '-') return null;
@@ -327,6 +333,10 @@ export function createHall(scene) {
       beta: parsed.beta.map(([n, k]) => [n, get(k)]),
       top: get(parsed.top),
     });
+  }
+  // linking holds: after all problem holds (their numbers are stored in saved moves), no random rotation
+  for (const link of links ? HALL_DEF.linkHolds : []) {
+    for (const [key, def] of Object.entries(link.holdCount)) addHold(byId[link.sectionId], `link/${key}`, def, LINK_COLOR, -1, 0);
   }
   // check: holds that touch each other (design error in the data)
   for (let i = 0; i < holds.length; i++) {

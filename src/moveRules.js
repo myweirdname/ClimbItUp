@@ -258,6 +258,35 @@ export class MoveRules {
   }
   #remember(name, verdict) { this.answers.set(name, Object.freeze(verdict)); return verdict; }
 
+  // FREE CLIMBING: the whole answer in one go from the stance she is in (rest = its numbers), by the fast search (fastMove.js, kind 'fast' in stanceJobs.js). Same order as judge(): as it is, and
+  // when no stance is found, with a foot off first. Not remembered by holds: it depends on the stance too. onProgress({ drop, key })
+  fast(on, limb, hold, { prio = 0, rest, onProgress = null } = {}) {
+    on = { ...on }; const sense = senseCheck(on, limb, hold), opts = { frame: this.frame, floor: this.floor };
+    if (sense) return { promise: Promise.resolve(no('sense', sense)), cancel() {} };
+    if (isHand(limb) && (hold == null || on[limb] == null)) return { promise: Promise.resolve(no('path', TEXT.path, { unsupported: true })), cancel() {} };
+    return this.#handle(async (run) => {
+      let failed = null;
+      for (const drop of this.#ways(on, limb, hold)) {
+        if (this.#long(on, limb, hold, drop)) continue;
+        const steps = []; let now = on, A = rest, bad = null;
+        for (const [n, to] of [...(drop ? [[drop, null]] : []), [limb, hold]]) {
+          const after = { ...now, [n]: to }, s = { limb: n, from: now[n], to, on: after, ...pathSituations(this.body, this.grips, now, { n, hold: to }, opts) }, job = { kind: 'fast', limb: n, before: s.before, after: s.after, A, passive: this.passive };
+          const { key } = this.#hold(run, job, prio); onProgress?.({ drop, key }); const a = await this.service.request(job, prio);
+          if (!a || run.cancelled) return CANCELLED; if (!a.ok) { bad = a; break; }
+          steps.push({ ...s, v: a.S, path: a }); now = after; A = a.S.B;
+        }
+        if (!bad) return { ...yes(drop, now), steps };
+        failed ||= bad; if (bad.why === 'path') break; // (it could be held: as judge() and path())
+      }
+      return !failed ? no('length', TEXT.length) : failed.why === 'path' ? no('path', TEXT.path) : no('stance', reasonText(failed), { blocked: failed.blocked });
+    });
+  }
+  // A stance to start a problem from (kind 'first')
+  first(on, { prio = 0 } = {}) {
+    const job = { kind: 'first', situation: makeSituation(this.body, this.grips, on, { frame: this.frame, floor: this.floor }), role: 'rest', passive: this.passive };
+    return this.#handle(async (run) => { this.#hold(run, job, prio); const a = await this.service.request(job, prio); return !a || run.cancelled ? CANCELLED : a.ok ? { ...yes(null, on), v: a.v, cost: a.cost, situation: job.situation } : no('stance', reasonText(a), a); });
+  }
+
   // The movement itself, after judge() said yes: the stances (the whole search) and the path through them. A foot that has to come off first makes it two
   // movements; both have to exist before she starts. Hands never let go into the air (unsupported: true).
   path(on, limb, hold, { prio = 0, rest = () => null, onProgress = null } = {}) {

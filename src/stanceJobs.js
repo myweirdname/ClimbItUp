@@ -11,11 +11,16 @@
 // 'stance': job = { kind, situation, role, passive } → { ok, v, cost, can, tooWeak, possible, blocked, near: [{ v, cost, can }], seeds, agree, evals }
 //   ok = there is an allowed stance in balance · can = within the strength of every joint too (stanceCost.js) · possible = some stance that was found can ·
 //   near = the different stances within 10 %, cheapest (= v) first: whoever knows the previous stance chooses the smallest movement among them
+// 'first': job as 'stance' → { ok, v, cost, can, blocked, tooWeak, evals }: a stance to START a problem from. The same search with fewer islands (FIRST), nothing to compare it with
+// 'fast': job = { kind, limb, before, after, A, passive } → { ok, why, blocked, C, spans, more, S: { A, R, G, B }, frames, time, … }: a whole move from the stance A she is in (fastMove.js).
+//   lead: its plan computes much itself, so it runs in a worker of its own (planWorker.js)
 // 'path': job = { kind, limb, before, after, A, R, G, B, passive } → what pathPlanner.js gives. before / after = situations R and G of moveSituations (situation.js)
 import { makeProblem, COST_VERSION } from './stanceCost.js';
 import * as Search from './stanceSearch.js';
 import { makeMove } from './movePath.js';
 import * as Paths from './pathPlanner.js';
+import { jumpOf } from './pathSearch.js';
+import { fastMove, doTask as fastTask } from './fastMove.js';
 
 // The search is only known through its task list: searchPlan(problem, { seed }) is a generator that yields lists of tasks and returns the result of search();
 // searchTask(problem, t) does one of them. A version of stanceSearch.js without a task list also works: then one whole search is one task.
@@ -85,4 +90,27 @@ const path = {
   plan: pathPlan,
 };
 
-export const KINDS = { stance, path };
+// ---- free climbing: a start for a problem, and a move from where she is ----
+const FIRST = { sure: 1, starts: 48, most: 96, valleys: false }; // 2 islands; nothing allowed found: 4 [assumption, see the measurement of the 18 problems]
+const first = {
+  version: `${COST_VERSION}+${SEARCH}+first-1`,
+  open: stance.open, task: stance.task,
+  async plan(job, pb, run) {
+    const g = Search.searchPlan(pb, FIRST); let q = g.next(); while (!q.done) q = g.next(await run(q.value.map((part) => ({ do: 'part', part }))));
+    const r = q.value, base = { evals: r.evals, islands: r.trust?.starts / 24 }; if (!r.ok) return { ok: false, v: Array.from(r.v), cost: r.cost, can: false, blocked: r.blocked, tooWeak: [], ...base };
+    const list = different(pb, r.runs.filter((x) => x.ok), 1).slice(0, 12), seen = await run(list.map((x) => ({ do: 'judge', v: x.v }))), k = Math.max(0, seen.findIndex((x) => x.can)); // the cheapest within the strength of every joint
+    return { ok: seen[k].ok && seen[k].can, v: list[k].v, cost: list[k].cost, can: seen[k].can, blocked: [], tooWeak: seen[k].tooWeak, ...base };
+  },
+};
+const fast = {
+  version: `${COST_VERSION}+fast-2`, lead: true,
+  open: path.open,
+  task(move, t) { if (t.do !== 'time') return fastTask(move, t); const r = Paths.task(move, t); return { ...r, ...jumpOf(move, { ...t.path, more: r.more }) }; },
+  async plan(job, move, run, note = () => {}) {
+    const r = await fastMove(move, Array.from(job.A), run, { log: (stage) => note({ stage }) }), { level, mark } = r; if (!r.ok) return { ok: false, why: r.why, blocked: [...new Set((r.blocked || []).flatMap(([, list]) => list || []))], level, mark };
+    const { C, spans, S, J, canB, costB, bestB, weak, seconds } = r, [t] = await run([{ do: 'time', path: { C, spans } }]);
+    return { ok: !t.wrong, why: t.wrong ? 'path' : null, C, spans, more: t.more, S, J, frames: Paths.FRAMES, time: t.time, wrong: t.wrong, worst: t.worst, jump: t.jump, jumpAt: t.jumpAt, level, mark, canB, costB, bestB, weak, seconds };
+  },
+};
+
+export const KINDS = { stance, path, first, fast };

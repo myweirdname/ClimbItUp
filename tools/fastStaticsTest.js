@@ -25,9 +25,9 @@ const loadProto = async () => {
 };
 
 // ---- 1. random poses of staticsTest's builder: same answer as statics() ------------------------------------------------------
-export function againstStatics(sk, n = 300) {
-  const R = rng(11), u = (a, b) => a + (b - a) * R();
-  const out = { poses: 0, feasible: 0, disagree: 0, referenceWrong: 0, maxCost: 0, maxForce: 0 };
+export function againstStatics(sk, n = 300, { apart = false } = {}) { // apart: what a hand can hold and what its effort is measured against are two different numbers
+  const R = rng(11), R2 = rng(5), u = (a, b) => a + (b - a) * R();
+  const out = { poses: 0, feasible: 0, disagree: 0, referenceWrong: 0, maxCost: 0, maxForce: 0, maxElastic: 0 };
   while (out.poses < n) {
     const pn = T.panel(u(-10, 40)), h = u(1.2, 1.9), w = u(0.15, 0.45);
     const holds = { lh: [-w - u(0, 0.1), h + u(-0.2, 0.2)], rh: [w + u(0, 0.1), h + u(-0.2, 0.2)], lf: [-u(0.1, 0.4), u(-0.1, 0.4)], rf: [u(0.1, 0.4), u(-0.1, 0.4)] };
@@ -42,13 +42,14 @@ export function againstStatics(sk, n = 300) {
       const t = u(5, 45) * D;
       for (const c of contacts) if (c.limb[1] === 'h') c.n = pn.U.map((v, i) => v * Math.cos(t) - pn.N[i] * Math.sin(t));
     }
-    const a = statics(sk.body, P, contacts), b = solveForces(sk.body, P, contacts, OLD_SHOULDER);
+    if (apart) for (const c of contacts) if (c.limb[1] === 'h') c.fref = c.fmax * (0.5 + R2());
+    const a = statics(sk.body, P, contacts), b = solveForces(sk.body, P, contacts, OLD_SHOULDER), el = solveForces(sk.body, P, contacts, { ...OLD_SHOULDER, elastic: true, light: true });
     // statics() sometimes answers "ok" with forces that do not carry the weight: that is no equilibrium, whatever fast says
     if (a.ok && unbalanced(a, contacts) > 1e-6) { out.referenceWrong++; if (b.ok) out.disagree++; continue; }
     if (a.ok !== b.ok) { out.disagree++; continue; }
     if (!a.ok) continue;
     out.feasible++;
-    out.maxCost = Math.max(out.maxCost, rel(b.effort, a.effort));
+    out.maxCost = Math.max(out.maxCost, rel(b.effort, a.effort)); out.maxElastic = Math.max(out.maxElastic, rel(el.effort, b.effort), rel(el.u.reduce((q, x) => q + x * x, 0), b.effort));
     for (const l in a.f) out.maxForce = Math.max(out.maxForce, Math.hypot(...a.f[l].map((v, i) => v - b.F[l][i])) / a.W);
   }
   return out;
@@ -262,7 +263,8 @@ export function climbers(sk, L) {
 
 export async function run({ climb = true } = {}) {
   const sk = T.skeleton();
-  const out = { statics: againstStatics(sk), shoulder: shoulderTest(), tables: passiveTables() };
+  const { byHand } = await import('./strengthTest.js');
+  const out = { hand: byHand(), statics: againstStatics(sk), apart: againstStatics(sk, 300, { apart: true }), shoulder: shoulderTest(), tables: passiveTables() };
   const L = await loadProto();
   if (L) {
     const poses = protoPoses(L);
@@ -275,10 +277,13 @@ export async function run({ climb = true } = {}) {
   return out;
 }
 
-export function report(r) {
-  const s = r.statics, lines = [];
-  const check = (ok, text) => lines.push(`${ok ? 'ok ' : 'RED'} ${text}`);
+export function report(r) { // sets r.red (how many) and r.skipped
+  const s = r.statics, lines = []; r.red = 0; r.skipped = !r.proto;
+  const check = (ok, text) => { if (!ok) r.red++; lines.push(`${ok ? 'ok ' : 'RED'} ${text}`); };
+  check(r.hand.ok, `strengths, angle factors, joint moments and neck against numbers worked out by hand (strengthTest.js): ${r.hand.checks} numbers${r.hand.red.map((x) => `\n      ${x}`).join('')}`);
   check(s.disagree === 0 && s.maxCost <= 5e-4, `vs statics(): ${s.poses} poses (${s.feasible} with equilibrium), ${s.disagree} disagreements, ${s.referenceWrong} invalid answers of statics() (forces do not balance), cost ≤ ${(100 * s.maxCost).toExponential(1)} %, forces ≤ ${s.maxForce.toExponential(1)} BW`);
+  const w = r.apart;
+  check(w.disagree === 0 && w.maxCost <= 5e-4 && s.maxElastic <= 5e-4 && w.maxElastic <= 5e-4, `cap and measure of a hand two numbers: slow = fast in ${w.feasible} poses (cost rel. diff ≤ ${w.maxCost.toExponential(1)}), the version with slopes = fast (≤ ${Math.max(s.maxElastic, w.maxElastic).toExponential(1)}), ${w.disagree} disagreements`);
   const h = r.shoulder;
   check(h.plane < 1e-9 && h.spread < 0.005 && h.step < 0.005, `shoulder axes: measured planes off by ${h.plane.toExponential(1)}; arm straight up: cost differs ${(100 * h.spread).toFixed(2)} % round the top (${(100 * h.unblended).toFixed(0)} % without the transition), at most ${(100 * h.step).toFixed(2)} % per 0.01°`);
   if (!r.proto) lines.push('SKIPPED: prototype not found (prototype, mirror, speed, climbing poses)');
@@ -304,4 +309,5 @@ if (typeof window === 'undefined' && typeof process !== 'undefined' && process.a
   const r = await run();
   console.log(report(r));
   if (process.argv.includes('--tables')) console.log('\n' + r.tables);
+  process.exitCode = r.red ? 1 : r.skipped ? 2 : 0; // 2 = nothing red, but the prototype was not there, so half was not checked
 }

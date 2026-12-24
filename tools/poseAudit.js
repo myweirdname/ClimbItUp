@@ -306,7 +306,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
   // degrees of real jumps; frame counts for the hard rows (impossible, wall/hold > TOUCH); safety nets per new transition plan.
   const trend = { degS: {}, wallCmS: {}, holdCmS: {}, selfCmS: {}, jumpDeg: {},
     frames: { rest: 0, move: 0 }, impossible: { rest: 0, move: 0 }, wallFrames: { rest: 0, move: 0 }, holdFrames: { rest: 0, move: 0 },
-    holdDeep: { cm: 0, move: null, part: '' }, wallDeep: { cm: 0, move: null, part: '' }, impAt: [],
+    holdDeep: { cm: 0, move: null, part: '' }, wallDeep: { cm: 0, move: null, part: '' }, impAt: [], impDeep: { deg: 0, move: null, joint: '' }, // (degrees beyond extreme)
     nets: { safety: 0, fallback: 0, push: 0, clavicle: 0, steeper: 0, plans: 0, triesDone: 0, tryStop: 0, jam: 0 } };
   let lastKp = null;
   const addTo = (o, k, x) => { if (x > 0) o[k] = (o[k] || 0) + x; };
@@ -317,6 +317,7 @@ export async function audit({ dt = 1 / 30, settle = 0.8, maxMoves = Infinity, wo
       T.frames[phase]++;
       for (const [name, over] of m.rom) addTo(T.degS, name.replace(/^(lh|rh|lf|rf)\./, ''), over * dt);
       if (m.rom.some((x) => x[2] === 2)) { T.impossible[phase]++; if (T.impAt.length < 12 && !T.impAt.includes(i)) T.impAt.push(i); }
+      for (const x of m.rom) if (x[2] === 2 && x[3] > T.impDeep.deg) T.impDeep = { deg: +x[3].toFixed(2), move: i, joint: x[0] };
       for (const [k, d] of Object.entries(m.partWall)) addTo(T.wallCmS, k, (d - TOUCH) * 100 * dt);
       for (const [k, d] of Object.entries(m.partHold)) addTo(T.holdCmS, k, (d - TOUCH) * 100 * dt);
       for (const [k, d] of Object.entries(m.selfPen)) addTo(T.selfCmS, k, d * 100 * dt);

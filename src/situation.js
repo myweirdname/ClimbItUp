@@ -18,7 +18,7 @@
 import { wristTarget, footTargets } from './rig.js';
 import { gripWorld, HOLD_RADIUS } from './holds.js';
 import { IDENT, standFrame } from './frame.js';
-import { SHAPE } from './thickness.js';
+import { SHAPE, SHOE } from './thickness.js';
 import { SIDE, PAIR } from './util.js';
 import { COST_VERSION } from './stanceCost.js';
 
@@ -125,6 +125,13 @@ export function moveSituations(body, grips, on, next, opts) {
   return { R, G: { ...R, limbs, obstacles: obstaclesOf(body, grips, after, limbs, next.n) } };
 }
 
+// The stance in the middle of a move for which only ONE hand carries: between two hands and two hands she hangs on it, the other hand and both legs free. Letting go and grabbing while she hangs
+// quite still asks too much of shoulder and trunk; the swing between the three is a movement and does not exist yet. null = more than one contact carries (or a foot): no hang needed.
+export function hangSituation(body, grips, on, limb, opts) {
+  const rest = LIMBS.filter((n) => n !== limb && on[n] != null); if (rest.length !== 1 || rest[0][1] !== 'h') return null;
+  return makeSituation(body, grips, { [rest[0]]: on[rest[0]] }, opts);
+}
+
 // The situations of a whole move as the path search wants them (movePath.js makeMove: before, after) and those of its two stances: R = letting go, G = just grabbed.
 //   from hold to hold: R = before, G = after · a FOOT that lets go (hold null): G = null, it hangs free as in the rest stance after it · a free foot that grabs: R = null
 export function pathSituations(body, grips, on, { n, hold }, opts) {
@@ -160,12 +167,20 @@ export function wallKey(shape) {
   return hash(canon(shape.blocks.map((B) => B.faces.map((f) => [f.real, f.pts.map(arr)]))));
 }
 const BODY_HASH = new WeakMap();
-// cost version · passive variant · body · wall · role · everything in the situation that the result depends on. The role 'rest' does not look at the
+// The shoe decides where a foot can stand (stancePose.js), so another shoe must give another key. The shoe that the stored answers (hall/moves/*.json,
+// browser storage) were computed with adds nothing, so their keys stay; any other shoe is added to the body part. Do NOT update this number after a
+// change of the shoe unless the saved sets have been computed again with it.
+const SHOE_OF_SAVED = { 'ErikaArcher.glb': '2d9539622f4990b0' };
+function bodyKey(body) {
+  const shoe = SHOE[body.key], h = shoe && hash(canon(shoe));
+  return hash(canon(body)) + (!h || h === SHOE_OF_SAVED[body.key] ? '' : `+${h}`);
+}
+// cost version · passive variant · body (with its shoe) · wall · role · everything in the situation that the result depends on. The role 'rest' does not look at the
 // next move (stanceCost.js), so `next` is left out there; build rest situations without it, else the holds in the way can differ.
 export function situationKey(S, { role = 'rest', passive = 'balance', wall, version = COST_VERSION } = {}) {
   if (!wall) throw new Error('situation: no wall key');
   let body = BODY_HASH.get(S.body);
-  if (!body) BODY_HASH.set(S.body, body = hash(canon(S.body)));
-  const { limbs, floor, frame, next, obstacles } = S;
-  return [version, passive, S.body.key, body, wall, role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles }))].join('|');
+  if (!body) BODY_HASH.set(S.body, body = bodyKey(S.body));
+  const { limbs, floor, frame, next, obstacles, stand } = S; // (stand: how far standing feet may turn, footStance.js; absent = nothing in the key)
+  return [version, passive, S.body.key, body, wall, role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles, ...(stand && Object.keys(stand).length ? { stand } : {}) }))].join('|');
 }

@@ -8,6 +8,9 @@
 //             Input: plan/hall.json (tools/hallData.js). A saved file is used again: only what is missing is computed
 //   Browser:  (?wall=hall&problem=vert-1&body=new&ahead=0&workers=2)   T = await import('/tools/freeMovesTest.js')
 //             T.fast()                                    thinking, cancelling, resetting, too far (seconds; nothing is computed to the end)
+//             T.faults()                                  the same click again, another route, problems without moves, an error in a frame (seconds; window in view)
+//             T.stopping()                                what she thinks about on screen; Escape, right click and the button stop it (seconds)
+//             T.lights()                                  what lights up: certainly possible, not known, certainly impossible; a "no" of the search is none of the last (at once)
 //             T.queue([['lf', 'g'], ['lh', 'f']], { port })   several clicks, saved after every one
 //             T.speed([1, 5, 8, 10, 11])                  poses per second with that many workers, and the longest pause of the picture (half a minute each)
 //             T.round({ port })                           the waiting times that count: only on a quiet computer, window in view, address ?wall=hall&problem=vert-1&body=new&ahead=0&fresh=1
@@ -35,7 +38,7 @@ async function main(fs, Worker) {
   // every worker message tells how much processor time its thread has used: the difference belongs to the job of that task
   const spawn = (url) => {
     const w = new Worker(new URL(import.meta.url), { workerData: String(url) }), last = { cpu: 0, job: 0 }, out = { terminate: () => w.terminate(), onmessage: null, onerror: null, postMessage: (m) => { if (m.type === 'job') jobs.set(m.id, m.job); if (m.type === 'task') last.job = m.job; w.postMessage(m); } };
-    w.on('message', ({ cpu, ...data }) => { const all = (cpu.user + cpu.system) / 1e6, q = work.get(last.job) || { cpu: 0, tasks: 0 }; if ('id' in data) { q.cpu += all - last.cpu; q.tasks++; work.set(last.job, q); } last.cpu = all; out.onmessage?.({ data }); }); w.on('error', (e) => out.onerror?.({ message: String(e.stack || e) })); return out;
+    w.on('message', ({ cpu, ...data }) => { if (data.beat) { out.onmessage?.({ data }); return; } const all = (cpu.user + cpu.system) / 1e6, q = work.get(last.job) || { cpu: 0, tasks: 0 }; if ('id' in data) { q.cpu += all - last.cpu; q.tasks++; work.set(last.job, q); } last.cpu = all; out.onmessage?.({ data }); }); w.on('error', (e) => out.onerror?.({ message: String(e.stack || e) })); return out;
   };
   const shape = openWall(H.wall), saved = opt.save && fs.existsSync(opt.save) ? [JSON.parse(fs.readFileSync(opt.save))] : [], groups = Object.fromEntries(H.problems.flatMap((q) => Object.keys(q.names).map((h) => [h, q.id])));
   // what else a computation found (stanceJobs.js note): next to the answers, in <save>.notes, one line each. The browser keeps the same in its storage (history())
@@ -97,7 +100,7 @@ export async function fast() {
   await game().climber.loading;
   const { climber: c, wall } = game(), M = c.moves, red = [], no = (bad, t) => { if (bad) red.push(t); }, run = (s) => { for (let t = 0; t < s; t += 1 / RATE) c.update(1 / RATE, still); }, turn = () => new Promise((ok) => { const m = new MessageChannel(); m.port1.onmessage = () => ok(); m.port2.postMessage(0); });
   c.reset(wall.start); const fresh = state(c), free = holdOf('g'), other = holdOf('f'), [n0, h0] = wall.betaFor()[0], svc = M.service, busy = () => svc.work.size;
-  no(!c.startMove('lf', free).ok || c.phase !== 'thinks', 'an unknown hold does not make her think'); await turn(); run(0.1); no(!/^Thinking/.test(c.notice), `no "Thinking": ${c.notice}`); no(!busy(), 'nothing is asked of the service'); no(JSON.stringify(JSON.parse(state(c)).slice(1)) !== JSON.stringify(JSON.parse(fresh).slice(1)), 'she moves while she thinks');
+  no(!c.startMove('lf', free).ok || c.phase !== 'thinks', 'an unknown hold does not make her think'); await turn(); run(0.1); no(!/^Thinking/.test(c.thinkingAbout?.text), `no "Thinking": ${c.thinkingAbout?.text}`); no(!busy(), 'nothing is asked of the service'); no(JSON.stringify(JSON.parse(state(c)).slice(1)) !== JSON.stringify(JSON.parse(fresh).slice(1)), 'she moves while she thinks');
   const keys = [...svc.work.keys()]; no(!c.startMove('lh', other).ok, 'another click is refused'); await turn(); no([...svc.work.keys()].some((k) => keys.includes(k)), 'the first question still runs after another click'); no(c.next?.hold !== other, 'the second click did not replace the first');
   no(!c.startMove(n0, h0).ok || c.phase !== 'moves', 'a saved move does not go at once while something is computed'); await turn(); no(busy(), 'the question still runs after a click on a saved move'); while (c.move) c.update(1 / RATE, still);
   c.reset(wall.start); c.startMove('lf', free); await turn(); c.reset(wall.start); await turn(); no(busy(), 'the question still runs after a reset'); no(state(c) !== fresh, 'reset while thinking does not give the start stance');
@@ -108,6 +111,81 @@ export async function fast() {
     c.startMove('lf', far && holdOf('i')); await turn(); no(![...svc.work.values()].some((e) => e.prio <= 0), 'a click while looking ahead does not go first'); c.startMove(n0, h0); await turn(); no(!busy() || [...svc.work.keys()].some((k) => first.some((e) => e[0] === k)), 'does not look ahead from the stance she is going to');
   } finally { M.look = look; c.reset(wall.start); } await turn(); no(busy(), 'looking ahead goes on after a reset');
   c.reset(wall.start); return { ok: !red.length, red };
+}
+
+// The faults a player can run into: the same click again, an error in a frame, a problem without computed moves, a hold of another route. Seconds; nothing is computed to the end
+export async function faults() {
+  await game().climber.loading;
+  const G = game(), { climber: c, wall } = G, M = c.moves, red = [], no = (bad, t) => { if (bad) red.push(t); }, wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), own = wall.problem.id, asked = () => M.log?.length ?? 0;
+  // three clicks on the same hold = one computation, also with another limb chosen by itself
+  c.reset(wall.start); const hold = holdOf('g'), n = asked(); c.startMove(c.autoPick(hold) || 'lf', hold); const q = c.next, limb = q?.limb;
+  for (let k = 0; k < 2; k++) { await wait(100); c.startMove(c.autoPick(hold) || 'lf', hold); }
+  no(asked() - n !== 1 || c.next !== q || c.next?.limb !== limb, `three clicks on one hold: ${asked() - n} computations`);
+  // a hold of another route can be chosen like any other hold: it is computed
+  c.reset(wall.start); const other = holdOf('vert-2/f'), m = asked(), res = c.startMove('lf', other);
+  no(!res.ok || asked() !== m + 1 || c.phase !== 'thinks', `a hold of another route is not computed: ${res.reason}`);
+  // every problem without computed moves: she is visible, stands outside the wall, and the message says why
+  const without = [];
+  for (const p of wall.problems.filter((p) => p.id !== own)) {
+    G.problem(p.id); await wait(0); if (c.rest) continue; without.push(p.id); c.update(1 / RATE, still);
+    const deep = LIMBS.flatMap((l) => c.B[l].slice(0, 3)).concat([c.B.hips, c.B.head]).map((b) => b.getWorldPosition(c.hip.clone())).filter((x) => wall.shape.dist(x) < 0.03 || x.y < wall.floor - 0.03);
+    no(!c.character.visible, `${p.id}: invisible`); no(deep.length, `${p.id}: ${deep.length} joints in the wall or the pad`); no(!c.noStart || !document.getElementById('msg').textContent.includes(c.noStart.replace(/ \d+ s$/, '')), `${p.id}: no message`); // (without the seconds, that go on)
+    no(c.startMove('lh', p.start.lh).ok, `${p.id}: a move is accepted`);
+  }
+  G.problem(own); c.update(1 / RATE, still); no(!c.rest || !c.character.visible || document.getElementById('msg').textContent, 'back on the first problem: not as before');
+  // an error in a frame: the loop goes on, shown and logged once
+  const update = c.update, error = console.error; let calls = 0, logged = 0; console.error = () => logged++;
+  c.update = function (...a) { if (++calls <= 3) throw new Error('test fault'); return update.apply(this, a); };
+  try { await wait(600); } finally { c.update = update; console.error = error; }
+  const shown = document.getElementById('gameError');
+  no(calls <= 3, `after an error in a frame the loop stops (${calls} frames${document.hidden ? '; the window has to be in view' : ''})`); no(logged !== 1, `three equal errors: logged ${logged} times`); no(!shown?.textContent.includes('test fault'), 'the error is not shown');
+  if (shown) shown.style.display = 'none'; G.frameErrors?.splice(0); c.reset(wall.start);
+  return { ok: !red.length, red, problemsWithoutMoves: without.length };
+}
+
+// The light of a hold. A "no" of the search is no proof: weak like a hold that is not known, not red, its own message, and it only counts for exactly the stance that was searched from
+export async function lights() {
+  await game().climber.loading;
+  const { moveName } = await import('../src/plannedMoves.js'), { climber: c, wall } = game(), M = c.moves, red = [], no = (bad, t) => { if (bad) red.push(t); }, asked = () => M.log.length; c.reset(wall.start);
+  const [n0, sure] = wall.betaFor()[0], open = holdOf('vert-2/f'), far = wall.holds.find((h) => LIMBS.every((n) => M.quick(c.rest.on, n, h.id).why === 'length')), mine = c.limbs.rh.hold, at = (n, h, over = false) => c.tint(n, h, over);
+  const yes = at(n0, sure), maybe = at('lf', open);
+  no(!yes?.ok || !maybe?.ok || !(yes.light > 2 * maybe.light), `possible (${yes?.light}) is not clearly brighter than not known (${maybe?.light})`); no(!(maybe?.light >= 0.15), 'not known is hardly visible');
+  for (const [n, h, why] of [['lf', far, 'too far'], ['lf', mine, 'a foot on the hold of a hand']]) { no(at(n, h), `${why}: lights up`); no(at(n, h, true)?.ok !== false, `${why}: not red when pointed at`); no(c.startMove(n, h).ok, `${why}: accepted`); }
+  // the search found nothing from this stance (pretended)
+  const name = moveName(c.rest, 'lf', open.id), stance = c.rest; M.moves.set(name, { ok: false, why: 'stance', text: "Can't find a way to hold that (no balance)", blocked: [] });
+  try {
+    const n = asked(), said = c.startMove('lf', open); no(at('lf', open)?.light !== maybe.light || !at('lf', open, true)?.ok, 'a "no" of the search looks impossible');
+    no(said.ok || said.reason !== 'Not found from this stance (no balance)', `a "no" of the search says: ${said.reason}`); no(asked() !== n, 'the same search is done again'); no(c.check('lf', open).ok, 'the game chooses a limb that was tried already');
+    c.rest = { ...stance, v: stance.v.map((x, i) => (i ? x : x + 0.01)) }; no(c.judge('lf', open).tried || c.judge('lf', open).ok !== null, 'the "no" also counts for another stance on the same holds');
+  } finally { M.moves.delete(name); c.reset(wall.start); }
+  return { ok: !red.length, red, light: { possible: yes?.light, notKnown: maybe?.light } };
+}
+
+// Stopping a computation: the screen says what she is thinking about and how to stop; Escape, a right click and the button stop it and nothing has changed. Seconds
+export async function stopping() {
+  await game().climber.loading;
+  const G = game(), { climber: c, wall } = G, M = c.moves, red = [], no = (bad, t) => { if (bad) red.push(t); }, wait = () => new Promise((ok) => setTimeout(ok, 100));
+  const canvas = document.querySelector('#app canvas'), panel = () => document.getElementById('thinking'), shown = () => !!panel() && panel().style.display !== 'none';
+  const key = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  const mouse = (type, x, button = 2) => canvas.dispatchEvent(new PointerEvent(type, { button, pointerType: 'mouse', pointerId: 1, clientX: x, clientY: 300, bubbles: true }));
+  const rightClick = () => { mouse('pointerdown', 300); mouse('pointerup', 300); };
+  const other = holdOf('vert-2/f'), ask = () => { c.reset(wall.start); c.startMove('lf', other); G.showThinking?.(); };
+  c.reset(wall.start); const fresh = state(c);
+  ask(); const said = shown() ? panel().textContent : '';
+  no(!said.includes('Diagonal to the right') || !said.includes('hold f') || !said.includes('left foot'), `the screen does not say what she thinks about: "${said}"`);
+  no(!/Esc/.test(said) || !panel()?.querySelector('button'), 'the screen does not say how to stop, or there is no button');
+  for (const [name, stop] of [['Escape', key], ['right click', rightClick], ['button', () => panel()?.querySelector('button').click()]]) {
+    ask(); stop(); await wait(); G.showThinking?.();
+    no(c.phase !== 'rest' || c.thinkingAbout, `${name} does not stop the computation`); no(M.service.work.size, `${name}: the search still runs`); no(state(c) !== fresh, `${name}: something changed`); no(shown(), `${name}: the panel stays`);
+  }
+  // after 90 s she says that it is a hard one and how to stop, and goes on (the clock of the question is put back, nobody waits here)
+  ask(); no(/hard move/.test(panel().textContent), 'says at once that it is a hard move'); M.asked.since -= 91000; G.showThinking?.(); no(!/hard move.*stop/.test(panel().textContent), 'after 90 s: not a word about a hard move'); no(!M.service.work.size || !c.thinkingAbout, 'after 90 s: the search has stopped');
+  ask(); mouse('pointerdown', 300); mouse('pointermove', 420); mouse('pointerup', 420); no(c.phase !== 'thinks', 'turning the camera (right drag) stops the computation');
+  // the next click works at once, and Escape without a computation changes nothing
+  const [n0, h0] = wall.betaFor()[0]; key(); await wait(); no(!c.startMove(n0, h0).ok || c.phase !== 'moves', 'a saved move does not go at once after stopping'); key(); no(c.phase !== 'moves', 'Escape stops a movement');
+  // thinking about the next move while she moves: stopped, the movement goes on
+  c.startMove('lf', other); G.showThinking?.(); no(!shown(), 'no panel while computing during a move'); key(); no(c.next || c.phase !== 'moves', 'during a move: the computation is not stopped, or the movement is');
+  c.reset(wall.start); G.showThinking?.(); return { ok: !red.length, red };
 }
 
 // A real click: how long until "she can hold it", until the stances are there, until she moves; then every frame of the movement measured as in plannedTest.js

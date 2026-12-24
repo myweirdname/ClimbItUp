@@ -14,11 +14,13 @@
 //     saved  path (control points) of a similar move and the stances it was made for: { C, A, R, G, B }. Starts there instead of 1 and 2
 //     run    does a list of tasks and gives the results in the same order: here one after the other, with workers all at once. The rounds have a fixed size and every task its own random numbers,
 //            so the answer does not depend on how many workers there are
-import { firstGuess, halve, spansOf, stanceProblem } from './movePath.js';
+//     → also { jump, jumpAt }: the most sudden step of a joint in the finished path, m/s (suddenStep, pathLimits.js; above JUMP it shows). Only reported: it changes no path and refuses none
+import { clock, fineFrames, firstGuess, frames, halve, poseAt, spansOf, stanceProblem } from './movePath.js';
 import { legSlots } from './stancePose.js';
 import { makeRng, sqp } from './stanceSearch.js';
 import { SCALE } from './stanceCost.js';
 import { refinePath } from './pathSQP.js';
+import { suddenStep } from './pathLimits.js';
 
 // [all assumption, chosen from measurements] drop = [x, a, y, b]: give up after a rounds when still above x × the best, after b rounds above y ×
 export const RULE = { rough: 8, second: 24, keep2: 4, split: 2, noise: 1, keep: 3, pieces: 4, turn: 4, rounds: 8, gain: 0.005,
@@ -30,7 +32,12 @@ const TURNS = [[[9, 1]], [[10, 1]], [[11, 1]], [[12, 1]], [[11, 1], [13, -0.7]],
 // One task = one refinePath; plain data in and out. near: first a cheaper look (win: only the control points win[0]..win[1] move; or fewer poses); the real thing follows only when that came close to the best.
 export function doTask(move, t) {
   if (t.stance) { const c0 = performance.now(), pb = stanceProblem(move, t.stance), r = sqp(pb, t.v), v = Array.from(r.v), e = pb.eval(v); return { v, ok: !!e.ok, J: e.cost, evals: r.evals || 0, slopes: 0, ms: performance.now() - c0 }; }
-  return onePath(move, t);
+  const r = onePath(move, t); return t.jump && r.ok ? { ...r, ...jumpOf(move, { C: r.C, spans: spansOf(move, r.C.length - 2), more: fineFrames(move, { C: r.C, spans: spansOf(move, r.C.length - 2) }) }) } : r;
+}
+// The most sudden step of a joint while the game plays this path (m = frames per span with a time, as pathPlanner.js FRAMES)
+export function jumpOf(move, path, m = 60) {
+  const E = clock(move, frames(path, m)), LIMBS = ['lh', 'rh', 'lf', 'rf'];
+  return suddenStep((t) => { const { P } = poseAt(move, E, t); return [...LIMBS.flatMap((n) => (n[1] === 'h' ? [P.sh[n], P.el[n], P.wr[n]] : [P.hip[n], P.kn[n], P.an[n]])), P.X, P.head]; }, E.at(-1).t);
 }
 function onePath(move, { C, opt: { drop, near, ...opt }, best, win }) {
   const c0 = performance.now(), sum = { evals: 0, slopes: 0, iterations: 0 }, one = (C1, o, d) => { const r = refinePath(move, C1, { reuse: 0, ...o, stop: d && best < Infinity ? (it, now) => { const J = now.J + 100 * now.bad; return (it >= d[1] && J > d[0] * best) || (it >= d[3] && J > d[2] * best); } : null }); for (const k in sum) sum[k] += r[k]; return r; };
@@ -66,6 +73,6 @@ export async function searchPath(move, S, { seed = 1, saved = null, rule = RULE,
     const better = (await go('round ' + k, list)).filter((r) => r.ok && r.J < best.J).sort((a, b) => a.J - b.J), old = best; if (better.length) best = better[0]; if (!better.length || best.J > old.J * (1 - rule.gain)) break;
     both = better[1] ? best.C.map((q, i) => q.map((x, j) => x + better[1].C[i][j] - old.C[i][j])) : null; // (the two best changes together: often about different limbs)
   }
-  const last = least(await go('finish', [{ C: best.C, opt: O.finish, best: Infinity }])); // (none: somewhere between the poses that count a limit stays broken; not a path to use: search without `saved`)
-  return { ok: !!last, C: (last || best).C, spans: spansOf(move, best.C.length - 2), J: (last || best).J, seed, limb: move.limb, passive: move.passive, watch: last?.watch, cost };
+  const last = least(await go('finish', [{ C: best.C, opt: O.finish, best: Infinity, jump: true }])); // (none: somewhere between the poses that count a limit stays broken; not a path to use: search without `saved`)
+  return { ok: !!last, C: (last || best).C, spans: spansOf(move, best.C.length - 2), J: (last || best).J, seed, limb: move.limb, passive: move.passive, watch: last?.watch, jump: last?.jump, jumpAt: last?.jumpAt, cost };
 }

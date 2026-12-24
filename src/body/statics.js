@@ -7,7 +7,7 @@
 //    friction that is not there). Hands also have a cap f·n ≤ fmax.
 //  - With 3–4 contacts the forces are not unique; the body is assumed to pick the least effort (static optimisation, Crowninshield &
 //    Brand, J Biomech 14, 1981, here with n = 2 and joints instead of muscles – ASSUMPTION): minimise
-//        Σ_joints,axes (τ / τmax,direction)² + Σ_hands (|f| / fmax)²        (+ ε·|f_foot|² only to make the answer unique)
+//        Σ_joints,axes (τ / τmax,direction)² + Σ_hands (|f| / fref)²        (+ ε·|f_foot|² only to make the answer unique)
 //    with τmax per direction from strength.js (flexion and extension differ). Split per axis as τ = τmax+·u+ − τmax−·u−, u± ≥ 0
 //    → a convex quadratic programme with a diagonal Hessian, solved exactly with the dual active-set method of Goldfarb & Idnani
 //    (Math. Programming 27, 1983) – qp() below. Infeasible (no equilibrium within the cones) is detected by the method itself.
@@ -16,7 +16,7 @@
 //    ab/adduction, rotation about the upper arm / thigh), elbow / knee / ankle = hinge (the other components are carried by
 //    ligaments and bone: reported as `passive`, not in the cost), lumbar joint = 3 axes in the pelvis frame.
 //
-// Use: statics(body, P, contacts, opts) – P as in mass.js, contacts = [{ limb: 'lh'|'rh'|'lf'|'rf', p, n, t1?, mu, fmax? (N) }],
+// Use: statics(body, P, contacts, opts) – P as in mass.js, contacts = [{ limb: 'lh'|'rh'|'lf'|'rf', p, n, t1?, mu, fmax? (N, the cap), fref? (N, the measure in the cost; default = fmax) }],
 // opts = { strength (strengthOf(body)), g: [0, −9.81, 0], eps }. Result: { ok, f, tau, util, effort, parts, share, ... } or
 // { ok: false, why }.
 import { v3, add, sub, mul, dot, cross, len, norm, lerp, segmentsOf } from './mass.js';
@@ -229,7 +229,7 @@ export function statics(body, P, contacts, { strength = strengthOf(body), g = [0
   const nf = 3 * C.length, nx = nf + 2 * axes.length;
   const g2 = new Array(nx).fill(2); // u±: cost u² → ½·2·u²
   C.forEach((c, i) => {
-    const fm = c.hand && c.fmax ? c.fmax / W : null;
+    const fm = c.hand && c.fmax ? (c.fref ?? c.fmax) / W : null;
     for (let k = 0; k < 3; k++) g2[3 * i + k] = fm ? 2 / (fm * fm) : 2 * eps;
   });
   const row = () => new Array(nx).fill(0);
@@ -282,7 +282,7 @@ export function statics(body, P, contacts, { strength = strengthOf(body), g = [0
   C.forEach((c, i) => {
     const fi = [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
     f[c.limb] = mul(fi, W);
-    if (c.hand && c.fmax) handCost += dot(fi, fi) / (c.fmax / W) ** 2;
+    if (c.hand && c.fmax) handCost += dot(fi, fi) / ((c.fref ?? c.fmax) / W) ** 2;
     if (c.hand) handUp += dot(fi, up); else footUp += dot(fi, up);
   });
   axes.forEach((ax, q) => {

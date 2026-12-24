@@ -105,16 +105,23 @@ export const THRESHOLDS = {
 // Known exceptions to a HARD row (explained and accepted by the user). `rowName` = exactly the text of the row, `acceptedValue` =
 // the accepted value: as long as the row is not worse (now ≤ acceptedValue) it shows KNOWN instead of RED; worse → RED again.
 // The old KNOWN list (Ninja jump/flip, Erika severity beyond extreme) was about rows that are now trend / info (step 0a).
+// `deep`: how DEEP it may be per seed or problem (cm beyond TOUCH, or degrees beyond extreme): the same number of frames with a body part deeper in the wall is worse too. The values are those of
+// the 0a baseline (degrees: first measured 2026-12-24 on the same poses). Not in the list = nothing accepted there. DEEP_PLAY = rounding of the saved numbers.
 // Step 0 afwerking (user decision A1, 2026-12-18): the six red hard rows of the 0a baseline are known faults that steps 1-2 must
 // solve; the accepted value is the frame count (rest + move, summed over the seeds) in the saved baseline. Worse -> RED again.
 const A1 = { date: '2026-12-18', reasonText: 'known fault, solved in steps 1-2 (decision A1)' };
+const DEEP_PLAY = 0.011;
 export const BEKEND = [
-  { rowName: 'Erika natural s7/s1/s9: body > TOUCH into a hold', acceptedValue: 546, ...A1, reasonText: 'thigh/forearm against a hold (open point "thigh against hold")' },
-  { rowName: 'Erika natural s7/s1/s9: joint beyond extreme', acceptedValue: 26, ...A1 },
-  { rowName: 'Erika s7 arrows during move 9: joint beyond extreme', acceptedValue: 1, ...A1 },
-  { rowName: 'hall (18 problems, Erika): body > TOUCH into the wall', acceptedValue: 458, ...A1, reasonText: 'hall = b0 "before" measurement (was info)' },
-  { rowName: 'hall (18 problems, Erika): body > TOUCH into a hold', acceptedValue: 630, ...A1, reasonText: 'hall = b0 "before" measurement (was info)' },
-  { rowName: 'hall (18 problems, Erika): joint beyond extreme', acceptedValue: 1207, ...A1, reasonText: 'hall = b0 "before" measurement (was info)' },
+  { rowName: 'Erika natural s7/s1/s9: body > TOUCH into a hold', acceptedValue: 546, deep: { s7: 3.31, s1: 2.81, s9: 4.73 }, ...A1, reasonText: 'thigh/forearm against a hold (open point "thigh against hold")' },
+  { rowName: 'Erika natural s7/s1/s9: joint beyond extreme', acceptedValue: 26, deep: { s7: 12.7, s1: 7.4, s9: 18.5 }, ...A1 },
+  { rowName: 'Erika s7 arrows during move 9: joint beyond extreme', acceptedValue: 1, deep: { arrows: 7.8 }, ...A1 },
+  { rowName: 'hall (18 problems, Erika): body > TOUCH into the wall', acceptedValue: 458, ...A1,
+    deep: { 'roof-1': 43.8, 'roof-2': 13.44, 'corner-1': 9.1, 'vol-1': 10.48, 'vol-2': 5.51, 'arete-1': 3.29, 'arete-2': 2.76 }, reasonText: 'hall = b0 "before" measurement (was info)' },
+  { rowName: 'hall (18 problems, Erika): body > TOUCH into a hold', acceptedValue: 630, ...A1,
+    deep: { 'slab-1': 0.83, 'slab-2': 5.97, 'vert-1': 0.67, 'over20-1': 3.09, 'over20-2': 3.2, 'over40-1': 0.72, 'over40-2': 0.22, 'roof-1': 7.64, 'roof-2': 12.12, 'kink-1': 0.21, 'kink-2': 2.65,
+      'corner-1': 0.63, 'corner-2': 3.81, 'vol-2': 1.44, 'arete-1': 2.43, 'arete-2': 0.58 }, reasonText: 'hall = b0 "before" measurement (was info)' },
+  { rowName: 'hall (18 problems, Erika): joint beyond extreme', acceptedValue: 1207, ...A1,
+    deep: { 'slab-2': 49.2, 'roof-1': 59.7, 'roof-2': 94.3, 'kink-1': 8.4, 'kink-2': 5.7, 'vol-1': 91.2, 'arete-1': 28.5, 'arete-2': 101.2 }, reasonText: 'hall = b0 "before" measurement (was info)' },
 ];
 const known = (rowName) => BEKEND.find((b) => b.rowName === rowName);
 
@@ -427,7 +434,7 @@ async function arrowsOne(wall) {
   await c.loading;
   c.obstacles = wall.holds;
   const g = window.game, keep = { wall: g.wall };
-  const m = { frameCount: 0, penetrations: 0, impossible: 0, safetyNet: 0, jumps: 0, jumpMax: 0, replanned: 0, hipShiftCm: 0 };
+  const m = { frameCount: 0, penetrations: 0, impossible: 0, impDeg: 0, safetyNet: 0, jumps: 0, jumpMax: 0, replanned: 0, hipShiftCm: 0 };
   let prev = null, prevHip = null, rot1 = null, rot2 = null, hipRef = null, hip0 = null;
   const onFrame = (phase, i) => {
     if (i < P.move) return;
@@ -436,6 +443,7 @@ async function arrowsOne(wall) {
     m.frameCount++;
     if (f.thruWall > TOUCH) m.penetrations++;
     if (f.rom.some((x) => x[2] === 2)) m.impossible++;
+    for (const x of f.rom) if (x[2] === 2) m.impDeg = Math.max(m.impDeg, r2(x[3]));
     if (f.safety) m.safetyNet++;
     const r0 = f.boneRot;
     if (rot2 && rot1 && r0) rot1.forEach((x, b) => { if (x > 15 && x > 2 * Math.max(rot2[b], r0[b])) { m.jumps++; m.jumpMax = Math.max(m.jumpMax, Math.round(x)); } });
@@ -636,13 +644,15 @@ export async function loadBaseline(url = '/.claude/regress-baseline.json') {
 const HARD = 'HARD', TRD = 'TREND';
 export function compare(cur, base) {
   const rows = [];
-  const row = (rowGroup, rowName, baseVal, curVal, threshold, status, val = curVal) => {
+  const row = (rowGroup, rowName, baseVal, curVal, threshold, status, val = curVal, depths = null) => { // depths: { seed or problem: how deep }, where that was measured
     const r = { rowGroup, rowName, baseVal: baseVal ?? '–', curVal, threshold: threshold ?? '', status };
     const k = status === 'RED' && known(rowName);
-    if (k && typeof val === 'number' && val <= k.acceptedValue + 1e-9) Object.assign(r, { status: 'KNOWN', reasonText: `${k.reasonText} (${k.date}, accepted ≤ ${k.acceptedValue})` });
+    const deeper = k?.deep && depths ? Object.entries(depths).filter(([n, x]) => x > (k.deep[n] ?? 0) + DEEP_PLAY) : [];
+    if (deeper.length) r.reasonText = `known fault, but deeper than accepted: ${deeper.map(([n, x]) => `${n} ${x} (≤ ${k.deep[n] ?? 0})`).join(', ')}`;
+    else if (k && typeof val === 'number' && val <= k.acceptedValue + 1e-9) Object.assign(r, { status: 'KNOWN', reasonText: `${k.reasonText} (${k.date}, accepted ≤ ${k.acceptedValue})` });
     rows.push(r);
   };
-  const hard = (rowName, curVal, threshold, ok, baseVal, val) => row(HARD, rowName, baseVal, curVal, threshold, ok ? 'GREEN' : 'RED', val);
+  const hard = (rowName, curVal, threshold, ok, baseVal, val, depths) => row(HARD, rowName, baseVal, curVal, threshold, ok ? 'GREEN' : 'RED', val, depths);
   const info = (group, rowName, baseVal, curVal) => row(group, rowName, baseVal, curVal, 'info', 'INFO');
   const sameUA = base && base.ua === cur.ua;
   const uaWarn = base && !sameUA ? 'baseline from another browser (version): traces compared anyway – differences may then be caused by the browser' : null;
@@ -692,10 +702,11 @@ export function compare(cur, base) {
   const bodyHard = (label, list, key, deepKey, what) => {
     const bad = list.filter(([, t]) => t && t[key].rest + t[key].move > THRESHOLDS[what]);
     const missing = list.filter(([, t]) => !t).length;
-    const txt = (n, t) => `${n} ${t[key].rest}/${t[key].move} fr` + (deepKey ? ` (${t[deepKey].cm} cm ${t[deepKey].part} move ${t[deepKey].move})` : ` (moves ${t.impAt.join(',')})`);
+    const txt = (n, t) => `${n} ${t[key].rest}/${t[key].move} fr` + (deepKey ? ` (${t[deepKey].cm} cm ${t[deepKey].part} move ${t[deepKey].move})` : ` (moves ${t.impAt.join(',')}${t.impDeep ? `; +${t.impDeep.deg}° ${t.impDeep.joint} move ${t.impDeep.move}` : ''})`);
     const total = list.reduce((s, [, t]) => s + (t ? t[key].rest + t[key].move : 0), 0);
     hard(label, bad.length ? bad.map(([n, t]) => txt(n, t)).join('; ') : `0 frames in ${list.length}${missing ? ` (${missing} without measurement)` : ''}`,
-      `${THRESHOLDS[what]} frames (rest/move)`, !bad.length && !missing, null, total);
+      `${THRESHOLDS[what]} frames (rest/move)`, !bad.length && !missing, null, total,
+      Object.fromEntries(bad.map(([n, t]) => [n, deepKey ? t[deepKey].cm : t.impDeep?.deg]).filter(([, x]) => typeof x === 'number')));
   };
   if (erikaAudits.length) {
     const seedsTxt = erikaAudits.map(([n]) => n).join('/');
@@ -707,7 +718,7 @@ export function compare(cur, base) {
     const p = cur.arrow, who = `${short(ARROW.file)} s${ARROW.seed} arrows during move ${ARROW.move}`;
     hard(`${who}: replanned (otherwise it tests nothing)`, `${p.replanned}× (hip target ${p.hipShiftCm} cm)`, '≥ 1, not refused', p.replanned >= 1 && !p.refusals);
     hard(`${who}: body > TOUCH into the wall`, p.penetrations, `${THRESHOLDS.penetrations} frames`, p.penetrations <= THRESHOLDS.penetrations);
-    hard(`${who}: joint beyond extreme`, p.impossible, `${THRESHOLDS.impossible} frames`, p.impossible <= THRESHOLDS.impossible);
+    hard(`${who}: joint beyond extreme`, p.impossible, `${THRESHOLDS.impossible} frames`, p.impossible <= THRESHOLDS.impossible, null, p.impossible, p.impDeg === undefined ? null : { arrows: p.impDeg });
   }
   if (hallAudits.length) {
     bodyHard(`hall (${hallAudits.length} problems, Erika): body > TOUCH into the wall`, hallAudits, 'wallFrames', 'wallDeep', 'penetrations');

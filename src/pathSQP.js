@@ -133,6 +133,7 @@ function nudge(q, v0, v1, e0, e1) {
 const null_ = (q) => ({ ...q, renew: true }); // (a limit came near that was not looked at before: this pose needs real slopes)
 const FAR = -0.3; // m: limits further away than this are not looked at in one step [assumption: a step never moves anything that far]
 
+export const sizeOf = (move) => { N = move.n; SC = move.scale; }; // (speed trial: lookAt / slopesAt in a worker that never ran refinePath)
 export function refinePath(move, C0, options) { N = move.n; SC = move.scale; return refine(move, C0, options); }
 function refine(move, C0, { m = 5, iterations = 60, box = 1, tol = 1e-3, rho = 100, check = 0, log = null, extra = [], reuse = 2, tried = null, stop = null, win = null } = {}) {
   const { n, list, lo, hi } = layout(move, m, win, C0.length - 2), nv = N * (hi - lo + 1), count = list.length, T = { eval: 0, slope: 0, build: 0, qp: 0 }; let evals = 0, slopes = 0, C = C0.map((c) => Array.from(c));

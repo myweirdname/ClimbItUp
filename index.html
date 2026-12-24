@@ -28,7 +28,6 @@
       <div id="settings">
       <label class="charpick">Character <select id="char"></select></label>
       <label class="charpick">Wall <select id="wall"></select></label>
-      <label class="charpick" id="flexibilityPick" title="How far the joints may go: 1 = average adult (norm), 2 = extremely flexible. Applies to the body; the wall check does not take it into account yet.">Flexibility <select id="flexibility"></select></label>
       <label class="charpick" id="routePick">Route <select id="route"></select></label>
       <label class="charpick" id="problemPick" style="display:none">Problem <select id="problem"></select></label>
       <label class="charpick" id="routeOnlyPick"><input type="checkbox" id="routeOnly" checked /> only holds of my route</label>
@@ -79,10 +78,7 @@
     </div>
 
     <div id="debug" class="panel debug"><div id="debugInfo"></div>
-      <label class="dbgpick" title="How long the body tries extra stances at most when a move would otherwise go through the wall">try limit <select id="tryLimit"></select></label>
-      <label class="dbgpick" title="Draw the contact forces (arrows, 1 m = 1 body weight) and the centre of mass of the current pose from the static-equilibrium measure. Drawing only."><input type="checkbox" id="showForces"> force arrows</label>
-      <label class="dbgpick" title="How many tries per technique the body uses to find its stance. 45 = default; until done = searches until it cannot improve (slower, every stance shifts).">stance search <select id="searchLimit"></select></label>
-      <label class="dbgpick" title="Do clothing and hair count as body thickness (distance to the wall)? No = Erika's legs without tunic and boots (same skeleton as X Bot). Reloads the page (and the wall).">clothing <select id="clothing"><option value="1">counts</option><option value="0">does not count</option></select></label></div>
+      <label class="dbgpick" title="Draw the contact forces (arrows, 1 m = 1 body weight) and the centre of mass of the current pose from the static-equilibrium measure. Drawing only."><input type="checkbox" id="showForces"> force arrows</label></div>
 
     <div id="msg"></div>
     <div id="toast"></div>

@@ -79,7 +79,7 @@ export function drawPose(c, P, grips) {
   const pelvis = axesOf(P.pelvis), chain = c.torsoModel.chain, part = new THREE.Quaternion();
   const bend = (q) => { part.identity().slerp(q, 1 / chain.length); for (const b of chain) rotateWorld(b, part); };
   if (readOff) bend(frameTurn(an.axes(B.hips), an.axes(an.chest)).invert());
-  ch.quaternion.premultiply(frameTurn(an.axes(B.hips), pelvis)); ch.updateMatrixWorld(true);
+  ch.quaternion.premultiply(frameTurn(an.axes(B.hips), pelvis)).normalize(); ch.updateMatrixWorld(true); // (it goes on from the frame before: with the pelvis turned more than 60 degrees a rounding error grows every frame, and without normalize the body is torn after some seconds: tools/drawTest.js)
   bend(frameTurn(pelvis, axesOf(P.chest)));
   ch.position.add(V(P.hip.lf).add(V(P.hip.rf)).sub(wp(B.lf[0])).sub(wp(B.rf[0])).multiplyScalar(0.5)); ch.updateMatrixWorld(true);
 

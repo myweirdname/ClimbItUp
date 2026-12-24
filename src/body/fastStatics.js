@@ -1,5 +1,5 @@
 // Fast static equilibrium of a climbing pose (step 1): the same problem as statics.js – same equilibrium, friction pyramids,
-// hand caps, joint axes and cost Σ(τ/τmax)² + Σ_hands(|f|/fmax)² – solved over the contact forces only (3 per contact).
+// hand caps, joint axes and cost Σ(τ/τmax)² + Σ_hands(|f|/fref)² – solved over the contact forces only (3 per contact).
 // Pure arithmetic, no three.js (browser and Node). Used by the new body (?body=new); statics.js stays as the reference
 // (tools/fastStaticsTest.js compares the two).
 //
@@ -307,10 +307,10 @@ function loosen(red, H0, g0, iq, room) {
 // Per set of contacts fixed: the ways to change the forces without changing their sum and moment (Z), the directions of the limits, and f0 = part[0] + x · part[1] + z · part[2]
 // for a centre of mass at (x, z). Near a solved pose the same limits stay active and every joint keeps the direction of its moment, so one small linear system is left.
 export function forceSystem(body, contacts) {
-  const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? null : null }; });
+  const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? null : null, fref: hand ? c.fref ?? c.fmax ?? null : null }; });
   const o = C[0].p, at = (x, z) => eliminate(C, [o[0] + x, o[1], o[2] + z]), e = at(0, 0), ex = at(1, 0), ez = at(0, 1); if (!e || !ex || !ez) return null; // (contacts on one line: no fixed system)
   const nf = 3 * C.length, n = e.Z.length, w = new Float64Array(nf), H0 = [], part = [e.f0, ex.f0.map((x, k) => x - e.f0[k]), ez.f0.map((x, k) => x - e.f0[k])];
-  for (let q = 0; q < C.length; q++) w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = C[q].hand && C[q].fmax ? (W / C[q].fmax) ** 2 : FOOT_EPS;
+  for (let q = 0; q < C.length; q++) w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = C[q].hand && C[q].fmax ? (W / C[q].fref) ** 2 : FOOT_EPS;
   for (let i = 0; i < n; i++) H0.push(e.Z.map((z) => { let s = 0; for (let k = 0; k < nf; k++) s += w[k] * e.Z[i][k] * z[k]; return s; }));
   return { C, W, Z: e.Z, part, o, w, H0, n, nf };
 }
@@ -326,7 +326,7 @@ export function solveBase(sys, body, P, seg, { passive, strength }) {
 }
 const f0At = (sys, com) => { const x = com[0] - sys.o[0], z = com[2] - sys.o[2], [a, b, c] = sys.part, f = new Float64Array(sys.nf); for (let k = 0; k < f.length; k++) f[k] = a[k] + x * b[k] + z * c[k]; return f; };
 const takePassive = (rows, pas, W) => { for (const q of pas.moments) { const r = rows.find((x) => x.joint === q.joint && x.axis === q.axis); if (r) r.b -= q.m / W; } };
-const squares = (sys, rows, f, sign) => { const u = rows.map((r, i) => (dotn(r.a, f) + r.b) / (sign[i] ? r.m0 : r.m1)); for (let q = 0; q < sys.C.length; q++) if (sys.C[q].hand && sys.C[q].fmax) for (let k = 0; k < 3; k++) u.push(f[3 * q + k] * sys.W / sys.C[q].fmax); return u; };
+const squares = (sys, rows, f, sign) => { const u = rows.map((r, i) => (dotn(r.a, f) + r.b) / (sign[i] ? r.m0 : r.m1)); for (let q = 0; q < sys.C.length; q++) if (sys.C[q].hand && sys.C[q].fmax) for (let k = 0; k < 3; k++) u.push(f[3 * q + k] * sys.W / sys.C[q].fref); return u; };
 // The forces of a pose close to the one of `base` → { u, shares } (or null: singular). only = the one limb that differs
 export function solveNear(sys, base, body, P, seg, { passive, strength }, only = null) {
   const own = jointRows(body, P, seg, sys.C, strength, true, 'swing', only), pas = passive ? passiveMoments(body, P, { strength, scale: passive }) : null; if (pas) takePassive(own, pas, sys.W);
@@ -340,7 +340,7 @@ export function solveNear(sys, base, body, P, seg, { passive, strength }, only =
 }
 
 // body: { mass, height, sex }; P: pose as mass.js (+ elAxis, knAxis; + ang for passive / curves);
-// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands) }] – as statics().
+// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands: the cap), fref? (N, hands: the measure in the cost; default = fmax) }] – as statics().
 // opts: fmax (N, for hand contacts without their own), passive, curves, strength (strengthOf(body)),
 //       relax (≥ 1: μ × relax and from 2 on the hand cap × 4; for a graded penalty when there is no equilibrium [assumption]).
 // Result { ok: true, effort = joints + hands, joints, hands (both cost terms), F (N per limb), tau, util (joint → axis),
@@ -355,7 +355,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]);
     a = norm(a);
     const hand = c.limb[1] === 'h';
-    return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? fmax : null };
+    return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
   });
   const fail = { ok: false, W, com: seg.com };
   const eq = eliminate(C, seg.com);
@@ -374,7 +374,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
 
   const w = new Float64Array(nf);
   for (let q = 0; q < C.length; q++) {
-    const k = C[q].hand && C[q].fmax ? (W / C[q].fmax) ** 2 : FOOT_EPS;
+    const k = C[q].hand && C[q].fmax ? (W / C[q].fref) ** 2 : FOOT_EPS;
     w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = k;
   }
   const H0 = [], g0 = new Array(n).fill(0);
@@ -395,12 +395,12 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
   const f = Float64Array.from(f0);
   if (light) { // the search only needs the cost
     Z.forEach((z, i) => addTo(f, y[i], z)); let j = 0, h = 0;
-    for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) h += (f[3 * q] * f[3 * q] + f[3 * q + 1] * f[3 * q + 1] + f[3 * q + 2] * f[3 * q + 2]) * (W / C[q].fmax) ** 2;
+    for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) h += (f[3 * q] * f[3 * q] + f[3 * q + 1] * f[3 * q + 1] + f[3 * q + 2] * f[3 * q + 2]) * (W / C[q].fref) ** 2;
     for (const r of rows) { const t = dotn(r.a, f) + r.b, u = t >= 0 ? t / r.m0 : t / r.m1; j += u * u; }
     const out = { ok: true, effort: j + h, joints: j, hands: h, discomfort: pas ? pas.discomfort : 0 };
     if (elastic) { // the cost as a sum of squares, and what is missing for equilibrium (≤ 0 = balanced with room to spare, in body weights)
       const u = []; for (const r of rows) { const t = dotn(r.a, f) + r.b; u.push(t >= 0 ? t / r.m0 : t / r.m1); }
-      for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) for (let k = 0; k < 3; k++) u.push(f[3 * q + k] * W / C[q].fmax);
+      for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) for (let k = 0; k < 3; k++) u.push(f[3 * q + k] * W / C[q].fref);
       out.u = u; out.unbalance = slack - INSIDE; out.shares = pas ? pas.shares : null;
     }
     return out;
@@ -412,7 +412,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     const fi = [f[3 * q], f[3 * q + 1], f[3 * q + 2]];
     F[c.limb] = mul(fi, W);
     share[c.hand ? 'hands' : 'feet'] += fi[1];
-    if (c.hand && c.fmax) handCost += dot(fi, fi) * (W / c.fmax) ** 2;
+    if (c.hand && c.fmax) handCost += dot(fi, fi) * (W / c.fref) ** 2;
   });
   const tau = {}, util = {};
   let jointCost = 0;

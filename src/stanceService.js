@@ -16,6 +16,8 @@
 //
 // job = see stanceJobs.js. Order of sources: memory → saved file → browser storage → compute. There is no provisional answer and no shorter search: a job that takes long
 // takes long. The answer does not depend on the number of workers or on the order: every task has its own random numbers, and a plan sees the results in the order it asked them.
+// A worker that crashed without saying so or hangs is found by its SIGN OF LIFE (stanceWorker.js): busy and silent for `silence` ms = started again,
+// its task once more, the second time the job fails. No limit on how long a task or a job takes.
 // workers: 0 = everything on the page itself, a task at a time (tests; also when a browser cannot start the worker). Same answer, but the picture stutters.
 import * as Jobs from './stanceJobs.js';
 import { openWall, wallData } from './stanceWall.js';
@@ -28,6 +30,8 @@ export const defaultWorkers = () => Math.max(1, Math.min(10, (globalThis.navigat
 const GRACE = 1000; // ms a cancelled task may go on before its worker is stopped and started again (starting takes 50–125 ms) [assumption]
 const STORE_WAIT = 3000; // ms to wait for the browser storage, then go on without it [assumption]
 const PREFETCH = 10; // default priority of prefetch
+const SILENCE = 60000; // ms without a sign of life before a busy (or not yet started) worker is given up: far above the seconds between two beats, also on a slow phone [assumption]
+const LOADS = 2; // times a worker that does not say it is ready is started before this browser is taken to have no workers
 const CANCELLED = Symbol('cancelled');
 
 const freeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(freeze); } return o; }; // (an answer is shared by everyone who asks)
@@ -38,12 +42,14 @@ const KEYS = {
   stance: (job, wall, version) => situationKey(job.situation, { role: job.role, passive: job.passive, wall, version }),
   path: (job, wall, version) => ['path', job.limb, situationKey(job.before, { role: 'R', passive: job.passive, wall, version }), hash(situationKey(job.after, { role: 'G', passive: job.passive, wall, version })),
     hash(canon([job.A, job.R, job.G, job.B]))].join('|'),
+  first: (job, wall, version) => `first|${situationKey(job.situation, { role: 'rest', passive: job.passive, wall, version })}`,
+  fast: (job, wall, version) => ['fast', job.limb, situationKey(job.before, { role: 'R', passive: job.passive, wall, version }), hash(situationKey(job.after, { role: 'G', passive: job.passive, wall, version })), hash(canon(job.A))].join('|'),
 };
 
 export class StanceService {
   // jobs, jobsUrl: another module with KINDS (tests) · store: name of the browser database, or null · spawn(url): makes a worker (Node)
-  constructor({ wall, workers = defaultWorkers(), saved = [], store = 'climbitup-stances', jobs = Jobs, jobsUrl = null, spawn = null }) {
-    Object.assign(this, { wall, kinds: jobs.KINDS, jobsUrl, spawn, saved, storeName: store });
+  constructor({ wall, workers = defaultWorkers(), saved = [], store = 'climbitup-stances', jobs = Jobs, jobsUrl = null, spawn = null, silence = SILENCE, beat = null }) {
+    Object.assign(this, { wall, kinds: jobs.KINDS, jobsUrl, spawn, saved, storeName: store, silence, beat });
     this.memory = new Map(); // key → { key, kind, version, wall, result }
     this.work = new Map(); //   key → what is waiting or being computed
     this.tasks = []; //         tasks that no worker has yet
@@ -58,6 +64,17 @@ export class StanceService {
       this.#pump();
     });
     this.ready = Promise.all([read, ...this.slots.map((s) => s.ready)]).then(() => this);
+    if (workers) this.#watch();
+  }
+
+  // Looks now and then whether every busy worker still gives signs of life. A timer that comes much too late means the whole page stood still (computer asleep,
+  // tab slowed down): then the silence says nothing about the workers and counting starts again.
+  #watch() {
+    const every = this.silence / 4; let last = performance.now();
+    this.watch = setInterval(() => {
+      const now = performance.now(), frozen = now - last > 2 * every; last = now;
+      for (const s of this.slots) if (s.check) { if (frozen) s.heard = now; else s.check(now); }
+    }, every);
   }
 
   // What the urgent questions (not prefetch) have cost since the last call: { evals: poses tried, ms: time in the workers, tasks, known: answers that were there already or on their way }
@@ -77,9 +94,10 @@ export class StanceService {
   possible(key) { const a = this.get(key); return a ? !!(a.possible ?? a.ok) : this.work.get(key)?.yes ? true : null; }
   whenPossible(job, prio = 0) { return this.#ask(job, prio).possible; }
   // 'known' | 'computing' | 'waiting' | null
+  noteOf(key) { return this.work.get(key)?.note ?? null; } // what the plan said last about how far it is
   state(key) { const e = this.work.get(key); return this.memory.has(key) ? 'known' : e ? (e.ctx ? 'computing' : 'waiting') : null; }
   export() { return { format: 1, answers: [...this.memory.values()] }; }
-  stop() { this.stopped = true; for (const e of [...this.work.values()]) this.#drop(e); for (const s of this.slots) s.stop(); this.db?.then((d) => d?.close()); }
+  stop() { this.stopped = true; clearInterval(this.watch); this.lead?.terminate(); for (const e of [...this.work.values()]) this.#drop(e); for (const s of this.slots) s.stop(); this.db?.then((d) => d?.close()); }
 
   #ask(job, prio) {
     const key = this.keyOf(job), known = this.memory.get(key); this.#tallyKnown(key, prio, !!known || this.work.get(key)?.prio >= PREFETCH);
@@ -119,10 +137,27 @@ export class StanceService {
         done: (r) => { out[i] = r; if (!e.yes && kind.yes?.(r)) { e.yes = true; e.sayPossible(true); } if (!--left) { e.stopRun.delete(stop); ok(out); } } }));
       queueMicrotask(() => this.#pump()); // (several lists asked at the same time: first all of them in the queue)
     });
-    const go = async () => { e.ctx = kind.open(e.job, this.shape); return kind.plan(e.job, e.ctx, run, (note) => { e.note = note; }); };
+    run.workers = this.slots.filter((s) => !s.dead).length;
+    const go = async () => { if (kind.lead && !this.spawn && this.slots.some((s) => s.check && !s.dead)) return this.#leadPlan(e, run); e.ctx = kind.open(e.job, this.shape); return kind.plan(e.job, e.ctx, run, (note) => { e.note = note; }); };
     e.ctx = true;
     go().then((r) => { if (!e.dead) { this.count.computed++; this.#keep(e, r); this.#finish(e, r); } }, (x) => { if (x !== CANCELLED && !e.dead) this.#fail(e, x); }).finally(() => this.#pump());
     queueMicrotask(() => this.#pump()); // (a plan without tasks yet: others may use the free workers)
+  }
+  // The plan of a kind with `lead` in a worker of its own (planWorker.js): it sends the tasks here, they are dealt out as always
+  #leadPlan(e, run) {
+    this.leading ||= new Map(); // job id → { e, run, ok, no }
+    if (!this.lead) {
+      const url = new URL('./planWorker.js', import.meta.url), clothing = new URLSearchParams(globalThis.location?.search || '').get('clothing'); if (clothing !== null) url.searchParams.set('clothing', clothing); if (this.jobsUrl) url.searchParams.set('jobs', this.jobsUrl);
+      const w = this.lead = new Worker(url, { type: 'module' }), wait = []; w.send = (m) => wait.push(m); // (what is sent before it listens would be lost)
+      w.onmessage = ({ data: m }) => {
+        if (m.ready) { w.send = (x) => w.postMessage(x); w.send({ type: 'wall', wall: this.wall }); for (const x of wait.splice(0)) w.send(x); return; }
+        const q = this.leading.get(m.id); if (!q) return;
+        if (m.ask) q.run(m.ask).then((out) => { if (this.leading.has(m.id)) w.send({ type: 'results', id: m.id, n: m.n, out }); }, q.no);
+        else if (m.note) q.e.note = m.note; else if (m.error) q.no(new Error(m.error)); else q.ok(m.result);
+      };
+      w.onerror = (x) => { x.preventDefault?.(); w.terminate(); if (this.lead === w) this.lead = null; for (const q of [...this.leading.values()]) q.no(new Error(x.message || 'plan worker stopped')); };
+    }
+    return new Promise((ok, no) => { this.leading.set(e.id, { e, run, ok, no }); this.lead.send({ type: 'plan', id: e.id, job: e.job, workers: run.workers }); });
   }
   #taken(slot, { result, error, ms = 0 }) { // a slot has finished its task
     const t = slot.task; slot.task = null;
@@ -132,7 +167,7 @@ export class StanceService {
     this.#pump();
   }
   #end(e) {
-    e.dead = true; this.work.delete(e.key); this.tasks = this.tasks.filter((t) => t.e !== e);
+    e.dead = true; this.work.delete(e.key); if (this.leading?.delete(e.id)) this.lead?.send({ type: 'drop', id: e.id }); this.tasks = this.tasks.filter((t) => t.e !== e);
     for (const stop of e.stopRun || []) stop();
     for (const s of this.slots) s.forget(e);
   }
@@ -142,18 +177,20 @@ export class StanceService {
 
   // ---- where tasks are done ----
   #workerSlot() {
-    const slot = { task: null, up: false, dead: false, sent: new Set() }; let w = null, started = null;
+    const slot = { task: null, up: false, dead: false, sent: new Set(), heard: 0 }; let w = null, started = null, loads = 0;
     slot.ready = new Promise((ok) => { started = ok; });
     const make = () => {
-      slot.up = false; slot.sent.clear();
+      slot.up = false; slot.sent.clear(); slot.heard = performance.now();
       const url = new URL('./stanceWorker.js', import.meta.url), clothing = new URLSearchParams(globalThis.location?.search || '').get('clothing');
       if (clothing !== null) url.searchParams.set('clothing', clothing);
       if (this.jobsUrl) url.searchParams.set('jobs', this.jobsUrl);
+      if (this.beat) url.searchParams.set('beat', this.beat);
       const mine = w = this.spawn ? this.spawn(url) : new Worker(url, { type: 'module' });
       w.onmessage = ({ data: m }) => {
         if (mine !== w) return;
+        slot.heard = performance.now(); if (m.beat) return;
         if (!m.ready) { this.#taken(slot, m); return; }
-        w.postMessage({ type: 'wall', wall: this.wall || null }); slot.up = true; started(); this.#pump();
+        w.postMessage({ type: 'wall', wall: this.wall || null }); slot.up = true; loads = 0; started(); this.#pump();
       };
       w.onerror = (x) => { x.preventDefault?.(); if (mine === w) (slot.up ? broken : hopeless)(x.message || 'worker did not load'); };
     };
@@ -164,10 +201,16 @@ export class StanceService {
     };
     const broken = (why) => { // stopped halfway (memory?): the task once more, then it fails
       const t = slot.task; slot.restart();
-      if (t && !t.e.dead) { if (t.tries++) this.#fail(t.e, new Error(why)); else this.tasks.push(t); }
+      if (t && !t.e.dead) { if (t.tries++) this.#fail(t.e, new Error(why)); else this.tasks.unshift(t); } // (in front: that same task is tried again first)
       this.#pump();
     };
+    slot.check = (now) => {
+      if (slot.dead || (slot.up && !slot.task) || now - slot.heard <= this.silence) return;
+      const why = `worker gave no sign of life for ${Math.round(this.silence / 1000)} s`; console.warn('stance service:', why);
+      if (slot.up) broken(why); else if (++loads < LOADS) slot.restart(); else hopeless(why);
+    };
     slot.run = (t) => {
+      slot.heard = performance.now();
       try {
         if (!slot.sent.has(t.e.id)) { w.postMessage({ type: 'job', id: t.e.id, job: t.e.job }); slot.sent.add(t.e.id); }
         w.postMessage({ type: 'task', id: t.e.id, job: t.e.id, task: t.task });
