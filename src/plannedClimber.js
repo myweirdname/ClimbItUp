@@ -1,5 +1,5 @@
 // Step 1, part 2: the climber with the NEW body: every stance is the cheapest one the forces allow (stanceCost.js), every move one path that was optimised as a whole (movePath.js).
-// Only behind ?wall=hall&problem=vert-1&body=new (main.js); without body=new nothing of this file is loaded.
+// Erika in the hall (main.js), which is also what the page opens with; with ?body=old or on another wall nothing of this file is loaded.
 //
 // Takes from RigClimber only loading, skeleton and measurements. Every frame is a complete pose, drawn by drawPose (poseRig.js): the pelvis comes from the path, the time from its
 // clock. No wallSafe, no push, no animation: what is wrong in the path is wrong in the picture.

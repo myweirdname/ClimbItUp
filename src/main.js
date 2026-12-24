@@ -33,7 +33,8 @@ const charFile = params.get('char') || 'ErikaArcher.glb';
 // still reachable via ?wall=routes / ?wall=mixed.
 const WALLS = [['natural', 'Natural'], ['hall', 'Test hall (body testing)'],
   ['routes', 'Routes – do not use', true], ['mixed', 'Mixed – do not use', true]];
-const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wall') : 'natural';
+// without ?wall= Erika starts in the test hall, where the new body climbs; the others only know the natural wall well
+const wallMode = WALLS.some(([k]) => k === params.get('wall')) ? params.get('wall') : charFile === 'ErikaArcher.glb' ? 'hall' : 'natural';
 // Test hall (src/hall/): compact bouldering hall with fixed problems to test the body (not a game). Stamina and falling off,
 // the rules only report (hall/testMode.js). The body still assumes "vertical plane z = 0" everywhere (step Z1 = before state).
 const isHall = wallMode === 'hall';
@@ -83,12 +84,12 @@ scene.add(sun, sun.target);
 
 // reachability maps of the characters (the game rules compute with the anatomical body)
 await loadReach();
-const newBody = isHall && params.get('body') === 'new' && charFile === 'ErikaArcher.glb'; // see plannedClimber below
+const newBody = isHall && params.get('body') !== 'old' && charFile === 'ErikaArcher.glb'; // see plannedClimber below
 const wall = isHall ? createHall(scene, { links: newBody }) : createWall(scene, { mode: wallMode, seed });
 // shape of the wall for the body: the hall has its own (step a2), otherwise the plane z = 0
 wallShape.use(isHall ? wall.shape : null);
 if (isHall) {
-  wall.setProblem(params.get('problem'));
+  wall.setProblem(params.get('problem') || (newBody ? 'vert-1' : null)); // (vert-1: its start is ready at once)
   scene.background = new THREE.Color(0xc9d3dc);
   scene.fog = new THREE.Fog(0xc9d3dc, 30, 90);
   controls.minAzimuthAngle = -1.5;
@@ -98,7 +99,7 @@ const hasRoutes = wall.routes.length > 0;
 let route = hasRoutes ? wall.routes[Math.min(+(params.get('route') || 0), wall.routes.length - 1)] : null;
 let routeOnly = hasRoutes; // like bouldering: only holds of your own route
 const startHolds = () => (route ? route.start : wall.startFor(charFile));
-// ?body=new (hall, Erika, problems with a computed start): the new body (plannedClimber.js). Moves computed beforehand go at once, any other hold is computed while she thinks
+// Hall and Erika: the new body (plannedClimber.js), unless ?body=old. Moves computed beforehand go at once, any other hold is computed while she thinks
 // (freeMoves.js). ?passive=penalty = the other tendon variant · ?workers=2 = that many background workers · ?ahead=0 = computes nothing before it is asked ·
 // ?fresh=1 = does not use or keep answers in the browser storage (to measure the waiting time again)
 async function plannedClimber() {

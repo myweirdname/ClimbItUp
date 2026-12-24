@@ -1,5 +1,5 @@
 // Fixed regression test (step 0 of the code audit; HARD / TREND since step 0a of the
-// redesign). One call in the console of the game (http://localhost:8123/):
+// redesign). One call in the console of the game (http://localhost:8123/?wall=natural):
 //
 //   const R = await import('/tools/regress.js');
 //   R.run().then((r) => window._r = r)      // ±7 min: do not wait; progress in R.progress, then R.table(_r)
@@ -464,8 +464,8 @@ async function arrowsOne(wall) {
 
 function assertNotHall(fnName) {
   const wallParam = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('wall') : null;
-  if (wallParam === 'hall' || (typeof window !== 'undefined' && window.game?.isHall)) {
-    const msg = `${fnName}() refused: this page is loaded with ?wall=hall (global wallShape is set to the hall blocks, which corrupts natural-wall tests). Open http://localhost:8123/ without ?wall=hall and run it there.`;
+  if (typeof window !== 'undefined' && (window.game ? window.game.isHall : wallParam !== 'natural')) { // (the hall is what the page shows by itself)
+    const msg = `${fnName}() refused: this page shows the hall (global wallShape is set to the hall blocks, which corrupts natural-wall tests). Open http://localhost:8123/?wall=natural and run it there.`;
     say(msg);
     throw new Error(msg);
   }
