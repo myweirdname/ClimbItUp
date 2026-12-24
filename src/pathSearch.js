@@ -36,7 +36,7 @@ export function doTask(move, t) {
 }
 // The most sudden step of a joint while the game plays this path (m = frames per span with a time, as pathPlanner.js FRAMES)
 export function jumpOf(move, path, m = 60) {
-  const E = clock(move, frames(path, m)), LIMBS = ['lh', 'rh', 'lf', 'rf'];
+  const F = frames(path, m), E = path.more?.play && path.more.m === m ? F : clock(move, F), LIMBS = ['lh', 'rh', 'lf', 'rf'];
   return suddenStep((t) => { const { P } = poseAt(move, E, t); return [...LIMBS.flatMap((n) => (n[1] === 'h' ? [P.sh[n], P.el[n], P.wr[n]] : [P.hip[n], P.kn[n], P.an[n]])), P.X, P.head]; }, E.at(-1).t);
 }
 function onePath(move, { C, opt: { drop, near, ...opt }, best, win }) {

@@ -18,7 +18,7 @@ import * as THREE from 'three';
 import { bounds } from './anatomy.js';
 import { rotateWorld, raiseClavicle, gripDirs, holdBox, wristTarget, wp } from './rig.js';
 import { holdFrame } from './frame.js';
-import { frameTurn } from './stance.js';
+import { frameTurn } from './body/torso.js';
 import { NECK_SHARE } from './stancePose.js';
 import { progress } from './movePath.js';
 import { SIDE, PAIR } from './util.js';

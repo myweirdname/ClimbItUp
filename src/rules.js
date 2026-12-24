@@ -4,6 +4,9 @@ import { REACH as REACH_MAPS, Q as RQ } from './reach.js';
 import { BODIES } from './bodies.js';
 import { SIDE } from './util.js';
 import { IDENT, gravityIn } from './frame.js';
+import { LIMBS, isHand, contactPoint, contactsOf } from './limbNames.js';
+
+export { LIMBS, isHand, contactPoint, contactsOf };
 
 /*
  * Game rules: may this limb go to that hold, and how does the body stand then?
@@ -27,8 +30,6 @@ import { IDENT, gravityIn } from './frame.js';
  * can, so whatever the rules allow the visible body can do too.
  */
 
-export const LIMBS = ['lh', 'rh', 'lf', 'rf'];
-export const isHand = (n) => n === 'lh' || n === 'rh';
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 
 // The game rules of check() in one place, so that the computer climber (beta.js) uses exactly the same ones.
@@ -64,17 +65,6 @@ const TRANS_N = 6, TRANS_STEP = 2, ALL24 = (1 << 24) - 1;
 const _tp = new THREE.Vector3();
 const rot24 = (m, k) => ((m << k) | (m >>> (24 - k))) & ALL24;
 const spread = (m, k) => { let o = m; for (let i = 1; i <= k; i++) o |= rot24(m, i) | rot24(m, 24 - i); return o; };
-
-// Where wrist/ankle goes on this hold (see gripPoint in holds.js: same point as the visible character)
-export function contactPoint(hold, name) {
-  if (!hold.type) return hold.pos.clone().add(isHand(name) ? V(0, 0.03, 0.05) : V(0, 0.05, 0.07)); // old route code
-  return gripWorld(hold, isHand(name)); // (world, via the hold frame)
-}
-
-// Limbs that are holding a hold now, as contacts { name, pos, hold } (limbs = Climber.limbs)
-export function contactsOf(limbs) {
-  return LIMBS.filter((n) => limbs[n].hold).map((n) => ({ name: n, pos: limbs[n].pos, hold: limbs[n].hold }));
-}
 
 export class Rules {
   constructor(body = null) {

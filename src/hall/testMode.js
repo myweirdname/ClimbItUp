@@ -1,4 +1,4 @@
-import { LIMBS, isHand } from '../rules.js';
+import { LIMBS, isHand } from '../limbNames.js';
 
 /*
  * Test mode for the test hall (design D2 and D4): stamina and falling are off, and the game rules REFUSE nothing – they only

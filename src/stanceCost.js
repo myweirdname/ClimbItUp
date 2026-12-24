@@ -314,11 +314,11 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
   const inCost = passive === 'balance' ? null : passive === 'measured' ? { legs, assumed, part: 'beyond' } : { legs, assumed, costs: true }; // costs
 
   const tiltOf = (P, n) => { const x = P.ang[n].inv; return [genericShare(x, FOOT_TILT.inv), genericShare(-x, FOOT_TILT.ev)]; }; // (ends of the range of the foot's tilt)
-  const evaluate = (v, { open = false, bound = Infinity, light = false, elastic = false } = {}) => {
+  const evaluate = (v, { open = false, bound = Infinity, light = false, elastic = false, acc = null } = {}) => { // acc: fastStatics.js (the body in motion)
     const P = stancePose(S, v), limits = limitsOf(S, P, shape, role, open ? Infinity : bound); if (!limits) return { cost: 1e9, ok: false };
     let bad = 0; for (const x of limits.values()) if (!(x <= 0)) bad += Number.isFinite(x) ? x : 100;
     if (bad && !open) return { cost: 1e4 * (1 + bad), ok: false, limits, P };
-    const Q = elastic ? heldAngles(P, S.body) : P, mp = massPose(Q), seg = segmentsOf(body, mp), forces = solveForces(body, mp, contacts, { passive: inBalance, curves: true, strength, light, elastic, seg });
+    const Q = elastic ? heldAngles(P, S.body) : P, mp = massPose(Q), seg = segmentsOf(body, mp), forces = solveForces(body, mp, contacts, { passive: inBalance, curves: true, strength, light, elastic, seg, acc });
     if (forces.ok) {
       let ends = forces.discomfort, stretch = 0; const u = elastic ? [...forces.u] : null; // (discomfort = the end of range terms)
       if (u && forces.shares && !inCost) u.push(...forces.shares);

@@ -1,12 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createWall, WALL, HOLD_TYPES } from './wall.js';
-import { LIMBS, isHand } from './rules.js';
-import { StickClimber } from './stickClimber.js';
-import { RigClimber } from './rigClimber.js';
+import { HOLD_TYPES, TOP_Y } from './holds.js';
+import { LIMBS, isHand } from './limbNames.js';
 import { VERSION } from './version.js';
 import { keepFresh } from './fresh.js';
-import { loadReach } from './reach.js';
 import { createHall } from './hall/hall.js';
 import { enableTestMode } from './hall/testMode.js';
 import { wall as wallShape } from './wallShape.js';
@@ -82,10 +79,11 @@ sun.shadow.camera.bottom = -4;
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
-// reachability maps of the characters (the game rules compute with the anatomical body)
-await loadReach();
 const newBody = isHall && params.get('body') !== 'old' && charFile === 'ErikaArcher.glb'; // see plannedClimber below
-const wall = isHall ? createHall(scene, { links: newBody }) : createWall(scene, { mode: wallMode, seed });
+// the old body and the natural wall builder are loaded only when they are used: the new body needs none of their files
+// reachability maps of the characters (the game rules compute with the anatomical body)
+if (!newBody) await (await import('./reach.js')).loadReach();
+const wall = isHall ? createHall(scene, { links: newBody }) : (await import('./wall.js')).createWall(scene, { mode: wallMode, seed });
 // shape of the wall for the body: the hall has its own (step a2), otherwise the plane z = 0
 wallShape.use(isHall ? wall.shape : null);
 if (isHall) {
@@ -109,7 +107,8 @@ async function plannedClimber() {
     holds: wall.holds, floor: wall.floor, groups: Object.fromEntries(wall.problems.flatMap((p) => p.holds.map((h) => [h.id, p.id]))) });
   return c;
 }
-const climber = newBody ? await plannedClimber() : charFile === 'stick' ? new StickClimber(scene) : new RigClimber(scene, charFile);
+const climber = newBody ? await plannedClimber() : charFile === 'stick' ? new (await import('./stickClimber.js')).StickClimber(scene)
+  : new (await import('./rigClimber.js')).RigClimber(scene, charFile);
 // Old body, for testing only: ?tries= limit on the extra wall attempts per stance (RigClimber.wallTryLimit, default 200),
 // ?search= limit on the stance search (RigClimber.stanceBudget, evaluations per technique, default 45; 0 = until converged)
 if (params.get('tries') && climber.wallTryLimit != null) climber.wallTryLimit = Math.max(0, Math.round(+params.get('tries')) || 0);
@@ -425,7 +424,7 @@ addEventListener('resize', () => {
 
 // ---------- Debug screen (click 3x top right) ----------
 // Force arrows (V7): contact forces + centre of mass from src/body/statics.js, drawing only, off by default
-const forceView = climber instanceof RigClimber ? new ForceView(scene, charFile) : null;
+const forceView = charFile !== 'stick' ? new ForceView(scene, charFile) : null;
 const forceBox = document.getElementById('showForces');
 if (forceBox && forceView?.body) forceBox.onchange = () => { forceView.on = forceBox.checked; };
 else if (forceBox) forceBox.parentElement.style.display = 'none';
@@ -576,7 +575,7 @@ function view(dt) {
   const s = climber.stamina;
   $('stamina').style.width = s + '%';
   $('stamina').style.background = s > 50 ? '#3fbf5f' : s > 25 ? '#f5b700' : '#e03131';
-  $('height').textContent = isHall ? `${h.toFixed(1)} m` : `${h.toFixed(1)} m / ${(WALL.topY - 1.5).toFixed(0)} m`;
+  $('height').textContent = isHall ? `${h.toFixed(1)} m` : `${h.toFixed(1)} m / ${(TOP_Y - 1.5).toFixed(0)} m`;
   $('best').textContent = `${best.toFixed(1)} m`;
   $('time').textContent = `${time.toFixed(1)} s`;
   const bal = climber.state !== 'climbing' ? '–'

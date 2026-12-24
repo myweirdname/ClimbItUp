@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { holdGeometry } from '../wall.js';
+import { holdGeometry } from '../holdShapes.js';
 import { HOLD_TYPES } from '../holds.js';
 import { HALL_DEF } from './layout.js';
 import { panelHoldFrame } from '../frame.js';

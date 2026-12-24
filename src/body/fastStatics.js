@@ -73,7 +73,7 @@ const AXES = {
 
 const CURVED = Object.fromEntries(['hip', 'knee', 'ankle', 'elbow'].map((t) => [t, AXES[t].map(([, p, n]) => [`${t}.${p}`, `${t}.${n}`])]));
 // One row per joint axis: τ / W = a·f + b (W = weight, f = contact forces in units of W), maxima m0 / m1 in units of W.
-function jointRows(body, P, seg, C, strength, curves, shoulder, only = null) { // only = one limb: its own rows (and the trunk's for an arm: they carry its weight)
+function jointRows(body, P, seg, C, strength, curves, shoulder, only = null, pull = null) { // pull = what every segment weighs while the body speeds up (see solveForces acc) · only = one limb: its own rows (and the trunk's for an arm: they carry its weight)
   const nf = 3 * C.length, W = seg.M * G, rows = [];
   const byLimb = {};
   let Mu = 0, cu = [0, 0, 0];
@@ -86,7 +86,8 @@ function jointRows(body, P, seg, C, strength, curves, shoulder, only = null) { /
   const joint = (type, name, at, segs, limbs, dirs, own = 1) => {
     // gravity moment of the distal part about the joint, per unit of body weight: r × (0, −m/M, 0)
     let gx = 0, gz = 0;
-    for (const s of segs) { const k = s.m / seg.M; gx += (s.com[2] - at[2]) * k; gz -= (s.com[0] - at[0]) * k; }
+    let gy = 0; if (pull) for (const s of type === 'trunk' ? seg.segs.filter((q) => q.group === 'upper') : segs) { const w = pull.get(s), g = cross(sub(s.com, at), w); gx += g[0]; gy += g[1]; gz += g[2]; }
+    else for (const s of segs) { const k = s.m / seg.M; gx += (s.com[2] - at[2]) * k; gz -= (s.com[0] - at[0]) * k; }
     const ang = curves && P.ang[limbs[0]];
     dirs.forEach((dir, i) => {
       const [axis, pos, neg] = AXES[type][i];
@@ -100,7 +101,7 @@ function jointRows(body, P, seg, C, strength, curves, shoulder, only = null) { /
         const p = C[q].p, x = p[0] - at[0], y = p[1] - at[1], z = p[2] - at[2];
         a[3 * q] = -(dir[1] * z - dir[2] * y); a[3 * q + 1] = -(dir[2] * x - dir[0] * z); a[3 * q + 2] = -(dir[0] * y - dir[1] * x);
       }
-      rows.push({ joint: name, axis, a, b: -(dir[0] * gx + dir[2] * gz), m0, m1 });
+      rows.push({ joint: name, axis, a, b: -(dir[0] * gx + (pull ? dir[1] * gy : 0) + dir[2] * gz), m0, m1 });
     });
   };
 
@@ -129,12 +130,12 @@ const dotn = (a, b) => { let s = 0; for (let k = 0; k < a.length; k++) s += a[k]
 const addTo = (a, s, b) => { for (let k = 0; k < a.length; k++) a[k] += s * b[k]; };
 
 // Equilibrium E·f = e (ΣF = up, ΣM about the centre of mass = 0) → f = f0 + Z·y. null: no forces at these points can balance.
-function eliminate(C, com) {
+function eliminate(C, com, needs = null) { // needs = [ΣF, ΣM about com] the contacts have to give; default: carry the weight
   const nf = 3 * C.length;
   const Q = [], f0 = new Float64Array(nf);
   for (let i = 0; i < 6; i++) {
     const a = new Float64Array(nf);
-    let b = i === 1 ? 1 : 0;
+    let b = needs ? needs[i] : i === 1 ? 1 : 0;
     for (let q = 0; q < C.length; q++) {
       if (i < 3) a[3 * q + i] = 1;
       else {
@@ -342,12 +343,13 @@ export function solveNear(sys, base, body, P, seg, { passive, strength }, only =
 // body: { mass, height, sex }; P: pose as mass.js (+ elAxis, knAxis; + ang for passive / curves);
 // contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands: the cap), fref? (N, hands: the measure in the cost; default = fmax) }] – as statics().
 // opts: fmax (N, for hand contacts without their own), passive, curves, strength (strengthOf(body)),
+//       acc (accelerations of the segments: the body in motion),
 //       relax (≥ 1: μ × relax and from 2 on the hand cap × 4; for a graded penalty when there is no equilibrium [assumption]).
 // Result { ok: true, effort = joints + hands, joints, hands (both cost terms), F (N per limb), tau, util (joint → axis),
 //          tooWeak (joints above 100 % although the forces may be divided in any way), maxJoint: { name, util }, share: { hands, feet } (part of the weight carried), discomfort (passive on), W, com }
 //        or { ok: false, W, com }.
-export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P) } = {}) {
-  if (!elastic) return solveFlat(body, P, contacts, { fmax, passive, curves, strength, relax, light, shoulder, seg }); // the same calculation on flat lists of numbers, faster (flatStatics.js)
+export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P), acc = null } = {}) {
+  if (!elastic && !acc) return solveFlat(body, P, contacts, { fmax, passive, curves, strength, relax, light, shoulder, seg }); // the same calculation on flat lists of numbers, faster (flatStatics.js)
   const W = seg.M * G;
   const C = contacts.map((c) => {
     const n = norm(v3(c.n));
@@ -358,11 +360,13 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
   });
   const fail = { ok: false, W, com: seg.com };
-  const eq = eliminate(C, seg.com);
+  // acc = [acceleration (m/s²) of every segment, in the order of seg.segs]: the body in motion. A segment then pulls with m·(g − a) instead of m·g (d'Alembert); its own turning is left out (point masses)
+  let pull = null, needs = null; if (acc) { pull = new Map(seg.segs.map((q, i) => [q, [-acc[i][0], -G - acc[i][1], -acc[i][2]].map((x) => x * q.m / W)])); needs = [0, 0, 0, 0, 0, 0]; for (const [q, w] of pull) { const m = cross(sub(q.com, seg.com), w); for (let i = 0; i < 3; i++) { needs[i] -= w[i]; needs[3 + i] -= m[i]; } } }
+  const eq = eliminate(C, seg.com, needs);
   if (!eq) return fail;
   const { f0, Z } = eq, nf = 3 * C.length, n = Z.length;
 
-  const rows = jointRows(body, P, seg, C, strength, curves, shoulder);
+  const rows = jointRows(body, P, seg, C, strength, curves, shoulder, null, pull);
   let pas = null;
   if (passive) {
     pas = passiveMoments(body, P, { strength, scale: passive === true ? {} : passive });

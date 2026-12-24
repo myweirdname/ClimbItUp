@@ -3,7 +3,8 @@ import { generateRoutes } from './routes.js';
 import { HOLD_TYPES, TOP_Y } from './holds.js';
 import { naturalLayout, makeClimbable } from './naturalWall.js';
 import { uniqueBodies } from './bodies.js';
-export { HOLD_TYPES };
+import { holdGeometry } from './holdShapes.js';
+export { HOLD_TYPES, holdGeometry };
 
 // Small, predictable random generator so that the same seed gives the same route.
 export function makeRng(seed) {
@@ -18,27 +19,6 @@ export function makeRng(seed) {
 
 export const WALL = { width: 4.4, height: 12.6, topY: TOP_Y };
 const NEUTRAL = 0x9a948c; // grey: hold that belongs to no route
-
-export function holdGeometry(type) { // (also used by the test hall, src/hall/hall.js)
-  switch (type) {
-    case 'jug': {
-      const g = new THREE.SphereGeometry(0.075, 14, 10);
-      g.scale(1.25, 0.7, 0.9);
-      return { geo: g, depth: 0.065 };
-    }
-    case 'edge':
-      return { geo: new THREE.BoxGeometry(0.16, 0.035, 0.06), depth: 0.06 };
-    case 'crimp':
-      return { geo: new THREE.BoxGeometry(0.09, 0.022, 0.035), depth: 0.035 };
-    case 'sloper': {
-      const g = new THREE.SphereGeometry(0.1, 14, 10);
-      g.scale(1.2, 0.55, 0.45);
-      return { geo: g, depth: 0.045 };
-    }
-    case 'top':
-      return { geo: new THREE.BoxGeometry(0.5, 0.08, 0.1), depth: 0.1 };
-  }
-}
 
 // mode: 'natural' = free wall (all holds, colour = hold type), 'routes'/'mixed' = routes (colour = route)
 export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {

@@ -7,7 +7,7 @@
 //   node tools/strengthTest.js                 all checks; exit code 1 when something is red
 //   node tools/strengthTest.js --tipping       also the tipping check (information; downhill from the stored kinds of stance). --tipping=vert-1 = only those
 //   node tools/strengthTest.js --write         writes the reference numbers again
-const NODE = typeof process !== 'undefined' && !!process.versions?.node, DIRECT = NODE && /(strength|limb|footKnee)Test\.js$/.test(process.argv[1] || ''), TIP = NODE && process.argv.some((a) => /^--(tipping|pool)/.test(a)), MAIN = NODE && /strengthTest\.js$/.test(process.argv[1] || '');
+const NODE = typeof process !== 'undefined' && !!process.versions?.node, DIRECT = NODE && /(strength|limb|footKnee|motion)Test\.js$/.test(process.argv[1] || ''), TIP = NODE && process.argv.some((a) => /^--(tipping|pool)/.test(a)), MAIN = NODE && /strengthTest\.js$/.test(process.argv[1] || '');
 let ready = false;
 async function vectorsOnly() { // Node has no three.js: the few things that are needed, with the small vector class of searchBench.js
   if (ready) return; ready = true;

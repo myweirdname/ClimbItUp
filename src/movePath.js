@@ -33,7 +33,7 @@ const PEAK = 0.8; // exponent of the time in the minimum-jerk curve: top speed a
 export const ARC = { h: 0.04, f: 0.05 }; // m: arc away from the wall (as HAND_ARC / FOOT_ARC in transition.js) [assumption]
 export const RATE = { turn: 100, hip: 0.35, back: 100, limb: 200 }; // °/s pelvis (as the game) · m/s hip bone (Low 2005, table B-6: centre of mass 0.31–0.39 at release) ·
 //   °/s spine [assumption: as the pelvis] · °/s elbow and knee swivel and bending, foot turn, heel [assumption]
-const HEAD_RATE = 160; // °/s in space: in everyday tasks that need clear sight the head seldom turns faster (160 nodding, 200 turning; thesis 1721.1/36298, MIT)
+export const HEAD_RATE = 160; // °/s in space: in everyday tasks that need clear sight the head seldom turns faster (160 nodding, 200 turning; thesis 1721.1/36298, MIT)
 export const SPREAD = 0.05; // path cost per typical step of all numbers: keeps the control points evenly spaced [assumption]
 const RUN_UP = 0.2; // s: from standing still to full speed [assumption]
 const FOOT_R = [0.053, 0.04], HAND_R = 0.04; // m: radius ankle, ball of the foot (with the shoe) · hand [assumption]
@@ -102,8 +102,8 @@ export function sameBody(move, phase, u, P, out) {
 
 // ---- one pose of the path ----
 // → { cost, ok, limits, P, forces, w }: cost as stanceCost.js (≥ 300 = not balanced, ≥ 1e4 = a broken limit), w = the 17 numbers with the place where the hip bone really is
-export function evalFrame(move, phase, u, v, { open = false, light = false, elastic = false } = {}) {
-  const e = problemAt(move, phase, u).eval(v, { open, light, elastic }), w = v.slice(), more = move.extra ? extraLimits(move, phase, e.P) : new Map();
+export function evalFrame(move, phase, u, v, { open = false, light = false, elastic = false, acc = null } = {}) {
+  const e = problemAt(move, phase, u).eval(v, { open, light, elastic, acc }), w = v.slice(), more = move.extra ? extraLimits(move, phase, e.P) : new Map();
   w[0] = e.P.xy[0]; w[1] = e.P.xy[1];
   if (phase === 1 && touches(move, u)) more.set('limb on its hold', 100 * e.P.lag - 1e-3); // letting go and grabbing happen on the holds
   sameBody(move, phase, u, e.P, more);
@@ -126,11 +126,11 @@ export function stanceProblem(move, key) {
 
 // ---- time ----
 export const LIMBS = ['lh', 'rh', 'lf', 'rf'], flexOf = (P, n) => (n[1] === 'h' ? P.ang[n]?.eflex : P.ang[n]?.kflex) ?? 0; // degrees
-const turnOf = (A, B) => { let tr = 0; for (const k of ['r', 'u', 'f']) tr += dot(A[k], B[k]); return Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / D; };
-export function stepTime(p, q, air = 0) { // seconds from pose p to pose q; air = part of the reach between them
+export const turnOf = (A, B) => { let tr = 0; for (const k of ['r', 'u', 'f']) tr += dot(A[k], B[k]); return Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / D; };
+export function stepTime(p, q, air = 0, rate = RATE) { // seconds from pose p to pose q; air = part of the reach between them
   let limb = 0, back = 0; for (let i = 6; i < 9; i++) back = Math.max(back, Math.abs(p.w[i] - q.w[i]) / D); for (let i = 9; i < (p.leg ? p.w.length : 17); i++) limb = Math.max(limb, Math.abs(p.w[i] - q.w[i]) / D);
   for (const n of LIMBS) limb = Math.max(limb, Math.abs(flexOf(p.P, n) - flexOf(q.P, n))); // knee and elbow themselves: nearly straight, a little of the hip already bends them a lot
-  return Math.max(turnOf(p.P.pelvis, q.P.pelvis) / RATE.turn, len(sub(p.P.X, q.P.X)) / RATE.hip, back / RATE.back, limb / RATE.limb, air * REACH_TIME);
+  return Math.max(turnOf(p.P.pelvis, q.P.pelvis) / rate.turn, len(sub(p.P.X, q.P.X)) / rate.hip, back / rate.back, limb / rate.limb, air * REACH_TIME);
 }
 
 // ---- the curve ----
@@ -170,6 +170,7 @@ export function placeOn(path, f, s, q) {
   return { phase, u: (s - first + q) / n, v: f(s + q) };
 }
 export function frames(path, m = 12) { // m steps per span; the border between two phases appears twice (once in each phase)
+  if (path.more?.play && path.more.m === m) return path.more.play.map(([t, phase, u, ...v]) => ({ phase, u, v, t })); // (the poses as they are shown, with their times: pathPlay.js)
   const f = path.at || curve(path.C), out = [];
   for (let s = 0; s < path.spans.length; s++) for (let q = 0; q <= m; q++) if (q || !s || path.spans[s] !== path.spans[s - 1]) out.push(placeOn(path, f, s, q / m));
   if (path.more?.m !== m) return out;

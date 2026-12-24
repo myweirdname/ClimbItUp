@@ -62,7 +62,7 @@ async function movesTable(set, ref) {
   let frames = 0; const refused = [];
   for (const [k, m] of set.moves.entries()) {
     if (!m.ok) { refused.push(k + 1); continue; } const goal = m.to != null ? at.get(`${m.limb} ${m.to}`) : null, before = situation(set.rests[k].on, goal && { n: m.limb, at: goal.wrist || goal.p }), after = situation(set.rests[k + 1].on, null); if (lacks.size) continue;
-    const move = MP.makeMove({ limb: m.limb, before, after: { ...after, next: before.next } }, { passive: set.passive }), C = m.C.map((q) => [...q, ...new Array(Math.max(0, move.n - q.length)).fill(0)]), F = MP.frames({ C, spans: m.spans }, set.frames);
+    const move = MP.makeMove({ limb: m.limb, before, after: { ...after, next: before.next } }, { passive: set.passive }), C = m.C.map((q) => [...q, ...new Array(Math.max(0, move.n - q.length)).fill(0)]), F = MP.frames({ C, spans: m.spans, more: m.more }, set.frames);
     const standing = ['lf', 'rf'].filter((n) => n !== m.limb && before.limbs[n]), up = Object.fromEntries(standing.map((n) => [n, before.limbs[n].up])); T.start();
     F.forEach((f, i) => { frames++; T.add(MP.evalFrame(move, f.phase, f.u, f.v, { open: true, light: true }).P, i ? m.time[i] - m.time[i - 1] : 0, { standing, up, where: `move ${k + 1}, ${m.time[i].toFixed(2)} s` }); });
   }
