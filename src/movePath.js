@@ -75,7 +75,10 @@ export function limbAt(move, u) {
   let out = lerp(a.out, b.out, w); out = norm(sub(out, mul(up, dot(out, up))));
   let side = lerp(a.side, b.side, w); side = sub(side, mul(up, dot(side, up))); side = norm(sub(side, mul(out, dot(side, out))));
   const lean = a.lean || b.lean ? { lean: (a.lean || 0) * (1 - w) + (b.lean || 0) * w } : {}; // (how far the hand can turn, from the one hold to the other; its number goes on)
-  const lift = mul(out, 4 * w * (1 - w) * ARC[kind]), at = (k) => add(lerp(a[k], b[k], w), lift);
+  // A hand that comes to a small hold is there (within 1 mm) before its fingers have closed: as long as they are open the fist needs up to 1 cm more room than the hand on the hold (`spare`). So it stays out by that much.
+  // Without it only a swing of 7-8 cm outward kept the fist out of the wall in the last tenth of the reach, for less than 1.5 mm: no hand came on a crimp.
+  const wait = kind === 'h' ? openAt(u) * (move.spare[0] * (1 - w) + move.spare[1] * w) : 0;
+  const lift = mul(out, 4 * w * (1 - w) * ARC[kind] + wait), at = (k) => add(lerp(a[k], b[k], w), lift);
   return { type: w < 0.5 ? a.type : b.type, p: at('p'), ...(kind === 'h' ? { wrist: at('wrist') } : {}), side, up, out, ...lean, ...(kind === 'h' ? { spare: (1 - openAt(u)) * move.spare[u < (OPENED + CLOSING) / 2 ? 0 : 1] } : {}), loose: true, nudge: [4 * w * (1 - w), 17] };
 }
 // The problem (stanceCost.js) at a place of the path. The head turns from the hands to the goal before letting go, and back after grabbing

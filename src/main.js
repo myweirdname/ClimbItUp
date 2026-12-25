@@ -16,7 +16,7 @@ keepFresh();
 
 const CHARACTER = 'ErikaArcher.glb'; // (another one: see bodies.js)
 // Walls: the test hall (fixed problems, src/hall/) and the natural wall (free climbing, saved as data: fixedWall.js). An address with an unknown wall opens the hall.
-const WALLS = [['hall', 'Test hall'], ['natural', 'Natural wall (top not sure yet)']];
+const WALLS = [['hall', 'Test hall'], ['natural', 'Natural wall']];
 const NATURAL_SEED = 7; // src/natural/seed7.json (another wall: tools/newWall.js)
 const params = new URLSearchParams(location.search);
 for (const k of ['char', 'body', 'route', 'seed', 'flexibility', 'clothing', 'tries', 'search']) params.delete(k); // choices of old addresses that no longer exist
