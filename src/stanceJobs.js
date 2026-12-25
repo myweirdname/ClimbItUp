@@ -103,7 +103,7 @@ const first = {
   },
 };
 const fast = {
-  version: `${COST_VERSION}+fast-3`, lead: true,
+  version: `${COST_VERSION}+fast-7`, lead: true,
   open: path.open,
   task(move, t) { if (t.do !== 'time') return fastTask(move, t); const r = Paths.task(move, t); return { ...r, ...jumpOf(move, { ...t.path, more: r.more }) }; },
   async plan(job, move, run, note = () => {}) {

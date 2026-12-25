@@ -67,6 +67,7 @@ export const withFloor = (w, y) => (y == null ? w : {
     const r0 = typeof r === 'number' ? r : r[0], r1 = typeof r === 'number' ? r : r[1];
     return Math.max(w.depth(a, b, r), r0 - a.y + y, r1 - b.y + y);
   }),
+  deepestAt: w.deepestAt && ((a, b, r0, r1) => { const d = w.depth(a, b, [r0, r1]), p = r0 - a.y + y, q = r1 - b.y + y; return d >= p && d >= q ? w.deepestAt(a, b, r0, r1) : p >= q ? 0 : 1; }),
 });
 // A plane through point o with normal n (unit vector, points to the climber) – e.g. the tilted wall of the tilt test
 export function planeShape(o, n) {

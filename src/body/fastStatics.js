@@ -14,7 +14,7 @@
 //   shoulder: 'swing' (default) or 'ball' = the axes of statics.js and the prototype, only to compare with them (see shoulderAxes)
 //   curves:  strength of legs and elbow depends on the joint angle (strengthCurves.js)
 // Both need P.ang (joint angles as anatomy.js) and are off by default.
-import { solveForces as solveFlat } from './flatStatics.js';
+import { solveForces as solveFlat, hookCone } from './flatStatics.js';
 import { v3, add, sub, mul, dot, cross, len, norm, segmentsOf } from './mass.js';
 import { strengthOf, G } from './strength.js';
 import { passiveMoments } from './passive.js';
@@ -123,6 +123,10 @@ function jointRows(body, P, seg, C, strength, curves, shoulder, only = null, pul
     joint('knee', `${n}.knee`, kn, segs.slice(1), [n], [kax]);
     joint('ankle', `${n}.ankle`, an, segs.slice(2), [n], [hingeAxis(sub(toe, an), sub(an, kn), kax)]);
   }
+  if (!only && C.some((c) => c.hook)) for (const n of ['lf', 'rf']) { // toes that hook (contact.hook); they only pull. One row for each foot, at the end, as in flatStatics.js; zeros for a foot that does not hook
+    const q = C.findIndex((c) => c.limb === n && c.hook), a = new Float64Array(nf), { pull, arm, max } = q >= 0 ? C[q].hook : { pull: [0, 0, 0], arm: 0, max: W }; if (q >= 0) for (let k = 0; k < 3; k++) a[3 * q + k] = arm * pull[k];
+    rows.push({ joint: `${n}.toes`, axis: 'flex', a, b: 0, m0: max / W, m1: Infinity });
+  }
   return rows;
 }
 
@@ -183,7 +187,7 @@ function inequalities(C, f0, Z, W, relax) {
   };
   for (let q = 0; q < C.length; q++) {
     const { n: nn, t1, t2, hand, fmax } = C[q], mu = C[q].mu * relax;
-    for (const s1 of [1, -1]) for (const s2 of [1, -1]) {
+    if (C[q].hook) for (const v of hookCone(nn, t1, C[q].hook.edge, mu)) push(q, v, 0); else for (const s1 of [1, -1]) for (const s2 of [1, -1]) {
       push(q, [mu * nn[0] - s1 * t1[0] - s2 * t2[0], mu * nn[1] - s1 * t1[1] - s2 * t2[1], mu * nn[2] - s1 * t1[2] - s2 * t2[2]], 0);
     }
     if (hand && fmax) push(q, mul(nn, -1), (-fmax / W) * (relax > 2 ? 4 : 1));
@@ -308,7 +312,7 @@ function loosen(red, H0, g0, iq, room) {
 // Per set of contacts fixed: the ways to change the forces without changing their sum and moment (Z), the directions of the limits, and f0 = part[0] + x · part[1] + z · part[2]
 // for a centre of mass at (x, z). Near a solved pose the same limits stay active and every joint keeps the direction of its moment, so one small linear system is left.
 export function forceSystem(body, contacts) {
-  const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? null : null, fref: hand ? c.fref ?? c.fmax ?? null : null }; });
+  const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, hand, fmax: hand ? c.fmax ?? null : null, fref: hand ? c.fref ?? c.fmax ?? null : null }; });
   const o = C[0].p, at = (x, z) => eliminate(C, [o[0] + x, o[1], o[2] + z]), e = at(0, 0), ex = at(1, 0), ez = at(0, 1); if (!e || !ex || !ez) return null; // (contacts on one line: no fixed system)
   const nf = 3 * C.length, n = e.Z.length, w = new Float64Array(nf), H0 = [], part = [e.f0, ex.f0.map((x, k) => x - e.f0[k]), ez.f0.map((x, k) => x - e.f0[k])];
   for (let q = 0; q < C.length; q++) w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = C[q].hand && C[q].fmax ? (W / C[q].fref) ** 2 : FOOT_EPS;
@@ -340,16 +344,26 @@ export function solveNear(sys, base, body, P, seg, { passive, strength }, only =
   return { u: squares(sys, rows, f, base.sign), shares: pas ? pas.shares : null };
 }
 
+// The accelerations of the segments together with the turn (rad/s²) of the whole body about its one contact, or about the line through its two, that leaves no moment there
+function giveWay(p, segs, acc) {
+  const r = segs.map((q) => sub(q.com, p[0])), M = [0, 0, 0], I = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  segs.forEach((q, i) => { const m = cross(r[i], [-acc[i][0] * q.m, (-G - acc[i][1]) * q.m, -acc[i][2] * q.m]), d = dot(r[i], r[i]); for (let j = 0; j < 3; j++) { M[j] += m[j]; for (let k = 0; k < 3; k++) I[j][k] += q.m * ((j === k ? d : 0) - r[i][j] * r[i][k]); } });
+  let turn; if (p.length === 2) { const e = norm(sub(p[1], p[0])); turn = mul(e, dot(e, M) / dot(e, I.map((q) => dot(q, e)))); }
+  else { const c = [cross(I[1], I[2]), cross(I[2], I[0]), cross(I[0], I[1])], det = dot(I[0], c[0]); turn = [0, 1, 2].map((j) => (c[0][j] * M[0] + c[1][j] * M[1] + c[2][j] * M[2]) / det); }
+  return acc.map((a, i) => { const x = cross(turn, r[i]); return a.map((y, j) => y + x[j]); });
+}
+
 // body: { mass, height, sex }; P: pose as mass.js (+ elAxis, knAxis; + ang for passive / curves);
-// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands: the cap), fref? (N, hands: the measure in the cost; default = fmax) }] – as statics().
+// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands: the cap), fref? (N, hands: the measure in the cost; default = fmax), hook? { pull, arm (m), max (N·m) } (foot: toes over an edge) }]
 // opts: fmax (N, for hand contacts without their own), passive, curves, strength (strengthOf(body)),
 //       acc (accelerations of the segments: the body in motion),
 //       relax (≥ 1: μ × relax and from 2 on the hand cap × 4; for a graded penalty when there is no equilibrium [assumption]).
 // Result { ok: true, effort = joints + hands, joints, hands (both cost terms), F (N per limb), tau, util (joint → axis),
 //          tooWeak (joints above 100 % although the forces may be divided in any way), maxJoint: { name, util }, share: { hands, feet } (part of the weight carried), discomfort (passive on), W, com }
 //        or { ok: false, W, com }.
+let oldWay = false; export const setOldWay = (x) => { oldWay = x; }; // (only for the comparison in tools/slopeTest.mjs)
 export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P), acc = null } = {}) {
-  if (!elastic && !acc) return solveFlat(body, P, contacts, { fmax, passive, curves, strength, relax, light, shoulder, seg }); // the same calculation on flat lists of numbers, faster (flatStatics.js)
+  if (!acc && (!elastic || (light && !oldWay))) return solveFlat(body, P, contacts, { fmax, passive, curves, strength, relax, light, elastic, shoulder, seg }); // the same calculation on flat lists of numbers, faster (flatStatics.js)
   const W = seg.M * G;
   const C = contacts.map((c) => {
     const n = norm(v3(c.n));
@@ -357,10 +371,12 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]);
     a = norm(a);
     const hand = c.limb[1] === 'h';
-    return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
+    return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
   });
   const fail = { ok: false, W, com: seg.com };
   // acc = [acceleration (m/s²) of every segment, in the order of seg.segs]: the body in motion. A segment then pulls with m·(g − a) instead of m·g (d'Alembert); its own turning is left out (point masses)
+  // ONE OR TWO CONTACTS cannot hold a turn about the point or the line through them: what the moving limbs ask there, the body gives way to by turning as a whole about it, like a pendulum (giveWay).
+  if (acc && C.length < 3) acc = giveWay(C.map((c) => c.p), seg.segs, acc);
   let pull = null, needs = null; if (acc) { pull = new Map(seg.segs.map((q, i) => [q, [-acc[i][0], -G - acc[i][1], -acc[i][2]].map((x) => x * q.m / W)])); needs = [0, 0, 0, 0, 0, 0]; for (const [q, w] of pull) { const m = cross(sub(q.com, seg.com), w); for (let i = 0; i < 3; i++) { needs[i] -= w[i]; needs[3 + i] -= m[i]; } } }
   const eq = eliminate(C, seg.com, needs);
   if (!eq) return fail;

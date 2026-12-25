@@ -16,26 +16,27 @@
 //   thirds of the time (Jeannerod 1984, reaching for objects on a table; number not looked up again, and that climbers do the same: [assumption]).
 import * as THREE from 'three';
 import { bounds } from './anatomy.js';
-import { rotateWorld, raiseClavicle, gripDirs, holdBox, wristTarget, wp } from './rig.js';
+import { rotateWorld, raiseClavicle, gripDirs, GRIP_FINGERS, holdBox, wristTarget, wp } from './rig.js';
 import { holdFrame } from './frame.js';
 import { frameTurn } from './body/torso.js';
 import { NECK_SHARE } from './stancePose.js';
-import { progress } from './movePath.js';
+import { progress, OPENED, CLOSING, openAt } from './movePath.js';
+export { OPENED, CLOSING, openAt };
+import { contactOf, leanOf } from './situation.js';
+import { wall } from './wallShape.js';
 import { SIDE, PAIR } from './util.js';
 
 const D = Math.PI / 180, HANDS = ['lh', 'rh'], FEET = ['lf', 'rf'];
-export const OPENED = 0.2;     // part of the reach after which the hand is open: about 0.1 s of 0.47 s [assumption]
-export const CLOSING = 2 / 3;  // part of the reach from which it closes again (Jeannerod 1984) [assumption, see above]
 const LOOSE = 0.35;            // rad per finger joint: an open, relaxed hand (as grip in rig.js without a hold) [assumption]
 const CURL_MAX = 1.5, CURL_MISS = 1.1; // rad per joint: most a finger bends · when it does not find the hold (both as grip in rig.js)
 const THUMB = [0.4, 0.1];      // rad per joint: thumb on a hold · loose (as grip in rig.js)
 const SKIN = 0.006;            // m: a finger tip lies on the hold when it is this near to its box (as grip in rig.js)
+const TIP = 0.014;             // m: how far the skin of a finger reaches past its last bone: 1.36 cm, measured on the drawn skin of Erika Archer in a hang; a tip bone stays this far in front of the wall where the hand is turned
 const PRO_SHARE = 0.5;         // part of the forearm rotation that sits in the forearm bone, the rest in the wrist (as body/limbs.js)
 
 const V = (a) => (Array.isArray(a) ? new THREE.Vector3(a[0], a[1], a[2]) : new THREE.Vector3(a.x, a.y, a.z));
 const axesOf = (F) => ({ r: V(F.r), u: V(F.u), f: V(F.f) });
 const perp = (v, a) => v.clone().addScaledVector(a, -v.dot(a)).normalize();
-const smooth = (x) => x * x * x * (10 - 15 * x + 6 * x * x); // minimum jerk
 
 // ---- which hand holds what ----
 // → { lh, rh, lf, rf }: { hold } on a hold, { from, to, u, wrists } in the air (u = part of the reach; wrists = where the wrist is on both holds), or null = free
@@ -52,7 +53,6 @@ export function gripsAt(holds, move = null, f = null) {
   return out;
 }
 // How far the hand is open at part u of the reach: 0 = as on the hold, 1 = open
-export const openAt = (u) => (u <= 0 || u >= 1 ? 0 : u < OPENED ? smooth(u / OPENED) : u > CLOSING ? smooth((1 - u) / (1 - CLOSING)) : 1);
 
 // ---- the T-pose of every bone: as measured at loading (rig.js findBones), the others (eyes, base of the thumb, …) from the skin ----
 const rests = new WeakMap();
@@ -63,9 +63,28 @@ function restOf(character, B) {
     character.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.bones.forEach((b, i) => { if (!bind.has(b)) bind.set(b, o.skeleton.boneInverses[i].clone().invert()); }); });
     const known = new Map([...B.torso, ...B.bind]);
     for (const [b, w] of bind) if (known.has(b)) list.push([b, known.get(b)]); else if (bind.has(b.parent)) { const q = new THREE.Quaternion(); m.copy(bind.get(b.parent)).invert().multiply(w).decompose(p, q, s); list.push([b, q]); }
-    rests.set(character, list);
+    rests.set(character, list); fingerSkins(character, B);
   }
   return list;
+}
+
+// Outermost points of the skin that goes along with each bone of fingers and thumb (all but the first of a finger: at the knuckle bending does not help), in the axes of that bone. A bone does not
+// carry only the skin round itself: in some models it also moves (part of) the finger next to it, up to 2.7 cm away (Erika Archer, left index finger). So the skin itself, not a radius.
+const skins = new WeakMap(), AROUND = []; for (let x = -2; x <= 2; x++) for (let y = -2; y <= 2; y++) for (let z = -2; z <= 2; z++) if (Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) === 2) AROUND.push([x, y, z]); // 98 directions
+function fingerSkins(character, B) {
+  const all = new Map(), v = new THREE.Vector3(); for (const n of HANDS) for (const ch of [...B[n + 'Grip'].chains, B[n + 'Grip'].thumb]) for (const b of ch.bones.slice(1)) all.set(b, []);
+  character.traverse((o) => {
+    if (!o.isSkinnedMesh) return; const { position, skinIndex, skinWeight } = o.geometry.attributes, { bones, boneInverses } = o.skeleton;
+    for (let i = 0; i < position.count; i++) { let k = 0; for (let j = 1; j < 4; j++) if (skinWeight.getComponent(i, j) > skinWeight.getComponent(i, k)) k = j; const at = skinIndex.getComponent(i, k), list = all.get(bones[at]); if (list) list.push(v.fromBufferAttribute(position, i).applyMatrix4(o.bindMatrix).applyMatrix4(boneInverses[at]).clone()); }
+  });
+  for (const [b, list] of all) { const far = new Set(); if (list.length) for (const [x, y, z] of AROUND) { let best = null, most = -Infinity; for (const p of list) { const d = p.x * x + p.y * y + p.z * z; if (d > most) { most = d; best = p; } } far.add(best); } skins.set(b, [...far]); }
+}
+
+// The character in its T-pose, facing the wall, at the origin → a function that puts everything back (cloth.js measures in it)
+export function tPose(c) {
+  const { character: ch, B } = c, keep = [ch.position.clone(), ch.quaternion.clone(), restOf(ch, B).map(([b]) => [b, b.quaternion.clone()])];
+  for (const [b, q] of restOf(ch, B)) b.quaternion.copy(q); ch.position.set(0, 0, 0); ch.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI); ch.updateMatrixWorld(true);
+  return () => { for (const [b, q] of keep[2]) b.quaternion.copy(q); ch.position.copy(keep[0]); ch.quaternion.copy(keep[1]); ch.updateMatrixWorld(true); };
 }
 
 // ---- the whole body ----
@@ -108,11 +127,11 @@ function drawArm(c, P, n, g) {
   an.setFrame(up, d, ant);
   // forearm: thumb side and palm side for a forearm that is not rotated (as placeArm)
   const thumb0 = perp(ant.clone().multiplyScalar(Math.cos(bend)).addScaledVector(d, -Math.sin(bend)), s), palm0 = new THREE.Vector3().crossVectors(s, thumb0).multiplyScalar(-SIDE[n]);
-  const want = handDirs(g, n, c.standF), z = an.zero[n];
+  const want = g && P.handAx?.[n] ? turnedDirs(P.handAx[n], SIDE[n]) : handDirs(g, n, c.standF), z = an.zero[n];
   const hand = want ? an.handWithin(s, thumb0, palm0, want.fingers, want.thumb, z) : an.handFrom(s, thumb0, palm0, z, 0, 0, 0); // free: straight along the forearm
   const p = PRO_SHARE * hand.pro * D;
   an.setFrame(low, s, thumb0.multiplyScalar(Math.cos(p)).addScaledVector(palm0, Math.sin(p)));
-  drawHand(B[n + 'Grip'], n, hand, g);
+  drawHand(B[n + 'Grip'], n, hand, g, P.handAx?.[n]);
 }
 
 function drawLeg(c, P, n) {
@@ -139,6 +158,8 @@ function handDirs(g, n, F) {
   const a = gripDirs(g.from, SIDE[n], F), b = gripDirs(g.to, SIDE[n], F), q = new THREE.Quaternion().slerp(basis(b.fingers, b.thumb).multiply(basis(a.fingers, a.thumb).invert()), progress(g.u));
   return { fingers: a.fingers.clone().applyQuaternion(q), thumb: a.thumb.clone().applyQuaternion(q) };
 }
+// fingers and thumb of a hand that is turned about the edge of its hold, or on its way to or from such a hold (stancePose.js HAND): the same axes as in the calculation
+function turnedDirs({ side, up, out }, s) { return { fingers: V(up).multiplyScalar(GRIP_FINGERS.y).addScaledVector(V(out), GRIP_FINGERS.z), thumb: V(side).multiplyScalar(-s) }; }
 const basis = (fingers, thumb) => { const x = perp(thumb, fingers); return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, fingers, new THREE.Vector3().crossVectors(x, fingers))); };
 
 const _q = new THREE.Quaternion();
@@ -157,20 +178,43 @@ function curlAxis(g, palm) {
   }
   return best;
 }
+const turnedOn = (hold) => leanOf(hold.type, holdFrame(hold).z.toArray()) > 0; // (a hold about which the hand can turn)
 // How far finger ch bends until its tip lies on the hold; off = how far the hand is away from its place on that hold (world)
 function touching(ch, axis, hold, off) {
   const box = holdBox(hold).clone().expandByScalar(SKIN), H = holdFrame(hold), on = (a) => { curl(ch, axis, a); return box.containsPoint(H.toLocal(wp(ch.tip).sub(off))); };
+  if (turnedOn(hold)) { // the hand points at the wall here: straight fingers would go through it. Smallest bend with the tip on the hold and in front of the wall (steps of 1 degree)
+    for (let a = 0; a <= CURL_MAX; a += D) if (on(a) && H.toLocal(wp(ch.tip).sub(off)).z >= TIP) return a;
+  }
   if (on(0)) return 0; if (!on(CURL_MAX)) return CURL_MISS;
   let lo = 0, hi = CURL_MAX; for (let k = 0; k < 10; k++) { const m = (lo + hi) / 2; if (on(m)) hi = m; else lo = m; }
   return hi;
 }
-function drawHand(g, n, dirs, state) {
+// ROOM. A finger bends further until none of its joints is nearer than `need` (m) to the wall and none of its skin is in it: an open hand below a roof would otherwise go through it. a = the bend it has.
+// Not possible → the bend with the most room. The thumb the same. (Bend in steps of 5 degrees, then halved: the bend follows the hand without jumps.)
+const FAR = 0.06, _p = new THREE.Vector3(); // m: a joint this far from the wall has no skin near it
+function gap(ch, need) { // m: room of the joints, or `need` minus how deep the skin is in the wall
+  let d = need; for (const b of [...ch.bones.slice(1), ch.tip]) { const r = wall.shape.dist(wp(b), FAR); d = Math.min(d, r); if (r < FAR) for (const p of skins.get(b) || []) d = Math.min(d, need + wall.shape.dist(_p.copy(p).applyMatrix4(b.matrixWorld), 1e-3)); }
+  return d;
+}
+function roomFor(ch, axis, a, need) {
+  curl(ch, axis, a); let best = a, most = gap(ch, need); if (most >= need) return;
+  for (let lo = a; lo < CURL_MAX;) {
+    let hi = Math.min(CURL_MAX, lo + 5 * D); curl(ch, axis, hi); const d = gap(ch, need); if (d > most) { most = d; best = hi; }
+    if (d >= need) { for (let k = 0; k < 6; k++) { const m = (lo + hi) / 2; curl(ch, axis, m); if (gap(ch, need) < need) lo = m; else hi = m; } best = hi; break; }
+    lo = hi;
+  }
+  curl(ch, axis, best);
+}
+function drawHand(g, n, dirs, state, ax = null) { // ax = the hand as the calculation has it, on a hold about which it can turn
   const cur = basis(wp(g.mid).sub(wp(g.hand)).normalize(), wp(g.index).sub(wp(g.pinky)).normalize());
   rotateWorld(g.hand, basis(dirs.fingers, dirs.thumb).multiply(cur.invert()));
   const axis = curlAxis(g, new THREE.Vector3().crossVectors(dirs.fingers, dirs.thumb).multiplyScalar(-SIDE[n]));
   const open = !state ? 1 : state.hold ? 0 : openAt(state.u), off = new THREE.Vector3(); let hold = state?.hold;
-  if (state && !hold) { const near = state.u < (OPENED + CLOSING) / 2 ? 'from' : 'to'; hold = state[near]; off.copy(wp(g.hand)).sub(state.wrists[near]); } // bent as on the hold it leaves or goes to
-  for (const ch of g.chains) { const shut = open < 1 ? touching(ch, axis, hold, off) : LOOSE; curl(ch, axis, shut + (Math.min(LOOSE, shut) - shut) * open); }
-  const t = THUMB[0] + (THUMB[1] - THUMB[0]) * open; g.thumb.bones.forEach((b, i) => b.quaternion.copy(g.thumb.base[i]).multiply(_q.setFromAxisAngle(axis, t)));
+  if (state && !hold) { const near = state.u < (OPENED + CLOSING) / 2 ? 'from' : 'to'; hold = state[near]; if (ax) { const H = holdFrame(hold); off.copy(V(ax.p)).sub(V(contactOf(state.wrists[near].toArray(), H.y.toArray(), H.z.toArray()))); } else off.copy(wp(g.hand)).sub(state.wrists[near]); } // bent as on the hold it leaves or goes to
+  for (const ch of g.chains) { const shut = open < 1 ? touching(ch, axis, hold, off) : LOOSE; const a = shut + (Math.min(LOOSE, shut) - shut) * open; roomFor(ch, axis, a, TIP); } // (also on a hold: on a narrow edge the tip can lie on the hold and still behind the plane of the wall)
+  const t = THUMB[0] + (THUMB[1] - THUMB[0]) * open, th = { bones: g.thumb.bones, base: g.thumb.base, tip: g.thumb.bones.at(-1) }; th.tip = th.tip.children.find((b) => /Thumb4$/.test(b.name)) || th.tip; // (its real tip)
+  th.bones.forEach((b, i) => b.quaternion.copy(th.base[i]).multiply(_q.setFromAxisAngle(axis, t)));
+  g.hand.updateMatrixWorld(true); if (gap(th, TIP) < TIP) roomFor(th, axis, t, TIP);
+  else g.thumb.bones.forEach((b, i) => b.quaternion.copy(g.thumb.base[i]).multiply(_q.setFromAxisAngle(axis, t)));
   g.hand.updateMatrixWorld(true);
 }

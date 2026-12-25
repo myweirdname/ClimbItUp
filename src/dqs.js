@@ -9,12 +9,25 @@
 // Usage: const dqs = enableDQS(character); dqs.on = false/true (compare), dqs.mix = 0..1.
 import * as THREE from 'three';
 
-const TEXELS = 4;
+const TEXELS = 4, PLANES = 48, BALLS = 32, CONES = 56; // (planes of the wall, body: cloth.js)
+export const REST = 0.011; // m: the skin of the body itself is up to 1.1 cm outside the shape of the calculation (thickness.js HULL): so far it may be pressed back too
 export const DQS_MIX = 0.7; // default blend (see NORMAL/SKIN) // per bone: rotation (xyzw), dual part (xyzw), scale (x), unused
 
 const PARS = /* glsl */ `
 #ifdef USE_SKINNING
 uniform highp sampler2D dqTexture;
+uniform vec4 wallPlane[ ${PLANES} ]; uniform vec2 wallKind[ ${PLANES} ]; uniform int wallCount; uniform vec4 bodyBall[ ${BALLS} ]; uniform vec2 bodyCone[ ${CONES} ]; uniform int coneCount; // cloth.js planesNear: normal + offset; x = a real surface, y = last plane of its block
+attribute vec2 give; // share of this point that belongs to trunk, thighs or head; its room in front of the wall (m)
+float outsideBody( const in vec3 p ) { // m: distance to the nearest cone with round ends of the body as it is now
+  float best = 1e6;
+  for ( int i = 0; i < ${CONES}; i ++ ) {
+    if ( i >= coneCount ) break;
+    vec4 a = bodyBall[ int( bodyCone[ i ].x ) ], b = bodyBall[ int( bodyCone[ i ].y ) ]; vec3 v = b.xyz - a.xyz, w = p - a.xyz; float l = max( length( v ), 1e-5 );
+    float x = dot( w, v ) / l, h = sqrt( max( 0.0, dot( w, w ) - x * x ) ), k = clamp( ( b.w - a.w ) / l, -0.99, 0.99 ), t = clamp( x + k * h / sqrt( 1.0 - k * k ), 0.0, l );
+    best = min( best, length( vec2( x - t, h ) ) - a.w - ( b.w - a.w ) * t / l );
+  }
+  return best;
+}
 uniform float dqsMix; // 0 = linear (three.js default), 1 = full dual quaternion
 vec4 dqFetch( const in float bone, const in int k ) {
   int size = textureSize( dqTexture, 0 ).x;
@@ -74,6 +87,21 @@ const SKIN = /* glsl */ `
   skinned += boneMatZ * skinVertex * skinWeight.z;
   skinned += boneMatW * skinVertex * skinWeight.w;
   transformed = mix( ( bindMatrixInverse * skinned ).xyz, dqPos, dqsMix );
+  if ( wallCount > 0 && give.x > 0.0 ) { // cloth pressed against the wall: out along the nearest real face, twice for an inside corner (cloth.js)
+    vec3 clothAt = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz, clothTo = clothAt;
+    for ( int k = 0; k < 2; k ++ ) {
+      bool inside = true; float deep = 1e6; vec3 face = vec3( 0.0 );
+      for ( int i = 0; i < ${PLANES}; i ++ ) {
+        if ( i >= wallCount ) break;
+        float s = dot( wallPlane[ i ].xyz, clothTo ) - wallPlane[ i ].w, room = wallKind[ i ].x * give.y;
+        if ( s > room ) inside = false;
+        if ( wallKind[ i ].x > 0.5 && room - s < deep ) { deep = room - s; face = wallPlane[ i ].xyz; }
+        if ( wallKind[ i ].y > 0.5 ) { if ( inside && deep < 1e5 ) clothTo += face * deep; inside = true; deep = 1e6; }
+      }
+    }
+    vec3 clothBy = clothTo - clothAt; float clothFar = length( clothBy );
+    if ( clothFar > 0.0 ) transformed += inverse( mat3( modelMatrix ) ) * ( clothBy * min( 1.0, give.x * ( max( 0.0, outsideBody( clothAt ) ) + ${REST} + give.y ) / clothFar ) );
+  }
 #endif
 `;
 
@@ -114,7 +142,7 @@ function update(mesh) {
 }
 
 export function enableDQS(root, mix = DQS_MIX) {
-  const uniformsOn = { value: mix };
+  const uniformsOn = { value: mix }, wall = { wallPlane: { value: Array.from({ length: PLANES }, () => new THREE.Vector4()) }, wallKind: { value: Array.from({ length: PLANES }, () => new THREE.Vector2()) }, wallCount: { value: 0 }, bodyBall: { value: Array.from({ length: BALLS }, () => new THREE.Vector4()) }, bodyCone: { value: Array.from({ length: CONES }, () => new THREE.Vector2()) }, coneCount: { value: 0 } };
   root.traverse((mesh) => {
     if (!mesh.isSkinnedMesh) return;
     const n = mesh.skeleton.bones.length;
@@ -123,7 +151,7 @@ export function enableDQS(root, mix = DQS_MIX) {
     const data = new Float32Array(size * size * 4);
     const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.FloatType);
     tex.needsUpdate = true;
-    const uniforms = { dqTexture: { value: tex }, dqsMix: uniformsOn };
+    const uniforms = { dqTexture: { value: tex }, dqsMix: uniformsOn, ...wall };
     mesh.userData.dqs = { data, tex };
     mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => patch(m, uniforms)) : patch(mesh.material, uniforms);
     mesh.onBeforeRender = () => update(mesh); // right before drawing: the bones are in place by then
@@ -134,5 +162,12 @@ export function enableDQS(root, mix = DQS_MIX) {
     set mix(v) { uniformsOn.value = v; mix = v; },
     get on() { return uniformsOn.value > 0; },
     set on(v) { uniformsOn.value = v ? mix : 0; },
+    // cloth.js: the wall (planesNear, [] = press nothing) and the body in front of it ({ balls: [x, y, z, r], cones: [[ball, ball]] }) between which cloth is pressed
+    press(list, body = null) {
+      if (body && (list.length > PLANES || body.balls.length > BALLS || body.cones.length > CONES)) throw new Error(`dqs.js press: too many planes, balls or cones (${list.length}, ${body.balls.length}, ${body.cones.length})`);
+      const n = body ? list.length : 0; wall.wallCount.value = n; if (!n) return;
+      list.forEach((q, i) => { wall.wallPlane.value[i].set(...q.n); wall.wallKind.value[i].set(q.real ? 1 : 0, q.last ? 1 : 0); });
+      body.balls.forEach((q, i) => wall.bodyBall.value[i].set(...q)); body.cones.forEach((q, i) => wall.bodyCone.value[i].set(...q)); wall.coneCount.value = body.cones.length;
+    },
   };
 }

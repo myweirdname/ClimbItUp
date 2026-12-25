@@ -17,7 +17,7 @@
 //      that is found, "no" only after the whole search
 //   After a "no" of 2 or 3: the same with one foot off the wall first, the lowest foot first, never a hand.
 import { makeSituation, moveSituations, pathSituations } from './situation.js';
-import { stancePose } from './stancePose.js';
+import { stancePose, GRIP_AT } from './stancePose.js';
 import { SHOE } from './thickness.js';
 import { PAIR } from './util.js';
 
@@ -124,10 +124,12 @@ export function inReach(balls, low = -Infinity) {
   }
   return true; // not decided (the balls only just touch): the body decides
 }
+// How far the wrist can be from its place with the hand along the wall, on a hold about which the hand can turn (m)
+export const wristPlay = (c) => 2 * Math.hypot(...GRIP_AT) * Math.sin((c.lean || 0) / 2);
 // The length rule for a situation: all its limbs from one place of the hip bone
 export function lengthOk(situation) {
   const R = reachRadii(situation.body);
-  const balls = LIMBS.filter((n) => situation.limbs[n]).map((n) => (isHand(n) ? { c: situation.limbs[n].wrist, r: R.hand } : { c: situation.limbs[n].p, r: R.foot }));
+  const balls = LIMBS.filter((n) => situation.limbs[n]).map((n) => (isHand(n) ? { c: situation.limbs[n].wrist, r: R.hand + wristPlay(situation.limbs[n]) } : { c: situation.limbs[n].p, r: R.foot }));
   return inReach(balls, situation.floor == null ? -Infinity : situation.floor + HIP_ABOVE);
 }
 

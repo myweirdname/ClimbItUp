@@ -6,45 +6,70 @@
 //
 // 1. STANCES  the rest stance after the move (B), letting go (R) and just grabbed (G), all three downhill from A, with the hip bone moved along with the limb, plus a few jumps.
 //             R and G are only a first guess: the path moves them (movePath.js), so nothing is done to make them the cheapest.
+//             A leg hangs free: R and G have to lie on the same side of the other leg as each other (legSide.js); when no pair does, both sides are searched.
 // 2. CHOICE   every B within NEAR of the cheapest one that was found may take part, also the one nearest to A: the PATH decides (its cost = time × effort, so a detour costs).
 // 3. PATH     several first guesses side by side, briefly; the best few to the end, checked between the poses; the cheapest that passes the full frame check of tools/planHall.js.
 // 4. FALLBACK level 1: random starts for the stances and new guesses · level 2: all rough paths so far at the same time, longer · level 3: the ordinary searchPath (without its rounds of improvement) on those stances.
 //             Still no stance or no path = "no". A fixed number of tasks, never a clock: the same answer on every computer.
-import { firstGuess, spansOf, stanceProblem, frames, fineFrames, clock, drawnBetween, problemAt } from './movePath.js';
-import { makeRng, sqp, searchTask, workOut } from './stanceSearch.js';
+import { firstGuess, spansOf, stanceProblem, frames, fineFrames, clock, timed, evalFrame, drawnBetween, problemAt, fitStance, withLimits, nearTurns, widen } from './movePath.js';
+import { makeRng, sqpExact as sqp, startOf, searchTask } from './stanceSearch.js';
 import { searchPath, doTask as pathTask, shake, RULE as FULL } from './pathSearch.js';
 import { refinePath } from './pathSQP.js';
+import { tooFar } from './reachProof.js';
 import { makeTeam, doLooks, doSlopes } from './pathTeam.js';
 import { sub, dot } from './body/mass.js';
+import { legWinding, HALF } from './legSide.js';
 
-export const RULE = { near: 0.25, plus: 0.02, /* a stance after the move may cost this much more than the cheapest one; wide: the one nearest to A; hold: seconds that it counts */ apart: 1.5, jumps: { B: 6, R: 3, G: 3 }, more: { B: 6, R: 2, G: 3 }, keepB: 3, keepRG: 2, rough: 6, same: 0.005, copy: 0.02, wide: [1.5, 0.1], hold: 1, starts: 24, hops: 16, // [all assumption, chosen on one move]
-  opt: { rough: { m: 3, iterations: 10, tol: 1e-2, reuse: 0 }, more: { m: 3, iterations: 20, tol: 1e-2, reuse: 0 }, full: { m: 5, iterations: 30, box: 0.3, tol: 2e-2, check: 60, most: 45, reuse: 0 }, again: { m: 5, iterations: 30, box: 0.5, tol: 2e-2, check: 60, most: 45, reuse: 2 }, hard: { m: 5, iterations: 45, box: 0.5, tol: 2e-2, check: 60, most: 80, reuse: 2 } } };
+export const RULE = { near: 0.25, plus: 0.02, /* a stance after the move may cost this much more than the cheapest one; wide: the one nearest to A; hold: seconds that it counts */ apart: 1.5, jumps: { B: 6, R: 3, G: 3 }, more: { B: 6, R: 2, G: 3 }, keepB: 3, keepRG: 2, rough: 10, least: 6, same: 0.005, copy: 0.02, wide: [1.5, 0.1], hold: 1, starts: 24, hops: 16, last: 1, nearly: 2e-3, finish: 2, group: 4, /* nearly: m, summed over the poses: a path that stopped this close to its limits is worth going on with; finish: how many times; group: paths refined at the same time (or one per worker) */ /* 1 = no slow fallbacks (level 2 and 3 found nothing any more that level 1 did not) */ // [all assumption, chosen on one move]
+  opt: { rough: { m: 3, iterations: 7, tol: 1e-2, reuse: 0 }, more: { m: 3, iterations: 20, tol: 1e-2, reuse: 0 }, full: { m: 5, iterations: 30, box: 0.3, tol: 2e-2, check: 60, most: 45, reuse: 0 }, again: { m: 5, iterations: 30, box: 0.5, tol: 2e-2, check: 60, most: 45, reuse: 2 }, hard: { m: 5, iterations: 45, box: 0.5, tol: 2e-2, check: 60, most: 80, reuse: 2 } } };
 const FRAMES = 60, tolOf = (k) => (/ hold \d+$/.test(k) ? 1e-9 : / wall$|^mat| mat$/.test(k) ? 1e-3 : 0.01); // as tools/planHall.js
 
 // ---- in a worker ----
-const judge = (pb, r) => { if (!r.ok) return { ok: false, cost: r.cost, v: Array.from(r.v), blocked: [...(pb.eval(r.v).limits || [])].filter(([, x]) => x > 0).map(([k]) => k) }; const e = pb.eval(r.v); return { ok: !!e.ok, cost: e.cost, can: !!e.can, tooWeak: e.tooWeak || [], v: Array.from(r.v) }; };
+const judge = (pb, r) => { if (!r.ok) return { ok: false, cost: r.cost, v: Array.from(r.v), blocked: [...(pb.eval(r.v).limits || [])].filter(([, x]) => x > 0).map(([k]) => k) }; const e = pb.eval(r.v); return { ok: !!e.ok, cost: e.cost, can: !!e.can, tooWeak: e.tooWeak || [], v: Array.from(r.v), ...(freeLeg(pb.situation) ? { side: legWinding(e.P) } : {}) }; };
+const freeLeg = (S) => !S.limbs.lf || !S.limbs.rf;
+const NEARBY = { iters: 60, tol: 3e-3, trust: 0.3, widest: 0.3 }; // small steps: the valley next to the pose of now, the one she can slide into [assumption]
 const SOON = { iters: 40, tol: 3e-3 }; // a first guess does not have to be at the very bottom of its valley
-function jump(pb, seed, k, from) { // jumpFrom of stanceSearch.js, but SOON [the same numbers there: 0.4 step, cut off at 6]
-  const rng = makeRng(Math.imul(seed, 0x9E3779B1) ^ Math.imul(3e6 + k + 1, 0x85EBCA6B)), d = from.map((_, i) => pb.scale[i] * Math.max(-6, Math.min(6, 0.4 * Math.tan(Math.PI * (rng.u() - 0.5)))));
+function jump(pb, seed, k, from, wide = 0.4) { // jumpFrom of stanceSearch.js, but SOON [the same numbers there: 0.4 step, cut off at 6]
+  const rng = makeRng(Math.imul(seed, 0x9E3779B1) ^ Math.imul(3e6 + k + 1, 0x85EBCA6B)), d = from.map((_, i) => pb.scale[i] * Math.max(-6, Math.min(6, wide * Math.tan(Math.PI * (rng.u() - 0.5)))));
   for (const t of [1, 0.6, 0.35, 0.2]) { const v = from.map((x, i) => x + t * d[i]); if (Number.isFinite(pb.eval(v, { open: true, light: true }).cost)) return sqp(pb, v, SOON); } return { ok: false, cost: Infinity, v: from };
 }
+// A rough path only looks at 3 poses per span: a leg can go straight through the other one in between and nobody sees it. So it is looked at once with 12 (no search, ± 40 ms); that decides the order. It refuses nothing
+function seen(move, r) { if (!r.C || !Number.isFinite(r.rough)) return r; const { last } = refinePath(move, r.C, { m: 12, iterations: 0 }); return { ...r, rough: Math.max(r.rough, last.J + 100 * last.bad), ok: r.ok && last.bad < THROUGH }; }
+const CROSS = 16; // looks on the way from one stance to another [assumption, numerical: a leg does not go half a turn round the other in a sixteenth of the way]
+const THROUGH = 0.1; // m, summed over the poses: more than that is not a corner that is cut but a limb inside something [assumption; only for the order]
 const DO = {
-  down(move, { stance, v }) { const pb = stanceProblem(move, stance); let r = sqp(pb, v, SOON); if (!r.ok) r = searchTask(pb, { do: 'warm', seed: 1, v }); return judge(pb, r); },
-  jump(move, { stance, v, k, seed }) { const pb = stanceProblem(move, stance); return judge(pb, jump(pb, seed, k, v)); },
-  start(move, { stance, k, seed }) { const pb = stanceProblem(move, stance); return judge(pb, workOut(pb, seed, k)); },
-  guess(move, { S, round, noise, k, opt }) { let C = firstGuess(move, S.A, S.R, S.B, S.G, round); if (round && !noise && JSON.stringify(C) === JSON.stringify(firstGuess(move, S.A, S.R, S.B, S.G, false))) return { ok: false, J: Infinity, rough: Infinity, same: true, C }; if (noise) C = shake(C, 1, C.length - 2, noise, makeRng(k), move.scale); return pathTask(move, { C, opt, best: Infinity }); },
-  more: (move, { C, opt }) => pathTask(move, { C, opt, best: Infinity }), // a rough one that is not allowed yet: some rounds more
-  full(move, { C, opt: { most, ...opt }, best }) { // to the end in one worker, with the poses in between, and the full check
-    const c0 = performance.now(), last = [], q = refinePath(move, C, { ...opt, stop: (it, now) => { last.push(now.J + 100 * now.bad); return it >= most || (it >= 20 && Math.min(...last.slice(-10)) > 1.5 * best + 0.5); } });
-    return { C: q.C, J: q.J, ok: q.ok, last: q.last.J + 100 * q.last.bad, iterations: q.iterations, ...(q.last.bad < 0.1 || q.ok ? check(move, q.C) : { wrong: -1 }), ms: performance.now() - c0 };
+  down(move, { stance, v, near }) { const pb = stanceProblem(move, stance); return judge(pb, sqp(pb, fitStance(pb, v), near ? NEARBY : SOON)); },
+  // the same, but only among the stances whose legs wind round each other in the same direction as in the pose with winding `as` (legSide.js; 0 = neither): that side is a region of its own, and the cheapest stance of all may lie in the other one
+  sided(move, { stance, v, as }) { const pb = stanceProblem(move, stance), own = { ...pb, slopes: () => null, around: undefined, eval: (x, opt = {}) => { const e = pb.eval(x, opt); return e.limits && e.P ? withLimits(e, new Map([['leg side', -Math.sign(as) * legWinding(e.P)]]), opt.open) : e; } }; return judge(own, searchTask(own, { do: 'warm', seed: 1, v: fitStance(pb, v) })); },
+  // Does the straight way between two stances go through the other leg? On the way round the winding changes gradually, on the way through it jumps by a whole turn (legSide.js). The two windings alone do not
+  // tell: -0.17 and 0.17 are near each other and still lie on two sides (roof-1, lh:e: every row went through 13 cm of leg)
+  crosses(move, { rows }) { return rows.map(([phase, S]) => { const W = widen(move, S), a = phase === 1 ? W.R : W.G || W.R, z = nearTurns(a, phase === 1 ? W.G : W.B); let last = null; for (let i = 0; i <= CROSS; i++) { const w = legWinding(evalFrame(move, phase, i / CROSS, a.map((x, k) => x + (z[k] - x) * i / CROSS), { open: true, light: true }).P); if (last !== null && Math.abs(w - last) > HALF) return true; last = w; } return false; }); }, // (the way as firstGuess makes it)
+  warm(move, { stance, v }) { const pb = stanceProblem(move, stance); return judge(pb, searchTask(pb, { do: 'warm', seed: 1, v: fitStance(pb, v) })); }, // around a pose, also where no slope leads to a stance that holds
+  jump(move, { stance, v, k, seed, wide }) { const pb = stanceProblem(move, stance); return judge(pb, jump(pb, seed, k, fitStance(pb, v), wide)); },
+  start(move, { stance, k, seed }) { const pb = stanceProblem(move, stance); return judge(pb, sqp(pb, startOf(pb, seed, k), SOON)); },
+  guess(move, { S, round, noise, k, opt }) { let C = firstGuess(move, S.A, S.R, S.B, S.G, round); if (round && !noise && JSON.stringify(C) === JSON.stringify(firstGuess(move, S.A, S.R, S.B, S.G, false))) return { ok: false, J: Infinity, rough: Infinity, same: true, C }; if (noise) C = shake(C, 1, C.length - 2, noise, makeRng(k), move.scale); if (opt.coarse) { const { coarse, ...o } = opt; C = refinePath(move, C, { tol: o.tol, reuse: 0, ...coarse }).last.C; return seen(move, pathTask(move, { C, opt: o, best: Infinity })); } return seen(move, pathTask(move, { C, opt, best: Infinity })); }, // (coarse: trial, first a few rounds with fewer poses)
+  more: (move, { C, opt }) => seen(move, pathTask(move, { C, opt, best: Infinity })), // a rough one that is not allowed yet: some rounds more
+  full(move, { C, opt: { most, ...opt }, best, extra }) { // to the end in one worker, with the poses in between, and the full check
+    const c0 = performance.now(), last = [], q = refinePath(move, C, { ...opt, extra, stop: (it, now) => { last.push(now.J + 100 * now.bad); return it >= most || (it >= 20 && Math.min(...last.slice(-10)) > 1.5 * best + 0.5); } });
+    return { C: q.C, J: q.J, ok: q.ok, last: q.last.J + 100 * q.last.bad, bad: q.last.bad, poses: q.poses, iterations: q.iterations, ...(q.last.bad < 0.1 || q.ok ? check(move, q.C) : { wrong: -1 }), ms: performance.now() - c0 };
   },
   looks: (move, { list }) => doLooks(move, list),
   slopes: (move, { list }) => doSlopes(move, list),
   check: (move, { C }) => check(move, C),
+  frames: (move, { C, part, of }) => { const path = { C, spans: spansOf(move, C.length - 2) }, [a, b] = cutOf(frames(path, FRAMES).length, part, of); path.more = fineFrames(move, path, FRAMES, [a, b]); const F = frames(path, FRAMES), k = path.more.at.length, E = F.slice(a, b + k).map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true }) })); return { sum: judged(move, E), E: E.map(slim) }; },
+  drawn: (move, { E }) => judged(move, drawnBetween(move, E)),
   value(move, { C, m }) { const r = refinePath(move, C, { m, iterations: 0 }); return { J: r.J, worst: r.last.worst, bad: r.last.bad }; }, // the path cost of any path, measured as in the search
   plain: (move, { t }) => pathTask(move, t),
 };
 export const doTask = (move, t) => DO[t.do](move, t);
+// The check below divided over the workers: every frame (with the fine ones before it) is looked at by one of them, the time follows here, then the frames as they are drawn in between
+const cutOf = (n, part, of) => [Math.floor(n * part / of), Math.floor(n * (part + 1) / of)];
+const slim = ({ phase, u, v, w, leg, P }) => ({ phase, u, v, w, leg, P: { X: P.X, pelvis: P.pelvis, skull: P.skull, ang: P.ang } }); // (what `timed` reads)
+function judged(move, E) { let wrong = 0, worst = 0, at = '', weak = 0; for (const f of E) { let bad = !Number.isFinite(f.cost), lag = f.phase === 1 ? f.P.lag || 0 : 0; if (lag > 1e-4) { bad = true; if (lag > worst) { worst = lag; at = 'limb behind'; } } for (const [k, q] of f.limits) { if (!(q <= tolOf(k))) bad = true; if (q > worst) { worst = q; at = k; } } if (bad) wrong++; if (f.tooWeak?.length) weak++; } return { wrong, worst, at, weak }; }
+export async function checkAll(move, C, run) {
+  const of = Math.max(1, run.workers || 1), r = await run(Array.from({ length: of }, (_, part) => ({ do: 'frames', C, part, of }))), E = timed(Object.assign(r.flatMap((q) => q.E), { uneven: true })), n = E.length;
+  const s = await run(Array.from({ length: of }, (_, part) => { const [a, b] = cutOf(n - 1, part, of); return { do: 'drawn', E: E.slice(a, b + 1).map(({ phase, u, v, t }) => ({ phase, u, v, t })) }; })), all = [...r.map((q) => q.sum), ...s], top = all.reduce((a, b) => (b.worst > a.worst ? b : a)); return { wrong: all.reduce((x, q) => x + q.wrong, 0), worst: top.worst, at: top.at, weak: all.reduce((x, q) => x + q.weak, 0), frames: n, seconds: E.at(-1).t };
+}
 function check(move, C) { // the final check of pathPlanner.js (timed), with the same fine frames, so a path that passes here also passes there; weak = frames that need more than the strength of a joint (only information, planHall does not judge it either)
   const path = { C, spans: spansOf(move, C.length - 2) }; path.more = fineFrames(move, path, FRAMES); const E = clock(move, frames(path, FRAMES)); let wrong = 0, worst = 0, at = '', weak = 0;
   for (const f of [...E, ...drawnBetween(move, E)]) { let bad = !Number.isFinite(f.cost), lag = f.phase === 1 ? f.P.lag || 0 : 0; if (lag > 1e-4) { bad = true; if (lag > worst) { worst = lag; at = 'limb behind'; } } for (const [k, q] of f.limits) { if (!(q <= tolOf(k))) bad = true; if (q > worst) { worst = q; at = k; } } if (bad) wrong++; if (f.tooWeak?.length) weak++; }
@@ -53,55 +78,94 @@ function check(move, C) { // the final check of pathPlanner.js (timed), with the
 
 // ---- on the page: deals out the tasks ----
 const TAU = 2 * Math.PI, cheap = (a, b) => a.cost - b.cost;
-export async function fastMove(move, A, run, { seed = 1, rule = RULE, log = null, t0 = performance.now() } = {}) {
+export async function fastMove(move, A, run, { seed = 1, rule = RULE, log = null, t0 = performance.now(), study = null } = {}) { // study (off in the game): receives every start with where it came from, and what it became when it was searched to the end
   const far = (a, b) => Math.hypot(...a.map((x, i) => { let d = x - b[i]; if (i === 3 || (i >= 9 && i <= 14)) d -= TAU * Math.round(d / TAU); return d / move.scale[i]; }).slice(0, 17)), got = { B: [], R: [], G: [] }, lost = { B: [], R: [], G: [] }, mark = {}, out = { level: 0, mark };
   const note = (k) => { mark[k] ??= Math.round(performance.now() - t0); }, roles = move.how === 'on' ? ['B', 'G'] : move.how === 'off' ? ['B', 'R'] : ['B', 'R', 'G'], have = () => roles.every((r) => got[r].length);
   const go = async (list) => { const r = await run(list); r.forEach((q, i) => { const k = list[i].stance; if (q.ok) got[k].push(q); else lost[k].push(q); }); for (const k of roles) got[k].sort(cheap); if (have()) note('stances'); };
   // the hip bone goes along with the limb: by a part of its way (in the stance frame)
-  const F = problemAt(move, 0, 0).situation.frame, d = move.from && move.to ? sub(move.to.p, move.from.p) : [0, 0, 0], along = (v, x) => { const w = v.slice(); w[0] += x * dot(d, F.u); w[1] += x * dot(d, F.v); w[2] += x * dot(d, F.n); return w; };
+  const F = problemAt(move, 0, 0).situation.frame, d = move.from && move.to ? sub(move.to.p, move.from.p) : [0, 0, 0], from = move.lean ? [...A.slice(0, 17), ...['lh', 'rh'].map((n, i) => (n !== move.limb && move.before.limbs[n]?.lean ? A[17 + i] ?? null : null))] : A, along = (v, x) => { const w = v.slice(); // (from: A, the angle of the hand that moves is still to be guessed on its new hold)
+    w[0] += x * dot(d, F.u); w[1] += x * dot(d, F.v); w[2] += x * dot(d, F.n); return w; };
   const differ = (list, count) => { const o = []; for (const q of list) if (o.length < count && o.every((p) => far(p.v, q.v) > rule.apart && Math.abs(q.cost - p.cost) > rule.copy * p.cost)) o.push(q); return o; };
-  const jumps = (stance, count, from, k0) => (from.length ? Array.from({ length: count }, (_, i) => ({ do: 'jump', stance, seed, k: k0 + i, v: from[i % from.length] })) : []), down = (stance, list) => list.map((v) => ({ do: 'down', stance, v }));
+  const jumps = (stance, count, from, k0) => (from.length ? Array.from({ length: count }, (_, i) => ({ do: 'jump', stance, seed, k: k0 + i, v: from[i % from.length] })) : []), down = (stance, list) => list.map((v) => ({ do: 'down', stance, v })), slide = (stance, list) => list.map((v) => ({ do: 'down', stance, v, near: true }));
   const has = (r) => roles.includes(r);
-  await go([...down('B', [A, along(A, 0.25), along(A, 0.5)]), ...jumps('B', rule.jumps.B, [along(A, 0.25), A], 0), ...(has('R') ? [...down('R', [A]), ...jumps('R', rule.jumps.R, [A], 100)] : []), ...(has('G') ? [...down('G', [A, along(A, 0.25)]), ...jumps('G', rule.jumps.G, [along(A, 0.25)], 200)] : [])]);
   const second = async (k) => { const Bs = differ(got.B, 3).map((q) => q.v), Rs = differ(got.R, 1).map((q) => q.v), Gs = differ(got.G, 2).map((q) => q.v);
-    await go([...jumps('B', rule.more.B, Bs.slice(0, 2), 10 + k), ...(has('G') ? [...down('G', [...Bs, ...Rs]), ...jumps('G', rule.more.G, Gs, 210 + k)] : []), ...(has('R') ? [...down('R', [...Gs.slice(0, 1), ...Bs.slice(0, 1)]), ...jumps('R', rule.more.R, Rs, 110 + k)] : [])]); };
-  await second(0); log?.('stances', Object.fromEntries(roles.map((r) => [r, got[r].slice(0, 5).map((q) => +q.cost.toFixed(3))])), Math.round(performance.now() - t0));
-  const widen_ = async () => { out.level = Math.max(out.level, 1); // random starts: another part of the room
-    for (const r of roles) if (!got[r].length || r === 'B') await go(Array.from({ length: rule.starts }, (_, k) => ({ do: 'start', stance: r, seed, k }))); await go(roles.flatMap((r) => jumps(r, rule.hops, differ(got[r], 4).map((q) => q.v), 400))); };
-  const no = (why, more) => { note('done'); return { ...out, ok: false, why, blocked: roles.filter((r) => !got[r].length).map((r) => [r, lost[r].sort(cheap)[0]?.blocked]), ...more }; };
-  if (!have()) { await widen_(); if (!have()) return no('stance'); await second(500); }
-
-  const spare = [], allowed = (q, c) => c && !c.wrong && (q.ok || c.worst <= 0); // the search says so itself (as planHall asks), or not one frame breaks any limit at all, without the tolerance of the check
-  const hard = async () => { // no first one came through: all of them at the same time, each in its own worker, longer; the cheapest that is allowed
-    const list = spare.sort((p, q) => p.rough - q.rough).slice(0, 10), full = (await run(list.map((r) => ({ do: 'full', C: r.C, opt: rule.opt.hard, best: r.rough })))).map((q, i) => ({ q, r: list[i], i })); log?.('all', full.map(({ q }) => `${q.last.toFixed(2)} ${q.iterations}it ${q.ok ? 'ok' : ''} wrong ${q.wrong} ${q.at || ''} ${Math.round(q.ms)}ms`), Math.round(performance.now() - t0));
-    const w = full.filter(({ q }) => allowed(q, q)).sort((x, y) => x.q.J + rule.hold * x.r.b.cost - y.q.J - rule.hold * y.r.b.cost)[0]; return w && { ...w.q, b: w.r.b, S: w.r.S, rank: w.i };
+    await go([...jumps('B', rule.more.B, Bs.slice(0, 2), 10 + k), ...(has('G') ? [...down('G', [...Bs, ...Rs]), ...slide('G', [...Bs.slice(0, 2), ...Rs]), ...jumps('G', rule.more.G, Gs, 210 + k)] : []), ...(has('R') ? [...down('R', [...Gs.slice(0, 1), ...Bs.slice(0, 1)]), ...jumps('R', rule.more.R, Rs, 110 + k)] : [])]); };
+  const first = async () => { await go([...down('B', [from, along(from, 0.25), along(from, 0.5)]), ...slide('B', [along(from, 0.25)]), ...(has('R') ? slide('R', [A]) : []), ...(has('G') ? slide('G', [from, along(from, 0.25)]) : []), ...jumps('B', rule.jumps.B, [along(from, 0.25), from], 0), ...(has('R') ? [...down('R', [A]), ...jumps('R', rule.jumps.R, [A], 100)] : []), ...(has('G') ? [...down('G', [from, along(from, 0.25)]), ...jumps('G', rule.jumps.G, [along(from, 0.25)], 200)] : [])]);
+    await second(0); log?.('stances', Object.fromEntries(roles.map((r) => [r, got[r].slice(0, 5).map((q) => +q.cost.toFixed(3))])), Math.round(performance.now() - t0));
   };
+  const widen_ = async () => { out.level = Math.max(out.level, 1); // random starts: another part of the room
+    // (both kinds: some stances are only found from the pose of now, others only from far away; chances per try measured with tools/chance.mjs: at least 1 in 10 and 1 in 5 on the hardest click)
+    await go(roles.filter((r) => !got[r].length || r === 'B').flatMap((r) => [...Array.from({ length: rule.starts }, (_, k) => ({ do: 'start', stance: r, seed, k })), ...(got[r].length ? [] : Array.from({ length: rule.starts }, (_, k) => ({ do: 'jump', stance: r, seed, k: 900 + k, v: k % 2 ? along(r === 'R' ? A : from, 0.5) : r === 'R' ? A : from, wide: 0.8 })))])); await go(roles.flatMap((r) => jumps(r, rule.hops, differ(got[r], 4).map((q) => q.v), 400))); };
+  const no = (why, more) => { note('done'); return { ...out, ok: false, why, blocked: roles.filter((r) => !got[r].length).map((r) => [r, lost[r].sort(cheap)[0]?.blocked]), ...more }; };
+  if (tooFar(move.after)) return no('length'); // proven: no torso reaches all these holds
+  // Nothing found for one of them: some stances (a hand just on its hold, a foot in the air) hold only in a small corner, and no slope leads there
+  const around = async () => { const known = [...differ(got.B, 3).map((q) => q.v), ...differ(got.R, 1).map((q) => q.v)]; await go(roles.filter((r) => !got[r].length).flatMap((r) => [r === 'R' ? A : from, along(r === 'R' ? A : from, 0.25), ...known].map((v) => ({ do: 'warm', stance: r, v })))); };
+  await first(); if (!have()) { await around(); if (have()) await second(500); } if (!have()) { await widen_(); if (!have()) return no('stance'); await second(500); }
+
+  // A leg that hangs free (legSide.js): when every pair of letting go and grabbing lies on two sides, all rows go through a leg. Then each of the two is looked for once more on the side of the other
+  const cut = new Map(), apart = (p, q) => !!cut.get(p)?.get(q), know = async () => { // cut: stance → the next one in the row → does the way go through a leg
+    const l = []; for (const [a, b] of has('G') ? [['R', 'G'], ['G', 'B']] : [['R', 'B']]) for (const p of got[a]) for (const q of got[b]) if (p.side !== undefined && q.side !== undefined && !cut.get(p)?.has(q)) l.push([p, q, b === 'G' ? [1, { A, R: p.v, G: q.v, B: got.B[0].v }] : [2, { A, R: has('G') ? got.R[0]?.v ?? null : p.v, G: has('G') ? p.v : null, B: q.v }]]); if (!l.length) return;
+    const n = Math.max(1, run.workers || 1), r = await run(Array.from({ length: n }, (_, i) => ({ do: 'crosses', rows: l.filter((_q, k) => k % n === i).map((x) => x[2]) }))); l.forEach(([p, q], k) => { if (!cut.has(p)) cut.set(p, new Map()); cut.get(p).set(q, r[k % n][Math.floor(k / n)]); }); };
+  await know();
+  if (has('R') && has('G') && got.R.every((p) => got.G.every((q) => apart(p, q)))) {
+    note('sides'); const near = (stance, list) => differ(list, 2).flatMap((q) => [q.v, stance === 'R' ? A : got.B[0].v].map((v) => ({ do: 'sided', stance, v, as: q.side }))); await go([...near('G', got.R), ...near('R', got.G)]);
+    log?.('sides', ['R', 'G'].map((k) => got[k].map((q) => `${q.cost.toFixed(2)} (${q.side.toFixed(2)})`)), Math.round(performance.now() - t0));
+  }
+  const through = (l) => l.some((q, i) => i > 0 && apart(l[i - 1], q)); // a row that goes through a leg
+
+  const spare = [], open = [], allowed = (q, c) => c && !c.wrong && (q.ok || c.worst <= 0); // the search says so itself (as planHall asks), or not one frame breaks any limit at all, without the tolerance of the check
+  // One group of paths at the same time, each in its own worker; the cheapest that is allowed. The ones that stopped with hardly anything over a limit come in `open`: to go on with from where they are
+  const side = async (list, opt, name) => {
+    const full = (await run(list.map((r) => ({ do: 'full', C: r.C, opt: r.floor ? { ...opt, floor: r.floor } : opt, extra: r.poses, best: r.rough })))).map((q, i) => ({ q, r: list[i], i })); log?.(name, full.map(({ q, r }) => `${r.times ? '+' : ''}${q.last.toFixed(2)} ${q.iterations}it ${q.ok ? 'ok' : ''} wrong ${q.wrong} ${q.at || ''} ${Math.round(q.ms)}ms`), Math.round(performance.now() - t0));
+    for (const { q, r } of full) if (!allowed(q, q)) keepOpen(r, q, opt.most); const w = full.filter(({ q }) => allowed(q, q)).sort((x, y) => x.q.J + rule.hold * x.r.b.cost - y.q.J - rule.hold * y.r.b.cost)[0]; return w && { ...w.q, b: w.r.b, S: w.r.S, rank: w.i };
+  };
+  // Worth going on with: its rounds were up while hardly anything was left over a limit (one that stopped by itself found nothing better there: going on ends in the same place). Or it passed, but a drawn frame is a hair over: then a little further from the limits
+  const keepOpen = (r, q, most) => { const hair = q.ok && q.worst < 1e-3; if (q.wrong >= 0 && (r.times || 0) < rule.finish && (hair || (!q.ok && q.iterations >= most && q.bad < rule.nearly))) open.push({ C: q.C, poses: q.poses, floor: hair ? 5e-5 : r.floor, rough: q.last, b: r.b, S: r.S, times: (r.times || 0) + 1 }); };
+  // In groups: first those that are nearly there, the rest of the group are new starts. (Starting anew costs all rounds again and often ends in the same place; all starts at once makes a good one wait for the hopeless ones.)
+  const byGroup = async (all, opt, name) => { const wait = all.slice().sort((p, q) => p.rough - q.rough).slice(0, rule.rough), n = Math.max(rule.group, run.workers || 1);
+    while (wait.length || open.length) { open.sort((p, q) => p.rough + rule.hold * p.b.cost - q.rough - rule.hold * q.b.cost); const list = open.splice(0, n); open.length = 0; list.push(...wait.splice(0, n - list.length)); const good = await side(list, opt, name); if (good) { open.length = 0; return good; } } return null; };
+  // A second try starts from OTHER rows than the first: the smoothest ones that differ from everything tried so far (one of the three stances further than `apart`). B from the reasonable ones first, then any B.
+  const begun = [], other = (count, Bl, from) => { const o = [], n = (list) => (list.length ? list : [null]), Rl = n(has('R') ? got.R : []), Gl = n(has('G') ? got.G : []), D = (a, b) => far(a, b) ** 2;
+    const AR = Rl.map((q) => (q ? D(A, q.v) : 0)), RG = Rl.map((q) => Gl.map((g) => (g ? D(q ? q.v : A, g.v) : 0))), GB = Gl.map((g) => Bl.map((b) => (g ? D(g.v, b.v) : 0))), RB = Rl.map((q) => Bl.map((b) => (Gl[0] ? 0 : D(q ? q.v : A, b.v)))), rows = [];
+    Rl.forEach((_, i) => Gl.forEach((_g, j) => Bl.forEach((_b, k) => rows.push([AR[i] + RG[i][j] + GB[j][k] + RB[i][k], i, j, k])))); rows.sort((x, y) => x[0] - y[0]); const alike = (a, b) => (!a && !b) || (a && b && far(a, b) < rule.apart);
+    for (const [, i, j, k] of rows) { if (o.length >= count) break; if (through([Rl[i], Gl[j], Bl[k]].filter(Boolean))) continue; const S = { A, R: Rl[i]?.v ?? null, G: Gl[j]?.v ?? null, B: Bl[k].v }; if ([...from, ...begun, ...o.map((q) => q.S)].some((q) => alike(q.R, S.R) && alike(q.G, S.G) && alike(q.B, S.B))) continue; o.push({ b: Bl[k], S }); } return o; };
   const attempt = async (salt) => {
+    await know();
     const b0 = got.B[0].cost, near = (list) => list.slice().sort((p, q) => far(p.v, A) - far(q.v, A))[0], Bs = differ([near(got.B.filter((q) => q.cost <= b0 * rule.wide[0] + rule.wide[1])), got.B[0], near(got.B.filter((q) => q.cost <= b0 * (1 + rule.near) + rule.plus)), ...got.B.filter((q) => q.cost <= b0 * (1 + rule.near) + rule.plus)], rule.keepB); // the nearest one may be somewhat dearer
-    // letting go: nearest to A, grabbing: nearest to B (the cheapest one often faces another way: then the path has to turn there and back), then the cheapest
-    const pick = (r, from) => (has(r) ? differ([got[r].slice().sort((p, q) => far(p.v, from) - far(q.v, from))[0], got[r][0]], rule.keepRG).map((q) => q.v) : [null]);
-    const Rs = pick('R', A), of = (b, Gs, k) => ({ b, S: { A, R: Rs[Math.min(k, Rs.length - 1)], G: Gs[Math.min(k, Gs.length - 1)], B: b.v } }), sets = Bs.map((b) => { const Gs = pick('G', b.v); return [of(b, Gs, 0), of(b, Gs, 1)]; });
-    // from where: every B by the nearest R and G; the same with elbows and knees the way round that is free (wayRound); by the cheapest R and G; then with noise
-    const from = [...sets.map((q) => [q[0], false, 0]), ...sets.map((q) => [q[0], true, 0]), ...sets.slice(0, 1).map((q) => [q[1], false, 0])]; for (let k = 0; from.length < rule.rough; k++) from.push([sets[k % sets.length][0], k % 2 === 1, 1]);
-    const list = from.slice(0, Math.max(rule.rough, 0)).map(([s, round, noise], k) => [{ do: 'guess', S: s.S, round, noise, k: 7919 * seed + salt + k, opt: rule.opt.rough }, s.b]);
-    let rough = (await run(list.map(([t]) => t))).map((r, i) => ({ ...r, b: list[i][1], S: list[i][0].S })).filter((r) => !r.same); note('rough');
+    // The whole row A → R → G → B decides, not one neighbour: the sum of the squared distances is least when no piece has to turn far at once (a leg that must swing round between R and G goes through the other leg).
+    // After that: G nearest to B, and the cheapest R and G
+    const rs = has('R') ? got.R : [null], gs = has('G') ? got.G : [null], d2 = (a, b) => far(a, b) ** 2, row = (b, r, g) => { const l = [A, r?.v, g?.v, b.v].filter(Boolean); let x = through([r, g, b].filter(Boolean)) ? 1e6 : 0; for (let i = 1; i < l.length; i++) x += d2(l[i], l[i - 1]); return x; }, set = (b, r, g) => ({ b, cut: through([r, g, b].filter(Boolean)), S: { A, R: r && r.v, G: g && g.v, B: b.v } });
+    const least = (list, f) => { let m = Infinity, o = null; for (const q of list) { const x = f(q); if (x < m) { m = x; o = q; } } return o; }, pairs = rs.flatMap((r) => gs.map((g) => [r, g])), smooth = (b) => { const q = least(pairs, ([r, g]) => row(b, r, g)); return set(b, ...q); };
+    const nearA = rs[0] && least(rs, (r) => far(r.v, A)), nearB = (b) => gs[0] && least(gs, (g) => far(g.v, b.v)), all = [...got.B].filter((q) => q.cost <= b0 * rule.wide[0] + rule.wide[1]), close = least(all, (b) => Math.min(...pairs.map(([r, g]) => row(b, r, g))));
+    const sets = Bs.map(smooth); if (close && !Bs.includes(close)) sets.splice(1, 0, smooth(close));
+    // from where: every B by its smoothest row; the same with elbows and knees the way round that is free (wayRound); by the nearest and the cheapest R and G; then with noise
+    const from = [], names = new Set(), sameWay = (s) => { const q = s.S, a = firstGuess(move, q.A, q.R, q.B, q.G, false), b = firstGuess(move, q.A, q.R, q.B, q.G, true); return a.length === b.length && a[0].every((_, j) => { const d = b[0][j] - a[0][j]; return Math.abs(d - TAU * Math.round(d / TAU)) < 1e-9 && a.every((c, i) => Math.abs(b[i][j] - c[j] - d) < 1e-9); }); }, // (the other way round is the same way when all of it is only whole turns further)
+      put = (s, round, noise, src = '') => { if (s.cut && sets.some((q) => !q.cut)) return; if (round && !noise && sameWay(s)) return; const id = JSON.stringify([s.S.R, s.S.G, s.S.B, round]); if (noise || !names.has(id)) { names.add(id); from.push([s, round, noise, src]); } };
+    if (begun.length) { const a = other(6, all, []); for (const s of [...a, ...other(4, got.B, a.map((q) => q.S))]) put(s, false, 0, 'other'); }
+    if (!from.length) { for (const s of sets) put(s, false, 0, s.b === close && !Bs.includes(close) ? 'closest row' : 'smooth B' + Bs.indexOf(s.b)); for (const b of Bs) put(set(b, nearA, nearB(b)), false, 0, 'nearest R G B' + Bs.indexOf(b)); put(set(Bs[0], rs[0], gs[0]), false, 0, 'cheapest R G'); for (const s of sets) put(s, true, 0, 'way round'); for (let k = 0; from.length < rule.least; k++) { const l = sets.some((q) => !q.cut) ? sets.filter((q) => !q.cut) : sets; put(l[k % l.length], k % 2 === 1, 1, 'noise'); } } begun.push(...from.map(([q]) => q.S));
+    const list = from.slice(0, rule.rough).map(([s, round, noise, src], k) => [{ do: 'guess', S: s.S, round, noise, k: 7919 * seed + salt + k, opt: rule.opt.rough }, s.b, src]);
+    let rough = (await run(list.map(([t]) => t))).map((r, i) => ({ ...r, b: list[i][1], S: list[i][0].S, src: list[i][2], round: list[i][0].round })).filter((r) => !r.same); note('rough');
     if (!rough.some((r) => r.ok)) { const m = await run(rough.map((r) => ({ do: 'more', C: r.C, opt: rule.opt.more }))); rough = rough.map((r, i) => ({ ...r, ...m[i] })); out.more = true; } // a hard one: longer
     const value = (r) => r.rough + rule.hold * r.b.cost; rough.sort((p, q) => value(p) - value(q)); log?.('rough', rough.map((r) => `${r.rough.toFixed(2)}(${r.b.cost.toFixed(2)})${r.ok ? '' : '!'}`), Math.round(performance.now() - t0)); // effort of the path + of staying `hold` seconds in the stance after it
+    if (study) { const f = await run(rough.map((q) => ({ do: 'full', C: q.C, opt: rule.opt.again, best: Infinity }))); study.push(...rough.map((q, i) => ({ src: q.src, round: q.round, S: q.S, costB: q.b.cost, rough: q.rough, roughOk: q.ok, ok: allowed(f[i], f[i]), J: f[i].J, last: f[i].last, wrong: f[i].wrong, at: f[i].at, iterations: f[i].iterations, ms: f[i].ms, seconds: f[i].seconds, C: f[i].C, place: i, salt }))); }
     const top = []; for (const q of rough) if (top.length < rule.rough && top.every((p) => Math.abs(p.rough - q.rough) > rule.same * p.rough)) top.push(q); // (the same path found twice: once is enough)
-    // one path at a time, its poses divided over all workers (the same answer as in one worker); in the order of the rough ones, the first that is allowed
+    if (log) (out.tops ||= []).push(...top.map((q) => ({ C: q.C, rough: q.rough, ok: q.ok }))); // (to look at a failure afterwards)
+    // one path at a time, its poses divided over all workers (the same answer as in one worker: tools/check5.mjs); in the order of the rough ones, the first that is allowed
     const split = async (what, list) => { const n = Math.max(1, Math.min(run.workers || 1, list.length)), parts = Array.from({ length: n }, (_, i) => list.filter((_q, k) => k % n === i)), r = await run(parts.map((l) => ({ do: what, list: l }))); return list.map((_, k) => r[k % n][Math.floor(k / n)]); };
-    let good = null; const tries = !top.length ? [] : !top[0].ok ? [[0, rule.opt.full]] : [[0, rule.opt.full], [0, rule.opt.again], ...(top[1]?.ok ? [[1, rule.opt.again]] : [])]; for (const [i, set] of tries) {
-      if (good) break;
-      const best = top[i].rough, last = [], { most, ...o } = set, t = performance.now(), q = await makeTeam({ looks: (l) => split('looks', l), slopes: (l) => split('slopes', l) })(move, top[i].C, { ...o, stop: (it, now) => { last.push(now.J + 100 * now.bad); return it >= most || (it >= 15 && Math.min(...last.slice(-10)) > 1.5 * best + 0.5); } }); // (ten rounds in a row far above the best rough one: this goes nowhere)
-      out.rounds = (out.rounds || 0) + q.iterations; const c = q.ok || q.last.bad < 0.1 ? (await run([{ do: 'check', C: q.C }]))[0] : null; log?.('full', i, q.ok, +(q.last.J + 100 * q.last.bad).toFixed(3), q.last.top, q.iterations, 'wrong', c?.wrong, c?.at, Math.round(performance.now() - t), Object.fromEntries(Object.entries(q.T).map(([k, x]) => [k, Math.round(x)])), Math.round(performance.now() - t0));
-      if (allowed(q, c)) good = { ...c, C: q.C, J: q.J, b: top[i].b, S: top[i].S, rank: i }; }
+    let good = null; const team = async (i, C, { most, ...o }) => { const best = top[i].rough, last = [], t = performance.now(), q = await makeTeam({ looks: (l) => split('looks', l), slopes: (l) => split('slopes', l) })(move, C, { ...o, stop: (it, now) => { last.push(now.J + 100 * now.bad); return it >= most || (it >= 15 && Math.min(...last.slice(-10)) > 1.5 * best + 0.5); } }); // (ten rounds in a row far above the best rough one: this goes nowhere)
+      out.rounds = (out.rounds || 0) + q.iterations; const c = q.ok || q.last.bad < 0.1 ? await checkAll(move, q.C, run) : null; log?.('full', i, q.ok, +(q.last.J + 100 * q.last.bad).toFixed(3), q.last.top, q.iterations, 'wrong', c?.wrong, c?.at, c?.worst.toExponential(1), Math.round(performance.now() - t), Object.fromEntries(Object.entries(q.T).map(([k, x]) => [k, Math.round(x)])), Math.round(performance.now() - t0));
+      if (!allowed(q, c) && c) keepOpen(top[i], { ...c, C: q.C, poses: q.poses, last: q.last.J + 100 * q.last.bad, bad: q.last.bad, ok: q.ok, iterations: q.iterations }, most);
+      if (allowed(q, c)) good = { ...c, C: q.C, J: q.J, b: top[i].b, S: top[i].S, rank: i }; return { q, c }; };
+    if (top.length) { const { q, c } = await team(0, top[0].C, rule.opt.full); if (!good && q.ok && c && c.worst < 1e-3) await team(0, q.C, { ...rule.opt.full, floor: 5e-5, iterations: 15 }); } // (the drawn frame between two poses goes straight, the path is curved: a hair over a limit. Once more, a little further from it)
+    if (!good) good = await byGroup(open.length ? top.slice(1) : top, rule.opt.again, 'side'); // (the first one goes on, or starts again with other settings)
     spare.push(...top.slice(0, 5)); // (also the one that failed: the longer search has other settings)
     return { good, rough };
   };
   const yes = (r) => { note('done'); const { b, S, C, J, wrong, worst, at, weak, seconds } = r; return { ...out, ok: true, C, spans: spansOf(move, C.length - 2), J, S, wrong, worst, at, weak, seconds, rank: r.rank, costB: b.cost, canB: b.can, bestB: got.B[0].cost }; };
   let a = await attempt(0); if (a.good) return yes(a.good);
-  if (!out.level) { await widen_(); await second(500); a = await attempt(50); if (a.good) return yes(a.good); }
-  out.level = 2; note('hard'); { const good = await hard(); if (good) return yes(good); } out.level = 3; note('level3'); let tried = 0; const seen = new Set();
+  if (!out.level) { await widen_(); await second(500); } a = await attempt(50); if (a.good) return yes(a.good); // (also when the stances already needed the wide search: other rows)
+  if (rule.last < 2) return no('path');
+  out.level = 2; note('hard'); { const good = await byGroup(spare, rule.opt.hard, 'hard'); if (good) return yes(good); } out.level = 3; note('level3'); let tried = 0; const seen = new Set();
   for (const r of a.rough) { const id = JSON.stringify(r.S.B); if (seen.has(id) || tried >= 2) continue; seen.add(id); tried++;
     const q = await searchPath(move, r.S, { seed, rule: { ...FULL, rounds: 0 }, run: (list) => run(list.map((t) => ({ do: 'plain', t }))) }); log?.('level 3', q.ok, q.J, Math.round(performance.now() - t0)); if (!q.C) continue;
     const [c] = await run([{ do: 'check', C: q.C }]); if (q.ok && !c.wrong) return yes({ ...r, ...c, C: q.C, J: q.J }); }

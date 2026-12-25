@@ -34,6 +34,8 @@
 //   edge: true = it lies against the `gap` border, so there is no real separate valley on that side.
 // blocked = names of what stands in the way when no allowed stance was found ('equilibrium' or limit names).
 
+import { signedReach } from './pathLimits.js';
+import { REACH_EPS } from './stancePose.js';
 const MARGIN = 2e-4; // SQP stays this far inside each limit (0.2 mm or 0.02°), so that rounding never breaks one [assumption]
 
 export function makeRng(seed) { // mulberry32
@@ -154,6 +156,53 @@ export function solveQP(B, g, rows) {
     if (!added) return null;
   }
   return null;
+}
+
+// ---- the same with slopes of everything at once (stanceCost.js slopes): the cost is a sum of squares, so its curvature is known too (Gauss-Newton: Nocedal & Wright 2006, §10.3) and nothing has to be
+// learned step by step. No equilibrium is a limit like the others here ('equilibrium', elastic), not a wall that the search cannot look behind.
+export const COUNT = { steps: 0, exact: 0, estimated: 0, evals: 0 };
+export function sqpExact(problem, v0, { iters = 60, trust = 1.5, tol = 1e-4, wall = null, enough = null, reach = 100, widest = 3 } = {}) { // reach: weight of a limb that is too short, against the other limits; 0 = the sum of all limbs, only when too short
+  const { n, scale } = problem, room = (k) => (k.endsWith('shoe wall') ? MARGIN / 4 : MARGIN) /* (the shoe always stands 0.1 mm from the wall: FITS in stancePose.js) */, FAR = -0.35, h = 1e-4, S = problem.situation, signed = !S.carry && reach > 0; let evals = 0, best = null;
+  const at = (x) => {
+    evals++; COUNT.evals++; const v = Array.from(x, (q, i) => q * scale[i]), e = problem.eval(v, { open: true, light: true, elastic: true }); if (!e.u) return { f: Infinity, bad: Infinity, g: new Map(), v };
+    const g = problem.steady(e); if (signed && g.has('miss')) { const far = signedReach(e.P, S, REACH_EPS); g.set('miss', reach * (e.P.miss > 1e-5 ? Math.max(far, 1e-6) : Math.min(far, 0))); } // (as pathSQP.js: in metres, and also how much room is left. The sum of what every limb misses does not warn for a limb that is only just long enough)
+    if (wall) g.set('valley', wall.side * (wall.at - v[wall.i]) / scale[wall.i]);
+    let bad = 0, out = false; for (const [k, q] of g) { bad += Math.max(0, q + room(k)); if (!(q <= 0)) out = true; }
+    if (!out && e.cost < (best ? best.cost : Infinity)) best = { cost: e.cost, v: e.P.shift && !problem.situation.carry ? [e.P.xy[0], e.P.xy[1], ...v.slice(2)] : v }; return { f: e.cost, g, bad, e, v };
+  };
+  const slope = (x, c) => {
+    const q = problem.slopes(c.v, c.e, { steady: true, plain: true, least: FAR, reach: signed ? reach : 0 }); let L = null;
+    if (q && q.nu === c.e.u.length) { L = q.L; if (wall) { const a = new Float64Array(n); a[wall.i] = -wall.side; L.set('valley', a); } for (const [k, y] of c.g) if (y > FAR && !L.has(k)) { L = null; break; } }
+    if (L) { COUNT.exact++; return { U: q.U, nu: q.nu, gf: q.g, J: L }; }
+    COUNT.estimated++; const why = !q ? 'null' : q.nu !== c.e.u.length ? 'nu' : [...c.g].filter(([k, y]) => y > FAR && !q.L.has(k)).map(([k]) => k).join('+'); const nu = c.e.u.length, U = new Float64Array(nu * n), gf = new Float64Array(n), J = new Map(); for (const [k, y] of c.g) if (y > FAR) J.set(k, new Float64Array(n)); // (what poseSlopes.js does not know: one-sided differences)
+    const keep = best; for (let i = 0; i < n; i++) for (const s of [h, -h]) { const y = Float64Array.from(x); y[i] += s; const p = at(y); if (!p.e || p.e.u.length !== nu) continue; for (let k = 0; k < nu; k++) { const d = (p.e.u[k] - c.e.u[k]) / s; U[k * n + i] = d; gf[i] += 2 * c.e.u[k] * d; } for (const [k, a] of J) if (p.g.has(k)) a[i] = (p.g.get(k) - c.g.get(k)) / s; break; } best = keep;
+    return { U, nu, gf, J, why };
+  };
+  let x = Float64Array.from(v0, (q, i) => q / scale[i]), c = at(x); if (!Number.isFinite(c.f)) return { ok: false, cost: Infinity, v: v0, evals };
+  let D = trust, rho = 100, G = slope(x, c), quiet = 0, raised = 0; // rho: price of 1 m (or 100 degrees) too far over a limit, in units of the cost: 1 cm = as much as the whole cost [assumption; raised when a limit stays broken]
+  // quadratic model + linearised limits. A limit that is broken may stay so at a price (S-l1-QP: Fletcher 1987; Nocedal & Wright 2006, §18.5): then there is always an answer, also when limits contradict each other, and what can be repaired is
+  const step = (lim, B, g) => {
+    const list = []; let q = n; for (const [k, a] of G.J) { let l = 0; for (let i = 0; i < n; i++) l += a[i] * a[i]; l = Math.sqrt(l); if (l < 1e-9) continue; const y = lim.get(k) + room(k); if (y / l < -D * Math.sqrt(n)) continue; list.push([a, l, y, y > 0 ? q++ : -1]); }
+    const B2 = Array.from({ length: q }, (_, i) => { const o = new Float64Array(q); if (i < n) o.set(B[i]); return o; }), g2 = new Float64Array(q), rows = []; g2.set(g);
+    for (const [a, l, y, s] of list) { const r = new Float64Array(q); for (let i = 0; i < n; i++) r[i] = -a[i] / l; if (s >= 0) { r[s] = 1; B2[s][s] = g2[s] = rho * l; const o = new Float64Array(q); o[s] = 1; rows.push({ a: o, b: 0 }); } rows.push({ a: r, b: y / l }); }
+    for (let i = 0; i < n; i++) for (const s of [1, -1]) { const a = new Float64Array(q); a[i] = s; rows.push({ a, b: -D }); }
+    const r = solveQP(B2, g2, rows); if (!r || !r.d.every(Number.isFinite)) return null; let left = 0; for (const [, l, , s] of list) if (s >= 0) left += Math.max(0, r.d[s]) * l; return { d: r.d.slice(0, n), left };
+  };
+  for (let it = 0; it < iters && D > 1e-4; it++) {
+    COUNT.steps++; const unit = Math.max(1e-3, c.f), { U, nu } = G, B = Array.from({ length: n }, () => new Float64Array(n)), g = Float64Array.from(G.gf, (q) => q / unit); // (in units of the cost itself, so that one setting fits every wall)
+    for (let i = 0; i < n; i++) { for (let j = 0; j <= i; j++) { let s = 0; for (let k = 0, o = 0; k < nu; k++, o += n) s += U[o + i] * U[o + j]; B[i][j] = B[j][i] = 2 * s / unit; } B[i][i] += 1e-3; }
+    const s = step(c.g, B, g); if (!s) { if (COUNT.log) console.log(it, 'no step', c.f, c.bad, [...G.J].map(([k, a]) => k + ' ' + c.g.get(k)?.toFixed(3) + ' ' + Math.hypot(...a).toExponential(1)).join(', ')); break; }
+    const move = (d) => { const y = x.map((q, i) => q + d[i]), q = at(y); return { d, y, q, m: q.f / unit + rho * q.bad }; }, m0 = c.f / unit + rho * c.bad; let r = move(s.d);
+    if (!(r.m < m0 - 1e-9) && Number.isFinite(r.q.f) && r.q.bad > c.bad) { // limits are curved: once more with their value at the new point
+      const lim = new Map(); for (const [k, a] of G.J) { let y = r.q.g.has(k) ? r.q.g.get(k) : c.g.get(k); for (let i = 0; i < n; i++) y -= a[i] * s.d[i]; lim.set(k, y); } const s2 = step(lim, B, g); if (s2) { const r2 = move(s2.d); if (r2.m < r.m) r = r2; }
+    }
+    let pred = 0; for (let i = 0; i < n; i++) { pred -= g[i] * s.d[i]; for (let j = 0; j < n; j++) pred -= 0.5 * s.d[i] * B[i][j] * s.d[j]; } const big = Math.max(...s.d.map(Math.abs)), gain = m0 - r.m, hope = pred + rho * (c.bad - s.left);
+    if (COUNT.log) { const top = (q) => [...q.g].filter(([, y]) => y > -MARGIN).sort((p, q) => q[1] - p[1]).slice(0, 4).map(([k, y]) => `${k} ${y.toFixed(4)}`).join(', '); console.log(it, 'f', c.f.toFixed(3), 'bad', c.bad.toFixed(4), '→', r.q.f.toFixed(3), r.q.bad.toFixed(4), 'D', D.toFixed(3), 'big', big.toFixed(3), 'rho', rho.toFixed(0), 'gain', gain.toExponential(1), 'hope', hope.toExponential(1), G.why || '', '|', top(r.q)); }
+    if (gain > 1e-9 && gain > 1e-3 * hope) { x = r.y; c = r.q; G = slope(x, c); if (gain > 0.7 * hope && big > 0.9 * D) D = Math.min(widest, D * 2); else if (gain < 0.25 * hope) D = Math.max(big / 2, 1e-3); quiet = gain < tol * Math.max(1, m0) ? quiet + 1 : 0; } else { D = Math.min(D, big) * .35; if (hope < tol) quiet = 2; }
+    if (quiet >= 2) { if (best || raised >= 2) break; raised++; rho *= 10; quiet = 0; D = Math.max(D, 0.3); } // (still over a limit: is it the price, or is there no way?)
+    if (enough && enough(best, it)) break;
+  }
+  if (!best) return { ok: false, cost: Infinity, v: v0, evals }; return { ok: true, cost: best.cost, v: best.v, evals };
 }
 
 // ---- SQP; wall = extra border on one number: { i, side: ±1, at } keeps side·v[i] ≥ side·at ----

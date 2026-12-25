@@ -44,6 +44,11 @@
 //   the foot, on the inner edge, the outer edge or the tip (Richardson 2001), on tiny holds with the tip (Noé 2006); the pressure is highest under the ball at the big toe
 //   (climbers, Int J Environ Res Public Health 2022). That they stand as near to the ball as fits is an [assumption].
 //
+// HAND. On a cut-in hold of an overhang (limbs.lh.lean, situation.js) the hand turns about the edge its fingers hang over: one more number per hand, 0 = flat along the wall … 1 = straight up (the hand
+//   turned by the whole lean). Where: S.leanAt (left, right behind it), by default right after the 17; without such a hold there are no such numbers. The wrist goes along, so the number decides
+//   how far she reaches, how the arm is loaded and how far the wrist bends (its end of range costs, armAngles). No rule for what it should be: climbers on a cut-in edge of a wall that leans over 20° keep
+//   the wrist nearly straight, 10 ± 9° (left) and 4 ± 8° (right) bent back (Fischer 2024, doi 10.3390/bioengineering11040370, table 5, open hand), so the hand follows the forearm.
+//
 // The torso is the one of stance.js bodyAt (bend divided over the spine bones), the limbs those of anatomy.js solveArm / solveLeg, the angles those
 // of anatomy.js angles(); here without three.js. tools/stanceCostTest.js checks that all of them give the same numbers. body.torso.seg = null = one
 // hinge at the lumbar joint: the research prototype, kept only for the comparison with it.
@@ -52,18 +57,22 @@ import { LIM } from './anatomy.js';
 import { add, sub, mul, dot, cross, len, norm, lerp, lumbarFraction, segmentsOf, HEAD_UP } from './body/mass.js';
 import { BODIES } from './bodies.js';
 import { AT_NORM, AT_EXTREME } from './body/passive.js';
-import { SHOE } from './thickness.js';
+import { SHOE, SHOE_SKIN, HULL } from './thickness.js';
 
 const D = Math.PI / 180, LIMBS = ['lh', 'rh', 'lf', 'rf'];
 // Shoe and body data by name. A Map, not SHOE[key]: the name of a situation comes from JSON or from another worker, and with such a string the browser engine throws
 // its fast version of the whole calling function away, again and again (seen in V8: over 100 times in a few seconds).
 const SHOES = new Map(Object.entries(SHOE)), BODY = new Map(Object.entries(BODIES));
 export const shoeOf = (key) => SHOES.get(key);
+const SKINS = new Map(Object.entries(SHOE).map(([k, q]) => [k, SHOE_SKIN[k] ? [...q.points, ...SHOE_SKIN[k]] : q.points])); // all points, also those between the 24
+export const pointsOf = (key) => SKINS.get(key);
 export const PARAMS = ['x', 'y', 'd', 'yaw', 'roll', 'pitch', 'flex', 'lat', 'rot', 'elL', 'elR', 'knL', 'knR', 'footL', 'footR', 'heelL', 'heelR'];
 export const SIDES = { lh: -1, rh: 1, lf: -1, rf: 1 };
 const SWIVEL = { lh: 9, rh: 10, lf: 11, rf: 12 }, FOOT_TURN = { lf: 13, rf: 14 }, HEEL = { lf: 15, rf: 16 };
 export const REACH_EPS = 1e-6; // m: a limb is never solved longer than its bones minus this
 export const NECK_SHARE = 0.4; // part of the turn of the head that the neck bone takes, the rest is in the head bone (as lookAt in rigClimber.js) [assumption]
+export const GRIP_AT = [0.075, 0.04]; // m: contact point above the wrist, and back towards the wall, in the axes of the hand (GRIP.hand in holds.js)
+export const HAND_AT = { lh: 0, rh: 1 }; // place of the number of each hand from S.leanAt on
 const FREE_HAND = 0.08; // m: wrist → middle of the hand of a free arm (as forceView.js) [assumption]
 const FREE_FOOT = norm([0, -0.07, 0.14]); // direction ankle → ball of a free foot: (side,) down, forward (as staticsTest.js) [assumption]; the length is that of the foot itself
 
@@ -214,6 +223,32 @@ export function trunkAngles(P, C) {
   return { flex: atan2D(dot(C.u, P.f), dot(C.u, P.u)), lat: asinD(dot(C.u, P.r)), rot: atan2D(dot(f, P.r), dot(f, P.f)) };
 }
 
+// ---- the skin of trunk and hips (thickness.js HULL): spheres of which the centre moves with two bones ----
+// Per body: { balls: [{ name, side, r, limb: the leg it goes along with or null, bones: [[bone, place relative to it, share]], leg: [place along the thigh, its front, knee axis] and share }], links, knee }
+const HULLS = new Map();
+export function hullOf(body) {
+  if (!body.shape || body.torso.seg?.length !== 3 || !HULL[body.key]) return null; let H = HULLS.get(body); if (H) return H; if (HULLS.size > 20) HULLS.clear();
+  const { balls, links, across, knee, thigh } = HULL[body.key], at = [[0, 0, 0]]; for (const s of body.torso.seg) at.push(add(at.at(-1), s));
+  const l = norm(thigh), f = perp([0, 0, 1], l), m = mul(cross(l, f), -1); // (right, up, front is a left-handed set of axes)
+  const list = [], id = new Map(); balls.forEach(([name, x, y, z, r, a, b, w, one], i) => { for (const s of x && !one ? [-1, 1] : [0]) {
+    const p = [s ? s * x : x, y, z], n = s < 0 ? 'lf' : 'rf', q = { name: s ? `${name} ${s < 0 ? 'l' : 'r'}` : name, side: s, r, limb: null, bones: [], leg: null, share: 0 };
+    for (const [k, t] of [[a, 1 - w], [b, w]]) if (t > 0) { if (k === 'leg') { const o = sub(p, s < 0 ? body.torso.hip.l : body.torso.hip.r); q.limb = n; q.share = t; q.leg = [dot(o, l), dot(o, f), dot(o, m)]; } else q.bones.push([k, sub(p, at[k]), t]); }
+    id.set(`${i} ${s}`, list.length); list.push(q);
+  } });
+  const of = (i, s) => id.get(`${i} ${s}`) ?? id.get(`${i} 0`), pairs = [], once = new Set(), join = (a, b) => { const k = `${a} ${b}`; if (!once.has(k)) { once.add(k); pairs.push([a, b]); } };
+  for (const [i, j] of links) for (const s of [-1, 1]) join(of(i, s), of(j, s)); for (const i of across) join(of(i, -1), of(i, 1));
+  H = { balls: list, links: pairs, knee: { lf: of(knee, -1), rf: of(knee, 1) } }; HULLS.set(body, H); return H;
+}
+const thighAxes = (P, n) => { const l = norm(sub(P.kn[n], P.hip[n])), f = perp(P.knAnt[n], l); return [l, f, cross(l, f)]; };
+// the centres for a pose; only = one leg that moved: the others stay
+function hullAt(H, fixed, P, only = null) {
+  const axes = {}; return H.balls.map((q, i) => {
+    if (only && q.limb !== only) return P.hull[i]; let c = fixed[i]; const n = q.limb;
+    if (n) { const [l, f, m] = axes[n] ||= thighAxes(P, n), h = P.hip[n], [x, y, z] = q.leg, s = q.share; c = [0, 1, 2].map((k) => c[k] + s * (h[k] + l[k] * x + f[k] * y + m[k] * z)); }
+    return { side: q.side, limb: n, c, r: q.r };
+  });
+}
+
 // ---- torso: axes of pelvis and chest, and every torso point relative to the hip bone ----
 export function torsoOf(body, frame, v) {
   let r = frame.u, u = frame.v, f = mul(frame.n, -1); // facing the wall
@@ -233,7 +268,8 @@ export function torsoOf(body, frame, v) {
   const head = up(T.head), shape = []; // spheres: { bone, side (-1 left, 1 right, 0 middle), c, r }; those of the head relative to the head bone, turned later
   bones.push([[0, 0, 0], { r: [1, 0, 0], u: [0, 1, 0], f: [0, 0, 1] }]);
   if (body.shape && T.seg?.length === 3) for (const [i, x, y, z, rad] of body.shape) for (const s of x ? [-1, 1] : [0]) shape.push({ bone: i, side: s, c: add(bones[i][0], comb(bones[i][1], [s * x, y, z])), r: rad });
-  return { pelvis, chest, lumbar, chestPt, shape, head, neck: T.neck && up(T.neck), sh: { lh: up(T.sh.l), rh: up(T.sh.r) }, hip: { lf: comb(pelvis, T.hip.l), rf: comb(pelvis, T.hip.r) } };
+  const H = hullOf(body), hull = H && H.balls.map((q) => { let c = [0, 0, 0]; for (const [k, p, t] of q.bones) c = add(c, mul(add(bones[k][0], comb(bones[k][1], p)), t)); return { c, t: 1 - q.share }; }); // (the part that moves with the trunk)
+  return { pelvis, chest, lumbar, chestPt, shape, hull, head, neck: T.neck && up(T.neck), sh: { lh: up(T.sh.l), rh: up(T.sh.r) }, hip: { lf: comb(pelvis, T.hip.l), rf: comb(pelvis, T.hip.r) } };
 }
 
 // two bones between R and Q; the joint sticks out to the side of `q`. short = how much too close together the ends are (m)
@@ -267,14 +303,14 @@ function soleAxes(t, r, key) {
 // The points of the shoe in the world; ball = where the ball of the foot is
 export function shoePoints(P, n, key) {
   const { sole, up, r } = P.footAx[n], b = P.toe[n], m = -SIDES[n];
-  return shoeOf(key).points.map(([x, y, z]) => [b[0] + sole[0] * x + r[0] * m * y + up[0] * z, b[1] + sole[1] * x + r[1] * m * y + up[1] * z, b[2] + sole[2] * x + r[2] * m * y + up[2] * z]);
+  return pointsOf(key).map(([x, y, z]) => [b[0] + sole[0] * x + r[0] * m * y + up[0] * z, b[1] + sole[1] * x + r[1] * m * y + up[1] * z, b[2] + sole[2] * x + r[2] * m * y + up[2] * z]);
 }
 // Which point of the sole [forward, inward] from the ball stands on the contact point: the nearest to the ball for which the shoe fits in front of the wall. The further that
 // point lies towards the wall (`need`, m, square to the hold), the further the shoe is from it. For one flat wall `need` follows from the room; where another panel begins near
 // the hold it is solved on the real wall (dist): 0 = the shoe just clears it.
 const FITS = 1e-4, NEAR_ZERO = 1e-8; // m: the shoe stays this far from the wall (rounding)
 export function standsOn(n, A, c, room, key, dist = null) {
-  const { points, front } = shoeOf(key), m = -SIDES[n], a = -dot(A.sole, c.out), b = -dot(A.r, c.out) * m, u = -dot(A.up, c.out), g2 = a * a + b * b;
+  const { front } = shoeOf(key), points = pointsOf(key), m = -SIDES[n], a = -dot(A.sole, c.out), b = -dot(A.r, c.out) * m, u = -dot(A.up, c.out), g2 = a * a + b * b;
   let far = -Infinity, first = 0; points.forEach(([x, y, z], i) => { const q = x * a + y * b + z * u; if (q > far) { far = q; first = i; } });
   let most = -Infinity, top = null; for (const q of front) { const p = q[0] * a + q[1] * b; if (p > most) { most = p; top = q; } }
   const at = (need) => { // the points at least that far towards the wall lie beyond one straight line across the front of the sole, so the nearest is on that line
@@ -375,7 +411,7 @@ function aimOf(C, h, M, sex) { // h = neck -> head bone, M = weight of the head 
       [p, q] = turn(o);
     }
   }
-  const over = Math.hypot(q / D / N.rot[0], p / D / (p > 0 ? N.ext[0] : N.flex[0])); return over > 1 ? [p / over, q / over] : [p, q];
+  const over = Math.hypot(q / D / N.rot[0], p / D / (p > 0 ? N.ext[0] : N.flex[0])); return over > 1 ? [p / over, q / over, over] : [p, q, 1]; // (the third number only for poseSlopes.js)
   };
 }
 // The pose for body/mass.js: that takes the head's centre of mass along the chest's up axis, here the head can be turned
@@ -409,7 +445,7 @@ function footFor(S, n, c, psi, phi) { // ankle, ball, axes, place of the sole on
 
 const DOWN = [0, -1, 0];
 const at3 = new THREE.Vector3();
-export function stancePose(S, v) {
+export function stancePose(S, v, turn = null) { // turn: the head is held at this turn instead of the best one (headTrack.js)
   const { body, frame: F, limbs } = S, L = lastOf(S), T = torsoFor(S, L, v);
   const grip = {}, wr = {}, toe = {}, an = {}, footAx = {}, on = {}, reach = []; // reach: [target of wrist / ankle, shoulder / hip from the hip bone, longest length]
   // where wrist and ankle have to be, and with it a disc of allowed hip bone positions at distance d for every limb
@@ -419,24 +455,36 @@ export function stancePose(S, v) {
     const c = sub(sub(end, root), F.o), dd = v[2] - dot(c, F.n), R = l1 + l2 - REACH_EPS, q = R * R - dd * dd;
     discs.push([dot(c, F.u), dot(c, F.v), q > 0 ? Math.sqrt(q) : -Math.sqrt(-q)]);
   };
-  for (const n of ['lh', 'rh']) if (limbs[n]) { const c = limbNow(S, v, n); grip[n] = c.p; wr[n] = c.wrist; if (!limbs[n].loose) disc(wr[n], T.sh[n], body.arm[n]); }
+  const handAx = {}; for (const n of ['lh', 'rh']) if (limbs[n]) { const c = limbNow(S, v, n); grip[n] = c.p; wr[n] = c.wrist; if (c.lean !== undefined) handAx[n] = c; if (!limbs[n].loose) disc(wr[n], T.sh[n], body.arm[n]); }
   for (const n of ['lf', 'rf']) if (limbs[n]) {
     footOn(S, v, n, { toe, an, footAx, on }, L);
     if (!limbs[n].loose) disc(an[n], T.hip[n], body.leg[n]);
   }
   const place = (x, y) => add(add(add(F.o, mul(F.u, x)), mul(F.v, y)), mul(F.n, v[2]));
-  const at = (X) => bodyOn(S, v, T, X, { grip: { ...grip }, wr: { ...wr }, toe: { ...toe }, an: { ...an }, footAx: { ...footAx }, on }, L);
-  const two = S.carry && (S.carry.length === 1 ? balanceOnOne : balanceOnTwo)(S, place(v[0], v[1]), at, reach);
+  const at = (X, held = turn) => bodyOn(S, v, T, X, { held, grip: { ...grip }, wr: { ...wr }, toe: { ...toe }, an: { ...an }, footAx: { ...footAx }, on, handAx }, L);
+  const balance = (body) => (S.carry.length === 1 ? balanceOnOne : balanceOnTwo)(S, place(v[0], v[1]), body, reach);
+  let two = S.carry && balance(at);
+  if (!turn && two && two[2] > UNSETTLED && two[0].turn) two = betweenTurns(balance, at, two);
   if (two) { const [P, d, off] = two, q = sub(P.X, F.o); P.shift = d; P.off = off; P.xy = [dot(q, F.u), dot(q, F.v)]; return P; }
   const [x, y, gap] = nearestInDiscs(v[0], v[1], discs), P = at(place(x, y));
   P.miss += gap; P.off = 0; P.shift = Math.hypot(x - v[0], y - v[1]); P.xy = [x, y];
   return P;
 }
 
+// The head takes the turn that loads the neck least (headAim). Where two turns are equally good, the head goes to the other side, the centre of mass goes along, there the first turn is the better one again, and
+// the steps to the balance never settle (0.2 to 0.5 mm were left). The answer lies in between: the turn from which the head wants to go to neither side, found by halving, with the balance solved for every turn
+// that is tried. So while the body passes such a place the head goes from the one side to the other without a jump (taking one of the two sides made it flip by 66 degrees from one frame to the next).
+const TURN_END = 1e-7; // rad: near enough
+function betweenTurns(balance, at, two) {
+  const held = (h) => { const r = balance((X) => at(X, h)); return r && r[2] <= UNSETTLED ? [r, at(r[0].X).turn] : null; }, A = two[0].turn, first = held(A); if (!first) return two; // (it is not the head that keeps it from settling)
+  const d = [first[1][0] - A[0], first[1][1] - A[1]], size = Math.hypot(...d); if (size < TURN_END) return first[0];
+  let lo = 0, hi = 1, best = first[0]; for (let t = 1; ; t = (lo + hi) / 2) { const h = [A[0] + d[0] * t, A[1] + d[1] * t], r = held(h); if (!r) return two; best = r[0]; const on = (r[1][0] - h[0]) * d[0] + (r[1][1] - h[1]) * d[1]; if (on >= 0) lo = t; else hi = t; if ((hi - lo) * size < TURN_END) return best; }
+}
+
 // The place of the hip bone nearest to X0 where the centre of mass lies in the vertical plane through the two carrying contacts and every limb still reaches
 // its hold → [P, distance from X0 (m), what is left (m)]. One unknown t (m, square to that plane): at every t the hip bone goes to the nearest point at that
 // level inside the reach of all limbs (nearestInDiscs), and t is solved until the centre of mass is in the plane.
-const ON_LINE = 1e-10;
+const ON_LINE = 1e-10, UNSETTLED = 1e-8; // m: solved · from here on the pose is refused ('two contacts' in stanceCost.js)
 function balanceOnTwo(S, X0, at, reach) {
   const [a, b] = S.carry.map((n) => S.limbs[n].p), h = cross(sub(b, a), DOWN);
   if (len(h) < 1e-3) return null; // straight above each other: no plane
@@ -493,12 +541,17 @@ const keep = (L, n, T, root, end, swivel, tip, axes, out) => { L.limb[n] = { T, 
 // a place in the air, and only when no other limb hangs against it: a free arm lies against the legs.)
 export function turnLimb(S, v, P, n) {
   const { body, limbs } = S, Q = { ...P, el: { ...P.el }, kn: { ...P.kn }, an: { ...P.an }, wr: { ...P.wr }, grip: { ...P.grip }, toe: { ...P.toe }, elAxis: { ...P.elAxis }, knAxis: { ...P.knAxis }, elAnt: { ...P.elAnt }, knAnt: { ...P.knAnt }, ang: { ...P.ang } };
-  if (!limbs[n]) { Q.footAx = { ...P.footAx }; freeLeg(S, v, { pelvis: P.pelvis }, Q, n); return Q; }
-  if (n[1] === 'h') { const c = limbNow(S, v, n); Q.wr[n] = c.wrist; Q.grip[n] = c.p; oneArm(S, v, { chest: P.chest }, Q, n); } else { Q.footAx = { ...P.footAx }; Q.on = { ...P.on }; footOn(S, v, n, Q); oneLeg(S, v, { pelvis: P.pelvis }, Q, n); }
+  if (!limbs[n]) { Q.footAx = { ...P.footAx }; freeLeg(S, v, { pelvis: P.pelvis }, Q, n); if (P.fixed) Q.hull = hullAt(hullOf(body), P.fixed, Q, n); return Q; }
+  if (n[1] === 'h') { const c = limbNow(S, v, n); Q.wr[n] = c.wrist; Q.grip[n] = c.p; if (c.lean !== undefined) Q.handAx = { ...P.handAx, [n]: c }; oneArm(S, v, { chest: P.chest }, Q, n); } else { Q.footAx = { ...P.footAx }; Q.on = { ...P.on }; footOn(S, v, n, Q); oneLeg(S, v, { pelvis: P.pelvis }, Q, n); if (P.fixed) Q.hull = hullAt(hullOf(body), P.fixed, Q, n); }
   return Q;
 }
-// Hold (or place in the air) of a limb, with its own deviation from the fixed way
-function limbNow(S, v, n) {
+// Hold (or place in the air) of a limb, with its own deviation from the fixed way, and a hand turned as far as its number says (see HAND)
+export function limbNow(S, v, n) { return S.limbs[n].lean === undefined ? moved(S, v, n) : turned(moved(S, v, n), v[(S.leanAt ?? 17) + HAND_AT[n]] ?? 1); }
+function turned(c, part) {
+  const a = part * c.lean, cs = Math.cos(a), sn = Math.sin(a), up = sub(mul(c.up, cs), mul(c.out, sn)), out = add(mul(c.out, cs), mul(c.up, sn));
+  return { ...c, up, out, part, wrist: add(sub(c.p, mul(up, GRIP_AT[0])), mul(out, GRIP_AT[1])) };
+}
+function moved(S, v, n) {
   const c = S.limbs[n]; if (!c.nudge) return c;
   const [k, i] = c.nudge, d = mul(add(add(mul(c.side, v[i]), mul(c.up, v[i + 1])), mul(c.out, v[i + 2])), k);
   return { ...c, p: add(c.p, d), ...(c.wrist ? { wrist: add(c.wrist, d) } : {}) };
@@ -545,14 +598,15 @@ function footOn(S, v, n, { toe, an, footAx, on }, L = null) {
 function oneArm(S, v, T, P, n, L = null) {
   const { body, frame: F, limbs } = S, [l1, l2] = body.arm[n];
   if (limbs[n].loose) P.lag = cutOff(n, P.sh[n], body.arm[n], P.wr, P.grip);
-  const known = L && taken(L, n, T, P.sh[n], P.wr[n], v[SWIVEL[n]], null, null); if (known) { P.miss += known.short; P.el[n] = known.mid; P.elAxis[n] = known.axis; P.elAnt[n] = known.ant; P.ang[n] = known.ang; return; }
+  const H = P.handAx?.[n] || limbs[n], tip = P.handAx?.[n] ? P.grip[n] : null; // (the hand as it is turned now)
+  const known = L && taken(L, n, T, P.sh[n], P.wr[n], v[SWIVEL[n]], tip, null); if (known) { P.miss += known.short; P.el[n] = known.mid; P.elAxis[n] = known.axis; P.elAnt[n] = known.ant; P.ang[n] = known.ang; return; }
   const e = norm(sub(P.wr[n], P.sh[n])), k = twoBones(P.sh[n], P.wr[n], [l1, l2], rotate(mul(F.v, -1), e, v[SWIVEL[n]] * SIDES[n]));
   P.miss += k.short; P.el[n] = k.mid; P.elAxis[n] = norm(cross(k.out, k.e));
   const h = norm(sub(P.el[n], P.sh[n])), a = norm(sub(P.wr[n], P.el[n]));
   P.elAnt[n] = k.bend; // the forearm bends towards the front of the upper arm
-  P.ang[n] = armAngles(n, T.chest, h, a, P.elAnt[n], ...handDirs(n, limbs[n]), body.zero[n], body.rest[n]);
+  P.ang[n] = armAngles(n, T.chest, h, a, P.elAnt[n], ...handDirs(n, H), body.zero[n], body.rest[n]);
   if (limbs[n].loose) Object.assign(P.ang[n], { pro: 0, wflex: 0, wdev: 0 }); // (the hand turns freely: the middle of the range: no limit, and practically no cost)
-  if (L) keep(L, n, T, P.sh[n], P.wr[n], v[SWIVEL[n]], null, null, { short: k.short, mid: k.mid, axis: P.elAxis[n], ant: P.elAnt[n], ang: P.ang[n] });
+  if (L) keep(L, n, T, P.sh[n], P.wr[n], v[SWIVEL[n]], tip, null, { short: k.short, mid: k.mid, axis: P.elAxis[n], ant: P.elAnt[n], ang: P.ang[n] });
 }
 function oneLeg(S, v, T, P, n, L = null) {
   if (S.limbs[n].loose) P.lag = cutOff(n, P.hip[n], S.body.leg[n], P.an, P.toe);
@@ -579,7 +633,9 @@ function bodyOn(S, v, T, X, ends, L) {
   if (T.neck) {
     P.neck = add(X, T.neck);
     const b = BODY.get(body.key), M = b.mass * 9.81 * (b.sex === 'male' ? 0.0694 : 0.0668), h = sub(P.head, P.neck), aim = T.aim ||= aimFor(T, h, M, b.sex), one = (x, i) => aim(x ? norm(sub(x, P.head)) : null, i); // (share of the head: de Leva)
-    let [p, q] = one(S.look, 0); if (S.lookTo) { const z = one(S.lookTo[0], 1), t = S.lookTo[1]; p += (z[0] - p) * t; q += (z[1] - q) * t; } // (on its way from one aim to the other)
+    P.aim = { h, find: aim, head: P.head }; // (for poseSlopes.js: the same question gets the same answer at once)
+    let [p, q] = P.held || one(S.look, 0); if (S.lookTo && !P.held) { const z = one(S.lookTo[0], 1), t = S.lookTo[1]; p += (z[0] - p) * t; q += (z[1] - q) * t; } // (on its way from one aim to the other)
+    P.turn = [p, q];
     const l = Math.hypot(p, q); P.look = l < 1e-9 ? null : { k: mul(add(mul(T.chest.r, p), mul(T.chest.u, q)), 1 / l), a: l };
     if (P.look) { const { k, a } = P.look, C = T.chest; P.head = add(P.neck, rotate(sub(P.head, P.neck), k, NECK_SHARE * a)); P.skull = { r: rotate(C.r, k, a), u: rotate(C.u, k, a), f: rotate(C.f, k, a) }; }
     P.ang.neck = trunkAngles(T.chest, P.skull);
@@ -587,7 +643,7 @@ function bodyOn(S, v, T, X, ends, L) {
   P.shape = T.shape.map((q) => ({ ...q, c: q.bone === 4 ? add(P.head, comb(P.skull, q.c)) : add(X, q.c) }));
   for (const n of ['lh', 'rh']) P.sh[n] = add(X, T.sh[n]);
   for (const n of ['lf', 'rf']) P.hip[n] = add(X, T.hip[n]);
-  P.supr = lerp(P.sh.lh, P.sh.rh, 0.5);
+  P.supr = lerp(P.sh.lh, P.sh.rh, 0.5); const H = T.hull && hullOf(body); if (H) P.fixed = T.hull.map((q) => add(mul(X, q.t), q.c));
 
   for (const n of ['lh', 'rh']) {
     if (!limbs[n]) continue; // (free arm: below, when the legs are known)
@@ -597,6 +653,7 @@ function bodyOn(S, v, T, X, ends, L) {
     if (!limbs[n]) { P.footAx = { ...P.footAx }; freeLeg(S, v, T, P, n); continue; }
     oneLeg(S, v, T, P, n, L);
   }
+  P.hull = H ? hullAt(H, P.fixed, P) : [];
   for (const n of ['lh', 'rh']) if (!limbs[n]) { // free arm: hangs down beside the body
     const [l1, l2] = body.arm[n], h = hangDirection(P, n, body.arm[n]);
     P.el[n] = add(P.sh[n], mul(h, l1)); P.wr[n] = add(P.el[n], mul(h, l2)); P.grip[n] = add(P.wr[n], mul(h, FREE_HAND));

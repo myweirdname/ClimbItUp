@@ -68,19 +68,25 @@ export function heldAngles(P, body) {
 
 // min over the place (x, y) of the hip bone of the largest (distance shoulder–wrist or hip–ankle − length): one convex problem in two unknowns. More room than ROOM: just ROOM.
 const ROOM = 0.03; // m [assumption: a step does not use up more]
-export function signedReach(P, S, eps) {
-  const q = [], F = S.frame, { body } = S; let short = -ROOM;
+export function signedReach(P, S, eps, why = null) { // why: receives { value, pull: [[limb, slope to the vector root → end]] } for the slopes
+  const q = [], F = S.frame, { body } = S, who = []; let short = -ROOM, close = null;
   for (const n of ['lh', 'rh', 'lf', 'rf']) {
     const c = S.limbs[n]; if (!c || c.loose) continue; const hand = n[1] === 'h', [l1, l2] = hand ? body.arm[n] : body.leg[n], end = hand ? P.wr[n] : P.an[n], root = hand ? P.sh[n] : P.hip[n], d = [0, 1, 2].map((i) => end[i] - root[i]), along = (k) => d[0] * k[0] + d[1] * k[1] + d[2] * k[2];
-    q.push([along(F.u), along(F.v), along(F.n) ** 2, l1 + l2 - eps]); short = Math.max(short, Math.abs(l1 - l2) + eps - Math.hypot(...d));
+    q.push([along(F.u), along(F.v), along(F.n) ** 2, l1 + l2 - eps]); const x = Math.abs(l1 - l2) + eps - Math.hypot(...d); if (x > short) { short = x; close = [n, d]; } if (why) who.push([n, d]);
   }
-  return Math.max(short, minmax(q));
+  const at = why && [0, 0, 0], m = minmax(q, at), out = Math.max(short, m); if (!why) return out;
+  why.value = out; why.pull = []; if (out <= -ROOM) return out; if (short >= m) { const [n, d] = close, l = Math.hypot(...d); why.pull.push([n, d.map((x) => -x / l)]); return out; }
+  // the largest of the distances is least at (x, y): the 1, 2 or 3 limbs that hold it there share the slope so that nothing is left in the plane (envelope theorem)
+  const [x, y] = at, on = q.map(([a, b, z, R], i) => { const s = Math.sqrt((x - a) ** 2 + (y - b) ** 2 + z) || 1e-12; return { i, v: s - R, gx: (x - a) / s, gy: (y - b) / s, s }; }).sort((a, b) => b.v - a.v).filter((r) => r.v > m - 1e-7).slice(0, 3); let share = [1];
+  if (on.length === 2) { const a = Math.hypot(on[0].gx, on[0].gy), b = Math.hypot(on[1].gx, on[1].gy); share = a + b > 1e-12 ? [b / (a + b), a / (a + b)] : [1, 0]; }
+  if (on.length === 3) { const [a, b, c] = on, det = (b.gx - a.gx) * (c.gy - a.gy) - (c.gx - a.gx) * (b.gy - a.gy); if (Math.abs(det) > 1e-12) { const p = (-a.gx * (c.gy - a.gy) + (c.gx - a.gx) * a.gy) / det, r = (-(b.gx - a.gx) * a.gy + a.gx * (b.gy - a.gy)) / det; share = [1 - p - r, p, r]; } else share = [1, 0, 0]; }
+  on.forEach((r, k) => { const [n, d] = who[r.i], z = (d[0] * F.n[0] + d[1] * F.n[1] + d[2] * F.n[2]) / r.s; why.pull.push([n, [0, 1, 2].map((c) => share[k] * (z * F.n[c] - r.gx * F.u[c] - r.gy * F.v[c]))]); }); return out;
 }
 // min over p of max_i √(|p − c_i|² + z_i) − R_i: the answer hangs on 1, 2 or 3 of the discs. Newton on those that hold it up, starting from where it is now.
-function minmax(q) {
+function minmax(q, at = null) {
   const f = (x, y) => { let m = -Infinity; for (const [a, b, z, R] of q) m = Math.max(m, Math.sqrt((x - a) ** 2 + (y - b) ** 2 + z) - R); return m; };
   if (!q.length || f(0, 0) <= -ROOM) return -ROOM;
-  let best = Infinity; const n = q.length, offer = (x, y) => { const v = f(x, y); if (v < best) best = v; }; // the value at the answer; every other candidate is higher
+  let best = Infinity; const n = q.length, offer = (x, y) => { const v = f(x, y); if (v < best) { best = v; if (at) { at[0] = x; at[1] = y; } } }; // the value at the answer; every other candidate is higher
   for (const [a, b] of q) offer(a, b);
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { // two: on the line between the centres, where both are equal
     const A = q[i], B = q[j], g = (t) => { const x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t; return Math.sqrt((x - A[0]) ** 2 + (y - A[1]) ** 2 + A[2]) - A[3] - Math.sqrt((x - B[0]) ** 2 + (y - B[1]) ** 2 + B[2]) + B[3]; };

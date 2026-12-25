@@ -239,7 +239,7 @@ export function unionShape(blocks, name = 'hall') {
     return v;
   }
   // smallest f over the union (min over the blocks), with the exact depth if it is inside the wall
-  const P = new THREE.Vector3();
+  const P = new THREE.Vector3(); let tBest = 0; // place of the last answer, 0..1
   function segMin(a, b, r0, r1) {
     const L = a.distanceTo(b), rm = Math.max(r0, r1), mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5, mz = (a.z + b.z) * 0.5;
     let best = Infinity; // no memory of earlier questions
@@ -248,7 +248,7 @@ export function unionShape(blocks, name = 'hall') {
       const B = flat[i]; if (boxDist(B.box, 0, mx, my, mz) - L / 2 - rm >= best) continue;
       const v = segMinBlock(B, a, b, r0, r1);
       if (v <= 0) ts.push(tMin);
-      if (v < best) best = v;
+      if (v < best) { best = v; tBest = tMin; }
     }
     if (best > 0 || best > -Math.min(r0, r1)) return best; // clear of the wall, or only the added thickness is in it: exact
     // (part of) the segment inside the wall: the block values may stop at a seam between two pieces or at the back of a
@@ -261,14 +261,14 @@ export function unionShape(blocks, name = 'hall') {
       const d = query(pt);
       return d - rt;
     };
-    let v = Math.min(best, g(0), g(1));
-    for (const t of ts) v = Math.min(v, g(t));
+    let v = best; const offer = (t, x) => { if (x < v) { v = x; tBest = t; } }; offer(0, g(0)); offer(1, g(1));
+    for (const t of ts) offer(t, g(t));
     let lo = 0, hi = 1, x1 = hi - GOLD * (hi - lo), x2 = lo + GOLD * (hi - lo), f1 = g(x1), f2 = g(x2);
     while ((hi - lo) * L > SEG_EPS * 100) {
       if (f1 < f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - GOLD * (hi - lo); f1 = g(x1); }
       else { lo = x1; x1 = x2; f1 = f2; x2 = lo + GOLD * (hi - lo); f2 = g(x2); }
     }
-    return Math.min(v, f1, f2);
+    offer(x1, f1); offer(x2, f2); return v;
   }
 
   return {
@@ -283,6 +283,7 @@ export function unionShape(blocks, name = 'hall') {
     normal(p, out) { query(p, out); return out; },
     closest(p, out) { query(p, null, out); return out; },
     segDist: (a, b) => segMin(a, b, 0, 0),
+    deepestAt(a, b, r0, r1) { segMin(a, b, r0, r1); return tBest; }, // where along a-b the cone goes deepest (0..1): for slopes
     // depth of a sausage (r = number) or cone (r = [r0, r1]) into the wall (≥ 0)
     depth(a, b, r) {
       return typeof r === 'number' ? Math.max(0, -segMin(a, b, r, r)) : Math.max(0, -segMin(a, b, r[0], r[1]));

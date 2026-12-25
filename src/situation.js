@@ -20,12 +20,18 @@ import { gripWorld, HOLD_RADIUS } from './holds.js';
 import { IDENT, standFrame } from './frame.js';
 import { SHAPE, SHOE } from './thickness.js';
 import { SIDE, PAIR } from './util.js';
-import { COST_VERSION } from './stanceCost.js';
+import { COST_VERSION, INCUT, overhangOf } from './stanceCost.js';
+import { GRIP_AT } from './stancePose.js';
 
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 const arr = (v) => [v.x, v.y, v.z];
 // fingers on the hold = above the wrist, back towards the wall (GRIP.hand in holds.js: the wrist is placed from this point); as situationOf (stance.js)
-const GRIP_AT = [0.075, 0.04];
+// THE HAND ON AN OVERHANG. A cut-in hold (INCUT, stanceCost.js) is cut in as far as the wall leans over: its edge stays level and it carries straight up. The fingers hang over that edge, so the hand
+// can turn about it, from flat along the wall to straight up. How far it does follows from the body: one free number per hand (stancePose.js HAND). lean = the largest turn (radians), from the shape of
+// the hold; it is only there when it is not 0: vertical wall, slab and holds that are not cut in (they run along the wall, and so does the hand) keep their situation and its key.
+export const leanOf = (type, out) => { const a = INCUT[type] ? overhangOf(out) : 0; return a > 1e-9 ? a : 0; };
+// wrist → contact point, in the axes of the hold
+export const contactOf = (wrist, up, out) => wrist.map((x, i) => x + up[i] * GRIP_AT[0] - out[i] * GRIP_AT[1]);
 // REACH of the body from one contact (m), for the holds that can be in the way: the two longest limbs and the longest diagonal of the torso, plus
 const HAND = 0.2; //  wrist to the finger tips on the hold [assumption]
 const PAD = 0.25; //  thickness of the body, radius of the largest hold and the give of the shoulder girdle [assumption]; too large costs only time
@@ -80,9 +86,8 @@ function gripOf(grips, id) {
 function limbOn(grips, on, n) {
   const g = gripOf(grips, on[n]), v = variantOf(on, n), L = { type: g.type, side: g.side.slice(), up: g.up.slice(), out: g.out.slice() };
   if (n[1] === 'h') {
-    L.wrist = g.hand[v].slice();
-    L.p = L.wrist.map((x, i) => x + L.up[i] * GRIP_AT[0] - L.out[i] * GRIP_AT[1]);
-  } else L.p = g.foot[v].ball.slice();
+    L.wrist = g.hand[v].slice(); L.p = contactOf(L.wrist, L.up, L.out); const lean = leanOf(g.type, L.out); if (lean) L.lean = lean; // (wrist = with the hand along the wall)
+  } else { L.p = g.foot[v].ball.slice(); if (INCUT[g.type] && overhangOf(g.out) > 1e-9) L.hook = 2; } // (hook: the toes can pull over the edge of this hold, stanceCost.js; nothing is added on any other hold, so those keys stay)
   return L;
 }
 // Joint target (wrist / ankle) of the next move, from the holds as they are before it

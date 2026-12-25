@@ -250,6 +250,7 @@ if (thinkingEl) {
 const stopThinking = () => !!climber.stopThinking?.();
 // "Diagonal to the right, hold f"
 function holdText(hold) {
+  if (!hold) return 'off the wall';
   const p = wall.problems.find((q) => q.holds.includes(hold));
   return p ? `${p.displayName}, hold ${hold.displayName.split('/')[1]}` : 'a grey linking hold';
 }
@@ -378,7 +379,7 @@ function grabAt(x, y) {
       return toast(climber.check(guess[0], hold).reason || climber.check(guess[1], hold).reason || 'Out of reach');
     }
   }
-  const res = climber.startMove(limb, hold);
+  const res = climber.startMove(limb, selected && climber.letsGo?.(limb, hold) ? null : hold); // (a chosen foot on its own hold: it lets go)
   if (res.ok) selected = null;
   else toast(res.reason);
   if (res.ok && res.note) toast(`Rules: ${res.note} (hall: allowed anyway)`);

@@ -15,7 +15,7 @@
 //     run    does a list of tasks and gives the results in the same order: here one after the other, with workers all at once. The rounds have a fixed size and every task its own random numbers,
 //            so the answer does not depend on how many workers there are
 //     → also { jump, jumpAt }: the most sudden step of a joint in the finished path, m/s (suddenStep, pathLimits.js; above JUMP it shows). Only reported: it changes no path and refuses none
-import { clock, fineFrames, firstGuess, frames, halve, poseAt, spansOf, stanceProblem } from './movePath.js';
+import { clock, fineFrames, firstGuess, frames, halve, poseAt, spansOf, stanceProblem, fitStance } from './movePath.js';
 import { legSlots } from './stancePose.js';
 import { makeRng, sqp } from './stanceSearch.js';
 import { SCALE } from './stanceCost.js';
@@ -31,7 +31,7 @@ const TURNS = [[[9, 1]], [[10, 1]], [[11, 1]], [[12, 1]], [[11, 1], [13, -0.7]],
 
 // One task = one refinePath; plain data in and out. near: first a cheaper look (win: only the control points win[0]..win[1] move; or fewer poses); the real thing follows only when that came close to the best.
 export function doTask(move, t) {
-  if (t.stance) { const c0 = performance.now(), pb = stanceProblem(move, t.stance), r = sqp(pb, t.v), v = Array.from(r.v), e = pb.eval(v); return { v, ok: !!e.ok, J: e.cost, evals: r.evals || 0, slopes: 0, ms: performance.now() - c0 }; }
+  if (t.stance) { const c0 = performance.now(), pb = stanceProblem(move, t.stance), r = sqp(pb, fitStance(pb, t.v)), v = Array.from(r.v), e = pb.eval(v); return { v, ok: !!e.ok, J: e.cost, evals: r.evals || 0, slopes: 0, ms: performance.now() - c0 }; }
   const r = onePath(move, t); return t.jump && r.ok ? { ...r, ...jumpOf(move, { C: r.C, spans: spansOf(move, r.C.length - 2), more: fineFrames(move, { C: r.C, spans: spansOf(move, r.C.length - 2) }) }) } : r;
 }
 // The most sudden step of a joint while the game plays this path (m = frames per span with a time, as pathPlanner.js FRAMES)
