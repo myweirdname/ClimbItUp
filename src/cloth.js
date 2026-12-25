@@ -6,7 +6,7 @@
 //   planesNear(shape, p) the wall round p as planes · bodyOf(P, body) the body of a pose as cones: both for dqs.press
 import * as THREE from 'three';
 import { HULL } from './thickness.js';
-import { hullOf } from './stancePose.js';
+import { hullOf } from './bodyPlan.js';
 import { REST } from './dqs.js';
 import { tPose } from './poseRig.js';
 import { wp } from './rig.js';

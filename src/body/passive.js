@@ -14,11 +14,10 @@
 //    The paper has no passive dorsiflexor moment: the end of plantar flexion uses the generic curve below.
 // 2. Everything else (arms, hip sideways and rotation, forearm, wrist, foot turn): no source. [assumption] a share of the
 //    maximum moment of 0.1 at the norm limit of anatomy.js and 0.4 at the extreme limit (size taken from the legs), exponential.
-import { LIM, boundsOf } from '../anatomy.js';
+import { K, LAYOUT as L, view, at } from '../kernel.js';
+import { useJoints, useParts, wayOf } from '../kernelData.js';
+import { ROWS } from './flatStatics.js';
 import { strengthOf } from './strength.js';
-import { elbowShare } from './strengthCurves.js';
-
-const D = Math.PI / 180;
 
 export const SILDER = { // table 4: [β proximal joint, β distal joint (two-joint muscles), α (deg)]
   RF: [3.1, 1.9, -24.4], // sign of α: see SIGNS above
@@ -39,7 +38,7 @@ export const TRUNK = { flex: fit(2, 0.29, 16, 1.34), ext: fit(2, 0.17, 22, 0.86)
 export const trunkMoment = (q, x) => (x <= 0 ? 0 : q.a / q.b * (exp(q.b * x) - 1)); // N·m at x degrees
 export const ELBOW_END = 155; // degrees: as far as an elbow closes when somebody else pushes (women of 18-29: 155, 95 % interval 154-157; by themselves 149; Zwerus et al. 2017, 57 women). A hard limit
 export const AT_NORM = 0.1, AT_EXTREME = 0.4; // [assumption] shares of the maximum moment
-const MAX_EXPONENT = 12; // [assumption] numeric guard far outside the measured range
+const exp = (x) => Math.exp(Math.min(12, x)); // [assumption] 12: numeric guard far outside the measured range
 
 // OUTSIDE THE MEASURED RANGE the curves above are only drawn on. Each measured curve is therefore split in two (scale.part): 'within' = the curve up to the last measured angle, constant
 // beyond it, and 'beyond' = the rest. The cost lets only 'within' carry; 'beyond' costs, so that an extrapolation never makes a pose cheaper. Last measured angles (degrees):
@@ -57,40 +56,10 @@ export const SILDER_END = { HAM: 80 - 15 * ratio(SILDER.HAM), RF: 15 + 110 * rat
 const ROUND = 2; // degrees: the step of McGill's table. Over this distance on both sides of the end the slope goes to 0, so that the moment has no kink for the search [assumption]
 export const upTo = (x, end) => (x <= end - ROUND ? x : x >= end + ROUND ? end : x - (x - end + ROUND) ** 2 / (4 * ROUND));
 
-const exp = (x) => Math.exp(Math.min(MAX_EXPONENT, x));
-
 // Sagittal leg moments (N·m) from Silder at hip flexion h, knee flexion k, ankle dorsiflexion q (deg):
-// hip and knee + = flexion, ankle + = plantar flexion
-export function silderLeg(h, k, q) {
-  const { RF, HAM, GAS, HF, HE, KF, KE, PF } = SILDER;
-  const ham = exp(HAM[0] * (h - HAM[2]) * D - HAM[1] * k * D);
-  const rf = exp(-RF[0] * (h - RF[2]) * D + RF[1] * k * D);
-  const gas = exp(-GAS[0] * (k - GAS[2]) * D + GAS[1] * q * D);
-  const hf = exp(-HF[0] * (h - HF[2]) * D), he = exp(HE[0] * (h - HE[2]) * D);
-  const kf = exp(-KF[0] * (k - KF[2]) * D), ke = exp(KE[0] * (k - KE[2]) * D);
-  const pf = exp(PF[0] * (q - PF[2]) * D);
-  return {
-    hip: hf + rf - he - ham,
-    knee: ham * HAM[1] / HAM[0] + kf + gas - ke - rf * RF[1] / RF[0],
-    ankle: pf + gas * GAS[1] / GAS[0],
-  };
-}
-
-// The same with every muscle group stretched no further than it was measured
-export function silderWithin(h, k, q) {
-  const { RF, HAM, GAS, HF, HE, KF, KE, PF } = SILDER, E = SILDER_END;
-  const ham = exp(HAM[0] * (upTo(h - k * ratio(HAM), E.HAM) - HAM[2]) * D);
-  const rf = exp(RF[0] * (upTo(k * ratio(RF) - h, E.RF) + RF[2]) * D);
-  const gas = exp(GAS[0] * (upTo(q * ratio(GAS) - k, E.GAS) + GAS[2]) * D);
-  const hf = exp(HF[0] * (upTo(-h, E.HF) + HF[2]) * D), he = exp(HE[0] * (upTo(h, E.HE) - HE[2]) * D);
-  const kf = exp(KF[0] * (upTo(-k, E.KF) + KF[2]) * D), ke = exp(KE[0] * (upTo(k, E.KE) - KE[2]) * D);
-  const pf = exp(PF[0] * (upTo(q, E.PF) - PF[2]) * D);
-  return {
-    hip: hf + rf - he - ham,
-    knee: ham * HAM[1] / HAM[0] + kf + gas - ke - rf * RF[1] / RF[0],
-    ankle: pf + gas * GAS[1] / GAS[0],
-  };
-}
+// hip and knee + = flexion, ankle + = plantar flexion. silderWithin: the same with every muscle group stretched no further than it was measured. (Computed in kernel/tissue.ts.)
+const silder = (h, k, q, within) => { useJoints(); K.silder(h, k, q, within); const F = view(), o = at(K.PM); return { hip: F[o], knee: F[o + 1], ankle: F[o + 2] }; };
+export const silderLeg = (h, k, q) => silder(h, k, q, 0), silderWithin = (h, k, q) => silder(h, k, q, 1);
 
 // [assumption] share of the maximum moment at x degrees into a direction whose norm / extreme limits are p = [norm, extreme].
 // Never cut off at 0 (that gave a jump): both directions of a joint always act, as opposing exponentials, like Silder's for the legs.
@@ -101,51 +70,9 @@ export const genericShare = (x, p) => AT_NORM * Math.pow(AT_EXTREME / AT_NORM, (
 // scale = { legs: everything measured (Silder, trunk), assumed: everything [assumption] } (sensitivity tests), costs: true = the moments are a cost, not a support ('all' then ends as 'beyond'),
 //           part: of the measured curves 'all' (default), 'within' or 'beyond' the measured range }.
 // Returns { moments: [{ joint, axis, m (N·m), max (maximum muscle moment against it) }] for the axes of statics.js,
-//           discomfort: Σ share² of the joints that are not in statics (forearm, wrist, foot turn, …) – a cost term }.
-// known = the answer 'within' for the same pose, when the caller has it: the ends of range and the measured legs in it are taken over.
-export function passiveMoments(body, P, { strength = strengthOf(body), scale = {}, known = null } = {}) {
-  const S = strength, gs = scale.assumed ?? 1, ls = scale.legs ?? 1, part = scale.part ?? 'all';
-  const leg = part === 'all' ? silderLeg : part === 'within' ? silderWithin
-    : (h, k, q, n) => { const a = silderLeg(h, k, q), b = known ? known.legs[n] : silderWithin(h, k, q); return { hip: a.hip - b.hip, knee: a.knee - b.knee, ankle: a.ankle - b.ankle }; };
-  const hollow = (x) => (genericShare(x, LIM.spine.ext) - genericShare(upTo(x, TRUNK_END.ext), LIM.spine.ext)) * S.trunk.ext; // N·m beyond the measured range
-  const back = (d, x) => { const q = TRUNK[d]; if (d === 'ext' && (part === 'beyond' || scale.costs)) return hollow(x) + (part === 'beyond' ? 0 : trunkMoment(q, upTo(x, TRUNK_END.ext))); if (part === 'all') return trunkMoment(q, x); const w = trunkMoment(q, upTo(x, TRUNK_END[d])); return part === 'within' ? w : trunkMoment(q, x) - w; };
-  const moments = [], shares = known ? known.shares : [], legs = {};
-  let discomfort = known ? known.discomfort : 0;
-  const put = (joint, axis, m, mxPos, mxNeg) => { if (m || part !== 'all') moments.push({ joint, axis, m, max: m < 0 ? mxPos : mxNeg }); }; // (split curves: a 0 stays in the list, so that a slope over the end of the range compares the same joints)
-  // x > 0 = into the positive direction: the passive moment there is negative
-  const pair = (joint, axis, x, hi, lo, mxPos, mxNeg) => gs === 0 ? put(joint, axis, 0, mxPos, mxNeg) :
-    put(joint, axis, gs * (-genericShare(x, hi) * mxPos + genericShare(-x, lo) * mxNeg), mxPos, mxNeg);
-  const off = (x) => { discomfort += x * x; shares.push(x); };
-
-  for (const n of ['lf', 'rf']) {
-    const a = P.ang[n];
-    if (!a) continue;
-    const s = legs[n] = leg(a.flex, a.kflex, a.dorsi, n), b = boundsOf('leg', a);
-    put(`${n}.hip`, 'flex', ls * s.hip, S.hip.flex, S.hip.ext);
-    put(`${n}.knee`, 'flex', ls * s.knee, S.knee.flex, S.knee.ext);
-    put(`${n}.ankle`, 'plantar', ls * s.ankle - gs * genericShare(-a.dorsi, LIM.ankle.plantar) * S.ankle.plantar, S.ankle.plantar, S.ankle.dorsi);
-    pair(`${n}.hip`, 'abd', a.abd, b.abd.hi[1], b.abd.lo[1], S.hip.abd, S.hip.add);
-    pair(`${n}.hip`, 'rot', a.rot, b.rot.hi[1], b.rot.lo[1], S.hip.ir, S.hip.er);
-    if (known) continue; const K = LIM.knee, Y = LIM.ankle.yaw, k = Math.min(1, a.kflex / 90); // the shin only turns with a bent knee (anatomy.js)
-    off(genericShare(a.yaw, [K.ir[0] * k + Y[0], K.ir[1] * k + Y[1]]));
-    off(genericShare(-a.yaw, [K.er[0] * k + Y[0], K.er[1] * k + Y[1]]));
-  }
-  for (const n of ['lh', 'rh']) {
-    const a = P.ang[n];
-    if (!a) continue;
-    const b = boundsOf('arm', a);
-    // anatomy.js counts rotation + = external, statics + = internal
-    pair(`${n}.shoulder`, 'rot', -a.rot, b.rot.lo[1], b.rot.hi[1], S.shoulder.ir, S.shoulder.er);
-    if (known) continue; off(genericShare(a.behind, b.behind.hi[1]));
-    off(genericShare(a.cross, b.cross.hi[1]));
-    off(elbowShare(a.eflex));
-    for (const k of ['pro', 'wflex', 'wdev']) { off(genericShare(a[k], b[k].hi[1])); off(genericShare(-a[k], b[k].lo[1])); }
-  }
-  const s = P.ang.spine;
-  if (s) {
-    put('trunk', 'flex', ls * (back('ext', -s.flex) - back('flex', s.flex)), S.trunk.flex, S.trunk.ext);
-    put('trunk', 'lat', ls * (back('lat', -s.lat) - back('lat', s.lat)), S.trunk.lat, S.trunk.lat);
-    put('trunk', 'rot', ls * (back('rot', s.rot) - back('rot', -s.rot)), S.trunk.rot, S.trunk.rot); // (statics + = to the left, spine.rot + = to the right)
-  }
-  return { moments, discomfort, shares, legs };
+//           discomfort: Σ share² of the joints that are not in statics (forearm, wrist, foot turn, …) – a cost term, shares: those shares }.
+// The computation runs in the kernel (kernel/forces.ts, `passive`).
+export function passiveMoments(body, P, { strength = strengthOf(body), scale = {} } = {}) {
+  useParts(body, strength, P, null); const w = wayOf(scale, false); K.passive(w[1], w[2], w[3], scale.costs ? 1 : 0, 0); const F = view(), o = at(K.RES), n = F[o + L.R_NPM], m = at(K.PM), s = at(K.SHARES), moments = [];
+  for (let i = 0; i < n; i++) moments.push({ ...ROWS[F[m + 3 * i]], m: F[m + 3 * i + 1], max: F[m + 3 * i + 2] }); return { moments, discomfort: F[o + L.R_DISCOMFORT], shares: Array.from(F.subarray(s, s + F[o + L.R_NSHARE])) };
 }

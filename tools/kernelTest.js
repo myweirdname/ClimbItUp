@@ -1,8 +1,8 @@
-// Is src/poseForces.js made from the source as it is now, and do both builds give the same bits? node tools/kernelTest.js
-import { createHash } from 'node:crypto'; import { readFileSync } from 'node:fs'; import * as KN from '../src/poseForces.js';
+// Is src/kernel.js made from the source as it is now, and do both builds (with and without 128-bit vectors) give the same bits? node tools/kernelTest.js
+import { load, SOURCE, LAYOUT as KN } from '../src/kernel.js'; import { sourceHash } from './buildKernel.js';
 let red = 0; const check = (name, ok, more = '') => { if (!ok) red++; console.log(ok ? 'ok   ' : 'RED  ', name, more); };
-const now = createHash('sha256').update(readFileSync(new URL('../src/kernel/poseForces.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')).digest('hex'); check('the build belongs to the source', now === KN.SOURCE, now === KN.SOURCE ? '' : '→ node tools/buildKernel.js');
-let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 * 2 - 1, A = KN.load(true), B = KN.load(false), W = 600; let same = 0, answers = 0; const COUNT = 300;
+{ const now = sourceHash(); check('the build belongs to the source', now === SOURCE, now === SOURCE ? '' : '→ node tools/buildKernel.js'); }
+let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 * 2 - 1, [A, B] = await Promise.all([true, false].map(async (v) => { const k = await load(v); k.F = new Float64Array(k.memory.buffer); return k; })), W = 600; let same = 0, answers = 0; const COUNT = 300;
 for (let q = 0; q < COUNT; q++) { // random questions of every size: the inputs need not be a real pose
   const K = 17 + q % 7, con = 2 + q % 3, nf = 3 * con, n = nf - 5 + (con === 2 ? 1 : 0), m = 4 * con, missed = q % 5 === 0 ? 1 : 0, X = new Float64Array(KN.SIZE); for (let i = 0; i < KN.OC; i++) X[i] = q % 4 || i % 7 ? rnd() : 0;
   for (let i = 0; i < 16; i++) { X[KN.SK + i] = 1 + Math.abs(rnd()); X[KN.ST + i] = 0.5; } for (let i = 0; i < 4; i++) { X[KN.PL + i] = i < con ? i : -1; X[KN.CH + i] = i < 2 ? 300 : 0; } for (let i = 0; i < m; i++) X[KN.EU + i] = i % 6 ? -50 : 50;

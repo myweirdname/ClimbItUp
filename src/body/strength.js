@@ -90,3 +90,10 @@ export const GRIP_BW = { jug: 1.2, ledge: 0.93, crimp: 0.6, sloper: 0.5 };
 //  - foot: 1.0 HALF FOUNDED (secondary source: ±1.14 shoe rubber on a plastic hold, ±0.68 on rough granite); sensitivity 0.7–1.1.
 //  - hand: 0.96 (Fuss & Niegl 2006: static hand–hold friction with chalk powder 0.958 ± 0.145; dry 0.722).
 export const MU = { foot: 1.0, hand: 0.96 };
+
+// ---- with what is better known for the cost of a stance (stanceCost.js) ----
+// Straightening the elbow, women: 36 (SEM 2) N·m (Pinter et al. 2010, 5 women, isometric, the source of the angle curve). strengthOf has 47.9 for this body (Gonzalez, scaled).
+// Taken as measured, not scaled to the body [assumption]; men keep strengthOf.
+const ELBOW_EXT = 36;
+const STRONG = new WeakMap(); // (once per body: a path makes a problem for every pose)
+export function strengthFor(body) { let q = STRONG.get(body); if (!q) { const s = strengthOf(body); STRONG.set(body, q = body.sex === 'male' ? s : { ...s, elbow: { ...s.elbow, ext: ELBOW_EXT } }); } return q; }

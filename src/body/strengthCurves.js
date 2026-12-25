@@ -44,6 +44,7 @@ const NO_LOWER_END = 'ankle.plantar';
 // What every name needs, by name. A Map, not TABLE[sex][key]: a name put together at run time makes the browser engine throw its fast version of curveFactor away at every call (seen in V8: 700 times in a few seconds)
 const CURVE = Object.fromEntries(['female', 'male'].map((s) => [s, new Map(Object.entries(TABLE[s]).map(([k, c]) => { const range = RANGE[k.slice(0, k.indexOf('.'))]; return [k, { cubic: null, bend: false, c, low: k === NO_LOWER_END ? -Infinity : range[0], high: range[1] }]; }))]));
 for (const m of Object.values(CURVE)) for (const [k, e] of Object.entries(CUBIC)) m.set(k, { cubic: e, bend: k === 'elbow.flex', c: null, low: 0, high: 0 });
+export const curveOf = (sex, key) => (sex === 'male' ? CURVE.male : CURVE.female).get(key); // the numbers of a curve
 const FLOOR = 0.05; // [assumption] never less than 5 % of the peak (nothing is divided by zero)
 
 // Factor (FLOOR..1) for 'hip.ext', 'knee.flex', 'ankle.plantar', … at the joint angle in degrees; 1 where there is no curve.

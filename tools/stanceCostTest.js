@@ -5,7 +5,7 @@
 //             CLIMB_MINIMA (json file).
 //             Runs strengthTest.js too. Exit code 1 = red, 2 = nothing red but the prototype is missing.
 import { panel, skeleton } from './staticsTest.js';
-import { stancePose, massPose, selfLimits, legAngles, armAngles, shoePoints, standsOn, SIDES } from '../src/stancePose.js';
+import { stancePose, massPose, legAngles, armAngles, shoePoints, SIDES } from '../src/stancePose.js';
 import { makeProblem, limitsOf, holdNormal, strengthFor, FOOT_GRIP, FOOT_TILT, HEEL_MAX, SCALE } from '../src/stanceCost.js';
 import { solveForces } from '../src/body/fastStatics.js';
 import { passiveMoments, genericShare, trunkMoment, silderLeg, silderWithin, upTo, TRUNK, TRUNK_END } from '../src/body/passive.js';
@@ -105,7 +105,7 @@ export function endsTest(body) {
   return out;
 }
 const ADDED = (q) => /^own |shoe wall$|foot tilt|elbow end$|^twist of a hollow back$/.test(q); // limits the prototype does not have (selfTest, shoeTest)
-const GONE = ['knees', 'lh elbow torso', 'rh elbow torso']; // limits of the prototype that selfLimits replaces ('own …', see selfTest)
+const GONE = ['knees', 'lh elbow torso', 'rh elbow torso']; // limits of the prototype that the limits of the body against itself replace ('own …', see selfTest)
 
 // b. cost against the prototype: poses around the known minima (inside the limits) and anywhere (limits)
 // The prototype has the trunk and the elbow of before step1-5.1. To compare its cost as a number, both sides get the same ones here: the prototype the measured trunk (its list of passive moments
@@ -164,7 +164,7 @@ export function shoeTest(S, count = 400) {
     const n = k % 2 ? 'lf' : 'rf', room = 0.01 + 0.07 * u(), limbs = (x) => ({ ...S, wall: undefined, limbs: { ...S.limbs, [n]: { ...S.limbs[n], room: x } } }), v = makeProblem(S).start(R), i = n === 'lf' ? 0 : 1;
     v[13 + i] = (180 * u() - 90) * D; v[15 + i] = HEEL_MAX * u() * D;
     const key = S.body.key, P = stancePose(limbs(room), v), c = S.limbs[n], A = P.footAx[n], deep = (Q) => Math.max(...shoePoints(Q, n, key).map((p) => dot(sub(c.p, p), c.out))), b = sub(c.p, P.toe[n]);
-    const [x, y] = standsOn(n, A, c, room, key), d = Math.hypot(x, y), far = deep(stancePose(limbs(undefined), v)), a = -dot(A.sole, c.out), w = SIDES[n] * dot(A.r, c.out), F = SHOE[key].front; let best = Infinity;
+    const [x, y] = P.on[n], d = Math.hypot(x, y), far = deep(stancePose(limbs(undefined), v)), a = -dot(A.sole, c.out), w = SIDES[n] * dot(A.r, c.out), F = SHOE[key].front; let best = Infinity;
     out.feet++; out.moved += d > 0; out.inWall = Math.max(out.inWall, deep(P) - room); out.off = Math.max(out.off, Math.abs(dot(b, A.sole) - x), Math.abs(-SIDES[n] * dot(b, A.r) - y), Math.abs(dot(b, A.up)));
     for (let p = 0; p <= 124; p++) for (let q = -62; q <= 49; q++) {
       const X = p / 1000, Y = q / 1000; if (far - X * a - Y * w > room || Math.hypot(X, Y) >= best) continue;
@@ -260,7 +260,7 @@ export function selfTest(list, n = 1500, seed = 12) {
   };
   for (let k = 0; k < n; k++) {
     const { S, role, v: v0 } = list[k % list.length], pr = makeProblem(S, role), P = stancePose(pr.situation, k % 2 ? jitter(v0, pr.scale, R, 2 * R.u()) : pr.start(R)); if (P.miss > 1e-6) continue;
-    const L = new Map(selfLimits(P)), thigh = (m, s) => pts(P.hip[m], P.kn[m], C.t, s), low = (m) => [...pts(P.kn[m], P.an[m], C.s), ...pts(P.an[m], P.toe[m], C.o)], arm = (m) => [...pts(P.sh[m], P.el[m], C.u, 0.4), ...pts(P.el[m], P.wr[m], C.f)];
+    const L = new Map([...limitsOf(pr.situation, P, pr.situation.wall)].filter(([k]) => k.startsWith('own '))), thigh = (m, s) => pts(P.hip[m], P.kn[m], C.t, s), low = (m) => [...pts(P.kn[m], P.an[m], C.s), ...pts(P.an[m], P.toe[m], C.o)], arm = (m) => [...pts(P.sh[m], P.el[m], C.u, 0.4), ...pts(P.el[m], P.wr[m], C.f)];
     const mine = { 'own arms': deep(arm('lh'), arm('rh')) - 0.01, 'own thighs': deep(thigh('lf', 0.5), thigh('rf', 0.5)) - 0.03, 'own shins': deep(low('lf'), low('rf')) - 0.01, 'own lf shin rf thigh': deep(low('lf'), thigh('rf', 0.3)) - 0.01, 'own rf shin lf thigh': deep(low('rf'), thigh('lf', 0.3)) - 0.01,
       ...Object.fromEntries(['lh', 'rh'].flatMap((a) => ['lf', 'rf'].map((f) => [`own ${a} ${f}`, deep(arm(a), [...thigh(f, 0.3), ...pts(P.kn[f], P.an[f], C.s)]) - 0.02]))) };
     out.poses++; if ([...L.values()].some((x) => x > 0)) out.through++;
