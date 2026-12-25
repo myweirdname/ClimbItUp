@@ -27,6 +27,7 @@ import { bodySegments, penetration, wp } from '../src/rig.js';
 import { bodyOf } from '../src/cloth.js';
 import { shoePoints } from '../src/stancePose.js';
 import * as T from './plannedTest.js';
+import * as S from './hallStarts.js';
 
 const FILE = 'ErikaArcher.glb', RATE = 60, NEAR = 1e-6; // m: joints are compared rounded to this
 const LONG = 600; // s: a start or a move that takes longer is red, so that the test always ends [assumption: they take seconds to a minute, a few minutes on a PC that is busy with other work]
@@ -97,19 +98,20 @@ async function oneCase(name, c, wall, start, list, fault) {
 const ladder = (hall) => hall.betaFor();
 export async function run({ quick = false, only = null, workers = 0, reference = undefined } = {}) {
   const was = shape.shape, rows = [], errors = [], say = console.error, t0 = performance.now(); console.error = (...a) => { errors.push(a.map((x) => String(x?.message || x)).join(' ')); say(...a); };
-  let hall = null, c = null, stone = null;
+  let hall = null, c = null, stone = null, starts = [];
   try {
     hall = createHall(new THREE.Scene()); c = await climberOn(hall, true, workers); hall.setProblem('vert-1');
     if (!only || only.includes('ladder')) {
       const row = await oneCase('ladder', c, hall, hall.start, ladder(hall)); if (!c.holdsTop(hall.top)) row.red.push('top not reached'); rows.push(row);
     }
+    if (!only) { progress = 'saved starts'; starts = (await S.check({ climber: c, wall: hall, again: false })).red; } // (whether they fit this code, not worked out again: that is S.check() itself)
     for (const [name, id, text] of quick ? [] : MOVES) {
       if (only && !only.includes(name)) continue; const [limb, h] = text.split(':');
       if (id) { shape.use(hall.shape); hall.setProblem(id); rows.push(await oneCase(name, c, hall, hall.start, [[limb, h === '-' ? null : hall.holds.find((q) => q.displayName === `${id}/${h}`)]])); continue; }
       const rock = await loadFixedWall(new THREE.Scene(), 7); stone = await climberOn(rock, false, workers); rows.push(await oneCase(name, stone, rock, rock.startFor(FILE), [[limb, rock.holds[+h]]]));
     }
   } catch (e) { errors.push(`the test itself stopped: ${e.stack || e}`); } finally { console.error = say; shape.use(was); c?.moves.stop(); stone?.moves.stop(); c?.dispose(); stone?.dispose(); }
-  const red = rows.flatMap((r) => r.red.map((t) => `${r.name}: ${t}`)).concat(errors.map((t) => `error message: ${t}`)), fresh = [], ref = reference === undefined ? await saved() : reference;
+  const red = rows.flatMap((r) => r.red.map((t) => `${r.name}: ${t}`)).concat(starts.map((t) => `saved start ${t}`), errors.map((t) => `error message: ${t}`)), fresh = [], ref = reference === undefined ? await saved() : reference;
   for (const r of rows) { const old = ref?.prints[r.name]; r.was = old || null; if (!old) fresh.push(r.name); else if (old !== r.print) red.push(`${r.name}: other movement than in the reference (${old} → ${r.print})`); }
   progress = 'done'; return { green: !red.length, red, new: fresh, rows, cost: COST_VERSION, print: hash(JSON.stringify(rows.map((r) => r.print))), seconds: r2((performance.now() - t0) / 1000) };
 }

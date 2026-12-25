@@ -75,8 +75,10 @@ const startHolds = () => wall.startFor(CHARACTER);
 // Moves computed beforehand go at once, any other hold is computed while she thinks (freeMoves.js).
 // ?passive=penalty = the other tendon variant · ?workers=2 = that many background workers · ?ahead=0 = computes nothing before it is asked ·
 // ?fresh=1 = does not use or keep answers in the browser storage (to measure the waiting time again)
+// The start stances of the hall problems are saved too (made and checked by tools/hallStarts.js). Not for this code, body or wall: then she works them out herself.
+const STARTS = new URL('./hall/starts.json', import.meta.url).href;
 const moves = await loadMoves(isHall ? ['vert-1'] : [], params.get('passive') === 'penalty' ? 'penalty' : 'measured',
-  { free: true, look: params.get('ahead') !== '0', service: params.get('fresh') === '1' ? { store: null } : {}, ...(+params.get('workers') ? { workers: +params.get('workers') } : {}) });
+  { free: true, look: params.get('ahead') !== '0', service: { saved: isHall ? [STARTS] : [], ...(params.get('fresh') === '1' ? { store: null } : {}) }, ...(+params.get('workers') ? { workers: +params.get('workers') } : {}) });
 const climber = new PlannedClimber(scene, CHARACTER, { moves, holds: wall.holds, floor: wall.floor, top: isHall ? null : wall.top, // (the hall has its own message at the top hold)
   groups: Object.fromEntries(isHall ? wall.problems.flatMap((p) => p.holds.map((h) => [h.id, p.id])) : wall.holds.map((h) => [h.id, wallMode])) });
 climber.reset(startHolds());
