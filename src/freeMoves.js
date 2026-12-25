@@ -1,5 +1,5 @@
 // Step 1, part 2: moves that were not computed beforehand. The same as SavedMoves (plannedMoves.js), with `request`: the move rules (moveRules.js), the stance service (stanceService.js) and
-// the path planner together, all in workers. Only loaded for ?body=new.
+// the path planner together, all in workers.
 //
 //   moves.open({ body, grips, frame, floor, shape, wallId, groups })   at every reset. groups: hold id → name of its problem (for looking ahead)
 //   moves.quick(on, limb, hold)   → 'no' | 'unknown' | 'yes', at once: the colour of a hold

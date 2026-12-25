@@ -1,4 +1,4 @@
-// How far does the DRAWN skin get through the wall, and does the shoe of the model (its points: thickness.js) cover the drawn shoe? (test helper, in the page ?wall=hall&body=new&ahead=0)
+// How far does the DRAWN skin get through the wall, and does the shoe of the model (its points: thickness.js) cover the drawn shoe? (test helper, in the page ?wall=hall&ahead=0)
 //   const Q = await import('./tools/shoeSkin.js'); Q.skin({ on, v, frame })
 import * as THREE from 'three';
 import { makeProblem } from '../src/stanceCost.js';

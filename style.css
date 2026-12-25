@@ -13,11 +13,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, 
 }
 .stats { top: 12px; left: 12px; width: 190px; }
 .title { font-weight: 700; font-size: 17px; margin-bottom: 6px; }
-.label { font-size: 12px; opacity: 0.7; }
 .charpick { display: block; margin: 0 0 8px; font-size: 12px; pointer-events: auto; }
 .charpick select { margin-left: 4px; font-size: 12px; }
-.bar { height: 12px; background: #ddd; border-radius: 6px; overflow: hidden; margin: 3px 0 8px; }
-#stamina { height: 100%; width: 100%; background: #3fbf5f; transition: background 0.3s; }
 .row { display: flex; justify-content: space-between; margin: 2px 0; font-variant-numeric: tabular-nums; }
 
 .limbs { top: 12px; right: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -65,18 +62,17 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 /* ---------- Touch controls (phone/tablet) ----------
    Everything below only applies with the class "touch" on <html> (index.html: pointer: coarse or ?touch=1).
    On desktop the touch buttons are hidden and nothing changes. */
-.gear, .tpad, .tside, .help-touch { display: none; }
-/* New body (?body=new): the arrows do nothing yet, they stay in view as a reminder, grey */
-.newbody .tpad {
-  display: grid; position: absolute; right: 12px; bottom: 12px; opacity: 0.4; filter: grayscale(1);
+.gear, .tside, .help-touch { display: none; }
+/* The arrows do nothing yet (later: more control over the body), they stay in view as a reminder, grey */
+.tpad {
+  display: grid; position: absolute; right: 12px; bottom: 12px; opacity: 0.4; filter: grayscale(1); pointer-events: none;
   grid-template: "x u y" 34px "l z r" 34px "w d v" 34px / 34px 34px 34px; gap: 3px;
 }
-.newbody .arrows { opacity: 0.4; }
+.arrows { opacity: 0.4; }
 .times { top: 100px; right: 12px; width: 300px; max-height: 40vh; overflow: auto; font-size: 11px; line-height: 1.45; pointer-events: auto; font-variant-numeric: tabular-nums; }
 .times summary { cursor: pointer; font-weight: 600; }
 .times div { white-space: pre-line; -webkit-user-select: text; user-select: text; }
 .touch .times { top: max(96px, calc(env(safe-area-inset-top) + 88px)); right: max(8px, env(safe-area-inset-right)); width: min(300px, 60vw); }
-.newbody .tpad .tbtn, .newbody.touch .tpad .tbtn { pointer-events: none; color: #777; background: #ddd; border: 0; border-radius: 8px; }
 #app canvas { touch-action: none; }
 
 .touch body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
@@ -87,7 +83,8 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
   display: flex; align-items: center; justify-content: center;
 }
-.touch .tbtn:active, .touch .tbtn.down { background: #ffe08a; }
+.tpad .tbtn, .touch .tpad .tbtn { pointer-events: none; color: #777; background: #ddd; border: 0; border-radius: 8px; }
+.touch .tbtn:active { background: #ffe08a; }
 
 /* Compact panels: cover no more of the view than needed */
 .touch .panel { padding: 6px 9px; font-size: 11px; border-radius: 8px; }
@@ -97,7 +94,6 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 .touch #settings { display: none; }
 .touch #settings.open { display: block; margin: 4px 0 6px; }
 .touch .charpick select { font-size: 13px; max-width: 100%; margin: 2px 0 0; display: block; width: 100%; }
-.touch .bar { height: 9px; margin: 2px 0 4px; }
 .touch .row { margin: 0; }
 
 /* Limbs = 4 large tap buttons at the top right */
@@ -107,9 +103,8 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 
 /* Arrow pad bottom right, reset/help bottom left */
 .touch .tpad {
-  display: grid; position: absolute; pointer-events: none;
   right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom));
-  grid-template: "x u y" 50px "l z r" 50px "w d v" 50px / 50px 50px 50px; gap: 3px;
+  grid-template: "x u y" 50px "l z r" 50px "w d v" 50px / 50px 50px 50px;
 }
 .touch .tside {
   display: flex; flex-direction: column; gap: 8px; position: absolute;
@@ -119,10 +114,10 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 
 /* Help + legend: closed until you tap ? */
 .touch .help { display: none; left: 70px; right: 180px; bottom: max(10px, env(safe-area-inset-bottom)); max-width: 460px; line-height: 1.45; pointer-events: auto; }
+@media (max-width: 560px) { .touch .help { right: 10px; bottom: 180px; } }
 .touch .help.open { display: block; }
 .touch .help-touch { display: block; }
 .touch .help-desk { display: none; }
-@media (max-width: 560px) { .touch .help { right: 10px; bottom: 180px; } }
 
 .touch #msg { font-size: 26px; }
 .touch #msg small { font-size: 14px; }

@@ -1,4 +1,4 @@
-// Step 1, part 4: finds the cheapest stance of a `problem`. Knows only the problem, not the body and not the cost; used by the new body (?body=new).
+// Step 1, part 4: finds the cheapest stance of a `problem`. Knows only the problem, not the body and not the cost.
 //
 //   search(problem, { seed = 1, sure = 4, starts = 96, most = 288, warm = null }) → { v, cost, ok, blocked, runs, evals, second, trust }
 //

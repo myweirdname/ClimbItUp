@@ -1,10 +1,7 @@
+// The natural wall as scenery: the rock, the pad, the boulders, and a way to put holds on it (fixedWall.js). Knows no rules and no body.
 import * as THREE from 'three';
-import { generateRoutes } from './routes.js';
 import { HOLD_TYPES, TOP_Y } from './holds.js';
-import { naturalLayout, makeClimbable } from './naturalWall.js';
-import { uniqueBodies } from './bodies.js';
 import { holdGeometry } from './holdShapes.js';
-export { HOLD_TYPES, holdGeometry };
 
 // Small, predictable random generator so that the same seed gives the same route.
 export function makeRng(seed) {
@@ -18,11 +15,10 @@ export function makeRng(seed) {
 }
 
 export const WALL = { width: 4.4, height: 12.6, topY: TOP_Y };
-const NEUTRAL = 0x9a948c; // grey: hold that belongs to no route
+export const PAD_TOP = 0.12; // m: top of the crash pad
 
-// mode: 'natural' = free wall (all holds, colour = hold type), 'routes'/'mixed' = routes (colour = route)
-export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
-  const rand = makeRng(seed);
+// rand: the numbers are drawn in a fixed order, first the rock, then the boulders, then whatever the caller draws
+export function rockScene(scene, rand) {
   const group = new THREE.Group();
   scene.add(group);
 
@@ -93,10 +89,10 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
   ground.receiveShadow = true;
   group.add(ground);
   const pad = new THREE.Mesh(
-    new THREE.BoxGeometry(3, 0.12, 1.2),
+    new THREE.BoxGeometry(3, PAD_TOP, 1.2),
     new THREE.MeshStandardMaterial({ color: 0x2b3a55, roughness: 0.8 })
   );
-  pad.position.set(0, 0.06, 0.75);
+  pad.position.set(0, PAD_TOP / 2, 0.75);
   pad.receiveShadow = true;
   group.add(pad);
 
@@ -112,7 +108,7 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     group.add(rock);
   }
 
-  // --- Holds: one colour per route (like in a climbing gym); the shape shows the hold type ---
+  // --- Holds: colour and shape show the hold type ---
   const holds = [];
   function addHold(x, y, type, color, routeIndex, rot) {
     const { geo, depth } = holdGeometry(type);
@@ -128,7 +124,7 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     return hold;
   }
 
-  // All geometries and materials in `group` are created per createWall() call (only rockMat is shared across the 14 rocks of this wall).
+  // All geometries and materials in `group` are created per rockScene() call (only rockMat is shared across the 14 rocks of this wall).
   const dispose = () => {
     group.parent?.remove(group);
     const geos = new Set(), mats = new Set();
@@ -142,58 +138,5 @@ export function createWall(scene, { mode = 'natural', seed = 7 } = {}) {
     for (const m of mats) m.dispose();
   };
 
-  if (mode === 'natural') {
-    // The very first wall (seed 7) or another seed; then checked and filled in where needed,
-    // so that every adult character can reach the top. A child (Amy) falls outside that guarantee
-    // (deliberate choice: maybe later a character with other strengths/level); Amy only gets
-    // a starting position that fits Amy's height.
-    const t0 = performance.now();
-    const L = naturalLayout(rand);
-    // Filled in for the reference body (average adult, bodies.js, decision B4); every character (also Amy and
-    // the stick figure) is measured afterwards: does it reach the top, and if not, where does it get stuck (info.report). That measuring only happens
-    // when someone asks for that character (startFor, betaFor, …: the game only for the chosen character; audit step 6,
-    // loading); info.measureAll() measures everyone.
-    const fix = makeClimbable(L.holds, L.start, L.top, makeRng(seed * 7919 + 13), { bodies: uniqueBodies(), lazy: true });
-    const ms = Math.round(performance.now() - t0);
-    const made = L.holds.map((h) => {
-      const m = addHold(h.x, h.y, h.type, HOLD_TYPES[h.type].color, -1, h.rot);
-      m.role = h.role;
-      return m;
-    });
-    const toHolds = (st) => st && Object.fromEntries(Object.entries(st).map(([n, i]) => [n, made[i]]));
-    return {
-      mode, seed, group, holds: made, routes: [], top: made[L.top], start: toHolds(L.start),
-      startFor: (key) => { fix.measure(key); return toHolds(fix.starts[key]) || toHolds(L.start); },
-      betaFor: (key) => { fix.measure(key); return fix.betas[key] && fix.betas[key].map(([n, i, ...rest]) => [n, made[i], ...rest]); },
-      // best way of the computer climber, also if this character does not reach the top (up to where it got stuck)
-      pathFor: (key) => { fix.measure(key); return fix.partial[key] && fix.partial[key].map(([n, i, ...rest]) => [n, made[i], ...rest]); },
-      // does this character reach the top on this wall? (report of the wall check)
-      resultFor: (key) => { fix.measure(key); return fix.report.find((r) => r.keys.includes(key)); },
-      // ms = making the wall + reference body (without measuring the other characters); report fills up as measuring happens
-      info: { fillers: fix.fillers, ms, report: fix.report, measureAll: () => { fix.measureAll(); return fix.report; } },
-      dispose,
-    };
-  }
-
-  // One natural wall; routes are set by a "route setter" (see routes.js).
-  // Holds that belong to no route are grey (free climbing).
-  const gen = generateRoutes(rand);
-  const made = gen.holds.map((h) =>
-    addHold(h.x, h.y, h.type, h.route >= 0 ? gen.routes[h.route].def.color : NEUTRAL, h.route));
-  const routes = gen.routes.map((r, ri) => ({
-    ...r.def,
-    index: ri,
-    holds: made.filter((h) => h.route === ri),
-    start: Object.fromEntries(Object.entries(r.start).map(([n, i]) => [n, made[i]])),
-    top: made[r.top],
-    beta: r.beta && r.beta.map(([n, i]) => [n, made[i]]),
-    fillers: r.fillers,
-    checkpoints: r.checkpoints,
-  }));
-
-  return {
-    mode, seed, group, holds, routes, start: routes[0].start, top: routes[0].top,
-    startFor: () => routes[0].start, betaFor: () => null, info: {},
-    dispose,
-  };
+  return { group, holds, addHold, dispose };
 }

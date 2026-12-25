@@ -4,8 +4,6 @@
 //             The checks need the research prototype and its stances (not in the repository): environment variables CLIMB_PROTO (folder) and
 //             CLIMB_MINIMA (json file).
 //             Runs strengthTest.js too. Exit code 1 = red, 2 = nothing red but the prototype is missing.
-//   Browser:  S = await import('/tools/stanceCostTest.js'); await S.inGame()   = the same body as the game (torso, angles, situationOf)
-//             K.compare(3, { solver: S.solver('balance'), port: null })          = smoke test with the real search on a real situation
 import { panel, skeleton } from './staticsTest.js';
 import { stancePose, massPose, selfLimits, legAngles, armAngles, shoePoints, standsOn, SIDES } from '../src/stancePose.js';
 import { makeProblem, limitsOf, holdNormal, strengthFor, FOOT_GRIP, FOOT_TILT, HEEL_MAX, SCALE } from '../src/stanceCost.js';
@@ -278,65 +276,6 @@ export function speedTest(list) {
   for (const [k, a] of Object.entries(sets)) { for (let r = 0; r < 60; r++) for (const [p, v] of a) p.eval(v); const N = k === 'valid' ? 200 : 20, t = performance.now(); for (let r = 0; r < N; r++) for (const [p, v] of a) p.eval(v); o[k] = (performance.now() - t) / N / a.length; }
   return o;
 }
-
-// ---- smoke test: solver for K.compare in tools/catalog.js ----
-export function solver(passive = 'balance', options = {}, log = null) {
-  let situationOf = null; const ready = import('../src/stance.js').then((m) => { situationOf = m.situationOf; });
-  const solve = (cs, role, { c, H }) => {
-    const beta = H.betaFor(), move = beta[cs.k || 0], next = move && move[1] ? { n: move[0], hold: move[1] } : null;
-    const S = situationOf(c, next); if (role !== 'rest' && !S.next) return { why: 'no next hold' };
-    const pr = makeProblem(S, role, { passive }), t = performance.now(), r = search(pr, options), e = pr.eval(r.v, { open: true });
-    log?.push({ n: cs.n, role, passive, ok: r.ok, cost: r.cost, blocked: r.blocked, second: r.second, ms: performance.now() - t, evals: r.evals, v: r.v, e, S });
-    return r.ok ? { P: e.P, v: r.v, cost: e.cost, forces: e.forces.F, version: pr.version } : { why: r.blocked?.join(', ') };
-  };
-  solve.ready = ready; return solve;
-}
-
-// Browser: the same body as the game? Random stances of a real situation: torso against stance.js bodyAt, ends of the limbs against rig.js, angles against
-// anatomy.js solveLeg / solveArm with the same knee / elbow
-export async function inGame(n = 3, count = 200) {
-  const K = await import('./catalog.js'), THREE = await import('three'), { situationOf, bodyAt } = await import('../src/stance.js'), rig = await import('../src/rig.js');
-  const w = {}, vec = (p) => new THREE.Vector3(...p), axes = (A) => ({ r: vec(A.r), u: vec(A.u), f: vec(A.f) }), gap = (a, b) => len(sub(a, [b.x, b.y, b.z]));
-  let poses = 0, S = null;
-  await K.compare(n, { port: null, solver: (cs, role, { c }) => {
-    if (role !== 'rest') return { why: 'test' };
-    S = situationOf(c); const pr = makeProblem(S), R = makeRng(2), F = c.standF;
-    for (let k = 0; k < count; k++) {
-      const v = pr.start(R), P = stancePose(S, v); if (P.miss) continue;
-      poses++;
-      const b = bodyAt(c.torsoModel, new THREE.Vector3(P.xy[0], P.xy[1], v[2]), [P.xy[0], P.xy[1], ...v.slice(2, 9)], F);
-      for (const [k2, a] of [['chest', P.chestPt], ['head', P.head], ['X', P.X]]) top(w, 'torso m', gap(a, b[k2]));
-      for (const n2 of ['lh', 'rh']) top(w, 'torso m', gap(P.sh[n2], b.sh[n2]));
-      for (const n2 of ['lf', 'rf']) top(w, 'torso m', gap(P.hip[n2], b.hip[n2]));
-      for (const n2 of LIMBS) {
-        const l = c.limbs[n2].hold; if (!l) continue;
-        const hand = n2[1] === 'h', [l1, l2] = c.seg[n2], end = hand ? P.wr[n2] : P.an[n2], root = hand ? P.sh[n2] : P.hip[n2];
-        const mid = hand ? P.el[n2] : P.kn[n2]; if (len(sub(mid, lerpAt(root, end, mid))) < 0.021) continue; // (a straight or fully folded limb is solved another way there)
-        const dir = vec(norm(sub(hand ? P.el[n2] : P.kn[n2], lerpAt(root, end, hand ? P.el[n2] : P.kn[n2])))), g = rig.gripDirs(l, SIDES[n2], l.frame);
-        const sol = hand ? c.anat.solveArm(n2, vec(root), vec(end), g.fingers, g.thumb, { l1, l2, dirs: [dir], all: true, T: axes(P.chest) })[0]
-          : c.anat.solveLeg(n2, vec(root), vec(end), vec(sub(P.toe[n2], P.an[n2])), { l1, l2, dirs: [dir], all: true, P: axes(P.pelvis) })[0];
-        for (const q of hand ? ['behind', 'elev', 'cross', 'rot', 'eflex'] : ['flex', 'abd', 'rot', 'kflex']) top(w, `${hand ? 'arm' : 'leg'} ${q} °`, wrap(sol.angles[q] - P.ang[n2][q]));
-        if (!hand) top(w, 'leg shin + foot turn °', wrap(c.anat.twist(vec(norm(sub(P.toe[n2], P.an[n2]))), sol.refS, sol.medS) - c.anat.zero[n2].krot - c.anat.zero[n2].fyaw - P.ang[n2].yaw));
-      }
-    }
-    return { why: 'test' };
-  } });
-  return { poses, w, S };
-}
-// Browser: forbidden poses on a wall with edges (corner, volume), with the hall's own shape
-export async function brokenInGame(n = 16, count = 1500) {
-  const K = await import('./catalog.js'), { situationOf } = await import('../src/stance.js'), { wall } = await import('../src/wallShape.js'), THREE = await import('three');
-  let r = null;
-  await K.compare(n, { port: null, solver: (cs, role, { c }) => {
-    if (role === 'rest') {
-      const shape = wall.shape, S = situationOf(c), T = { ...S, wall: { dist: (p) => shape.dist(new THREE.Vector3(p.x, p.y, p.z)), depth: (...a) => shape.depth(...a) } }, pr = makeProblem(T), R = makeRng(1);
-      r = brokenTest(Array.from({ length: 40 }, () => ({ S: T, role, v: pr.start(R) })), count);
-    }
-    return { why: 'test' };
-  } });
-  return r;
-}
-const lerpAt = (a, b, p) => { const ab = sub(b, a); return add(a, mul(ab, dot(sub(p, a), ab) / dot(ab, ab))); };
 
 export async function prototypeParts() {
   try { const { pathToFileURL } = await import('node:url'), part = (f) => import(pathToFileURL(`${process.env.CLIMB_PROTO}/${f}`).href); return { L: await part('lib.mjs'), ...(await part('b.mjs')), ...(await part('c.mjs')) }; } catch (e) { console.log(String(e)); return null; }

@@ -27,11 +27,11 @@ import * as THREE from '../three.js';
 
 // Thickness of the band of blocks behind a panel (m). Only the back of the band is not a real surface (the meshes are solid
 // further back). Inside the wall the depth is exact down to BAND / 2 (deeper, the middle of the band is nearer to its back
-// than to the front): 50 cm, far beyond anything the body does (the safety net keeps it at ≤ SAFE). The limit upwards is the
+// than to the front): 50 cm, far beyond anything the body does. The limit upwards is the
 // shortest segment (S3/S4: 0.4 m vertical at the bottom) – the pieces must stay convex (checked in makeBlock).
 export const BAND = 1;
 // Bisection along a segment stops when the interval is smaller than this (m along the segment): far below every margin in
-// the body (TOUCH = 1 cm, SAFE = 5 mm).
+// the body (TOUCH = 1 cm).
 const SEG_EPS = 1e-7;
 const GOLD = (Math.sqrt(5) - 1) / 2;
 

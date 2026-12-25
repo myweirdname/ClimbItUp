@@ -1,7 +1,7 @@
 // Does the picture stay what was computed, however long she stands still? drawPose() (src/poseRig.js) is called every frame and turns the character on from the frame before: a rounding error that
 // grows tears the body apart after some seconds. Draws a stance many times, with the pelvis turned more and more, and measures how far the drawn joints are from the computed ones.
 // Whether an error of the last decimal grows by itself is chance (at some angles it happens to be exactly zero); so every row starts with the same tiny error, NUDGE.
-//   Browser (?wall=hall&problem=vert-1&body=new):   T = await import('/tools/drawTest.js'); await T.run()      → { ok, red, rows } · a second or two
+//   Browser (?wall=hall&problem=vert-1):   T = await import('/tools/drawTest.js'); await T.run()      → { ok, red, rows } · a second or two
 //   T.run(module): the same with another poseRig.js
 import * as THREE from 'three';
 import * as now from '../src/poseRig.js';

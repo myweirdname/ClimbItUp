@@ -61,8 +61,8 @@ export const HALL_DEF = {
       start: 'a b c d', beta: 'rf:e lh:f rh:g lf:h rf:i lh:j' },
     // ---------- S2 vertical (anchor: like the natural wall) ----------
     { id: 'vert-1', sectionId: 'S2', displayName: 'Ladder', colorId: 0xe8483b,
-      goalText: 'anchor: same behaviour as the natural wall',
-      // (deliberately small moves, feet first: this problem must also be allowed by the current rules – check)
+      goalText: 'straight up, hands and feet in turn',
+      // (deliberately small moves, feet first: an easy problem to begin with)
       holdCount: { a: [-0.22, 1.85, 'jug'], b: [0.22, 1.85, 'jug'], c: [-0.2, 0.45, 'edge'], d: [0.2, 0.45, 'edge'],
         e: [0.2, 0.8, 'edge'], g: [-0.22, 0.85, 'edge'], f: [-0.2, 2.15, 'jug'], h: [0.22, 2.3, 'edge'],
         i: [0.2, 1.2, 'edge'], l: [-0.22, 1.25, 'edge'], j: [-0.15, 2.6, 'jug'], k: [0.15, 2.95, 'jug'] },

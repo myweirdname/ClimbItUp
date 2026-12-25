@@ -1,4 +1,4 @@
-// Step 1, part 2: tests of src/plannedClimber.js in the page of the game (?wall=hall&problem=vert-1&body=new).
+// Step 1, part 2: tests of src/plannedClimber.js in the page of the game (?wall=hall&problem=vert-1).
 //
 //   const T = await import('./tools/plannedTest.js');
 //   T.all()                          everything below → { ok, red: [...], … }
@@ -8,11 +8,11 @@
 //   await T.clicks()                 clicking and resetting during a move and while she thinks (with a pretended stance service)
 //   await T.strip({ port })          film strip of the whole climb → <name>.png
 import * as THREE from 'three';
-import * as K from './catalog.js';
+import { drawnJoints, jointDiff } from './drawnPose.js';
 import { bodySegments, penetration, wp } from '../src/rig.js';
 import { shoePoints } from '../src/stancePose.js';
 import { wall as shape } from '../src/wallShape.js';
-import { LIMBS } from '../src/rules.js';
+import { LIMBS } from '../src/limbNames.js';
 import { makeSituation, pathSituations } from '../src/situation.js';
 import { makeProblem, COST_VERSION } from '../src/stanceCost.js';
 import { makeMove } from '../src/movePath.js';
@@ -23,7 +23,10 @@ import { tally } from './limbTest.js';
 // [allowed]: wall and mat 0 · hold 1.5 cm (HOLD_HIT, stanceCost.js) · joints 0 · model against the computed pose 1 mm · hand and foot on their hold 5 mm · speed of a joint 5 m/s (a reach
 // of 1.2 m in 0.47 s with a minimum-jerk curve: top speed about twice the mean) · jump: a joint in one frame faster than in the frame before AND the frame after, 1 m/s = 1.7 cm [assumption]
 export const LIMITS = { wall: 0.01, mat: 0.01, hold: 1.5, joint: 0.01, mm: 1, contact: 5, speed: 5, jump: JUMP };
-const RATE = 60, still = { x: 0, y: 0 }, game = () => window.game, r2 = (x) => Math.round(100 * x) / 100;
+const RATE = 60, still = { x: 0, y: 0 }, r2 = (x) => Math.round(100 * x) / 100;
+// tested on: the game of the page, or a climber of its own that no picture loop moves on (tools/regress.js): { climber, wall }
+let own = null; export const testOn = (g) => { own = g; };
+const game = () => own || window.game;
 const tidy = (x) => Math.round(x * 1e9) / 1e9; // m: drawing the same stance again gives the same places up to rounding (1e-16, and it does not grow)
 const joints = (c) => ['lh', 'rh', 'lf', 'rf'].flatMap((n) => c.B[n].slice(0, 3).map(wp)).concat([wp(c.B.hips), wp(c.B.head)]);
 const state = (c) => JSON.stringify([c.phase, c.rest?.key, LIMBS.map((n) => c.limbs[n].hold?.id ?? null), joints(c).map((p) => p.toArray().map(tidy))]);
@@ -31,7 +34,7 @@ const betaOf = () => game().wall.betaFor();
 
 // one frame as it is drawn: cm in the wall, the crash pad and holds, joints past their range (°), mm
 export function measure(c) {
-  const out = { wall: 0, mat: 0, hold: 0, joint: 0, contact: 0, mm: K.jointDiff(c.pose0, K.capturePose(c)).mm }, m = c.move, put = (k, x, at) => { if (x > out[k]) { out[k] = x; out[k + 'At'] = at; } };
+  const out = { wall: 0, mat: 0, hold: 0, joint: 0, contact: 0, mm: jointDiff(c.pose0, drawnJoints(c)).mm }, m = c.move, put = (k, x, at) => { if (x > out[k]) { out[k] = x; out[k + 'At'] = at; } };
   for (const [name, a, b, r, limb] of bodySegments(c.B)) {
     const own = limb ? (m && limb === m.limb ? [m.holds[limb], m.hold] : [c.limbs[limb].hold]) : null, p = penetration(a, b, r, c.wallHolds, own);
     put('wall', 100 * p.wall, name); put('hold', 100 * p.hold, name); put('mat', 100 * (c.floor - Math.min(a.y, b.y) + (Array.isArray(r) ? Math.max(...r) : r)), name);
@@ -43,7 +46,7 @@ export function measure(c) {
 }
 
 // a joint that is faster in one frame than in the frame before AND after it, on the drawn model (the same measure as in the path search: suddenStep)
-function jumpOf(c) {
+export function jumpOf(c) {
   const m = c.move, t0 = m.t, out = suddenStep((t) => { m.t = t; c.draw(); c.updateDerivedRig(1); return joints(c).map((p) => p.toArray()); }, m.end, JOINTS);
   m.t = t0; c.draw(); c.updateDerivedRig(1); return out;
 }

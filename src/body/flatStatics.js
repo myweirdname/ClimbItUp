@@ -1,6 +1,6 @@
 // Fast static equilibrium of a climbing pose (step 1): the same problem as statics.js – same equilibrium, friction pyramids,
 // hand caps, joint axes and cost Σ(τ/τmax)² + Σ_hands(|f|/fref)² – solved over the contact forces only (3 per contact).
-// Pure arithmetic, no three.js (browser and Node). Used by the new body (?body=new); statics.js stays as the reference
+// Pure arithmetic, no three.js (browser and Node). statics.js stays as the reference
 // (tools/fastStaticsTest.js compares the two).
 //
 // Why it is faster: statics.js carries two unknowns per joint axis through the whole QP. Here the joint moments are written as

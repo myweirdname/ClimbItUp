@@ -17,8 +17,7 @@ export const HOLD_TYPES = {
 export const HOLD_RADIUS = { jug: 0.07, edge: 0.065, crimp: 0.04, sloper: 0.08, top: 0.06 };
 
 // Where the wrist (hand) or ankle (foot) goes when they are on a hold: the fingers hook over the top,
-// the toes stand on the top. One definition for the game rules and the visible body (rig.js),
-// otherwise the planner thinks an arm is straight while the character has to bend it.
+// the toes stand on the top. One definition for the move rules, the stance search and the drawn body (rig.js).
 export const GRIP = {
   hand: { below: 0.075, out: 0.04 }, // wrist 7.5 cm below the top, 4 cm in front of the hold
   foot: { above: 0.08, out: 0.1 },   // ankle 8 cm above the top, 10 cm in front of the hold
@@ -41,7 +40,7 @@ export function gripWorld(hold, hand) {
 
 // Matching (two hands or feet on one hold): each its own half, a quarter of the width of the hold next to the
 // centre (at least 4.5 cm) – like sideX in rig.js with the bounding box of the (tilted) hold. Width from the shape
-// in wall.js: jug/sloper = flattened sphere (half axes a × b), edge/crimp/top = bar (w × h). rot = rotation of the hold about
+// in holdShapes.js: jug/sloper = flattened sphere (half axes a × b), edge/crimp/top = bar (w × h). rot = rotation of the hold about
 // its normal (holdRot: natural wall mesh.rotation.z, hall hold.rot = holdTurn).
 export const holdRot = (hold) => hold.rot ?? hold.mesh?.rotation.z ?? 0;
 const SHAPE = { jug: [0.09375, 0.0525, 1], sloper: [0.12, 0.055, 1], edge: [0.08, 0.0175, 0], crimp: [0.045, 0.011, 0], top: [0.25, 0.04, 0] };
@@ -52,4 +51,3 @@ export function shareOffset(type, rot = 0) {
 }
 
 export const TOP_Y = 12.15;   // height of the top hold
-export const X_LIMIT = 1.75;  // holds stay within the wall (|x|)

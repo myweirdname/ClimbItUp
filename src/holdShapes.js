@@ -1,7 +1,7 @@
-// Mesh of each hold type, and how far it sticks out. Used by the natural wall (wall.js) and the test hall (hall/hall.js).
+// Mesh of each hold type, and how far it sticks out. Used by the natural wall (rockWall.js) and the test hall (hall/hall.js).
 import * as THREE from 'three';
 
-export function holdGeometry(type) { // (also used by the test hall, src/hall/hall.js)
+export function holdGeometry(type) {
   switch (type) {
     case 'jug': {
       const g = new THREE.SphereGeometry(0.075, 14, 10);

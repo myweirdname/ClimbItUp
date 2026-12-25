@@ -1,4 +1,4 @@
-// Step 1, building step 3: the MOVE RULES for the new body. Is this move possible, and if not, what does the player read? Used by the new body (?body=new).
+// Step 1, building step 3: the MOVE RULES for the new body. Is this move possible, and if not, what does the player read?
 //
 //   rules = new MoveRules({ body, grips, frame, floor, service, passive })   body, grips, frame: situation.js · service: stanceService.js
 //   on = { lh, rh, lf, rf: holdId | null } · a move = (limb, holdId), holdId null = let go

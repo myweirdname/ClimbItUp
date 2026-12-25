@@ -5,7 +5,7 @@
 //   node tools/moveRulesTest.js table <situations.json> <out folder> [workers] [minutes]
 //        96 random moves from the stances #1, #3, #5 and #7: the length rule against what the body can really do (the full search of the stance
 //        service; hours). Every answer is saved: run it again with the same folder to go on. The result is <out>/table.txt, also while it runs.
-//   situations.json = what K.situations() of tools/catalog.js writes
+//   situations.json = a saved input, not in the repository: the situations of 24 stances in the hall
 const NODE = typeof process !== 'undefined' && !!process.versions?.node;
 if (NODE) {
   const { registerHooks } = await import('node:module'), fs = await import('node:fs');

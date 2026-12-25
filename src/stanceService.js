@@ -1,4 +1,4 @@
-// Step 1, building step 2: the STANCE SERVICE. Computes stances and paths in the background and keeps the answers. Used by the new body (?body=new).
+// Step 1, building step 2: the STANCE SERVICE. Computes stances and paths in the background and keeps the answers.
 //
 //   svc = new StanceService({ wall: wallData(shape, wallKey(shape)), workers, saved })
 //   svc.ready                    Promise: saved answers and workers are there (asking before that is allowed, computing waits for it)
@@ -147,7 +147,7 @@ export class StanceService {
   #leadPlan(e, run) {
     this.leading ||= new Map(); // job id → { e, run, ok, no }
     if (!this.lead) {
-      const url = new URL('./planWorker.js', import.meta.url), clothing = new URLSearchParams(globalThis.location?.search || '').get('clothing'); if (clothing !== null) url.searchParams.set('clothing', clothing); if (this.jobsUrl) url.searchParams.set('jobs', this.jobsUrl);
+      const url = new URL('./planWorker.js', import.meta.url); if (this.jobsUrl) url.searchParams.set('jobs', this.jobsUrl);
       const w = this.lead = new Worker(url, { type: 'module' }), wait = []; w.send = (m) => wait.push(m); // (what is sent before it listens would be lost)
       w.onmessage = ({ data: m }) => {
         if (m.ready) { w.send = (x) => w.postMessage(x); w.send({ type: 'wall', wall: this.wall }); for (const x of wait.splice(0)) w.send(x); return; }
@@ -181,8 +181,7 @@ export class StanceService {
     slot.ready = new Promise((ok) => { started = ok; });
     const make = () => {
       slot.up = false; slot.sent.clear(); slot.heard = performance.now();
-      const url = new URL('./stanceWorker.js', import.meta.url), clothing = new URLSearchParams(globalThis.location?.search || '').get('clothing');
-      if (clothing !== null) url.searchParams.set('clothing', clothing);
+      const url = new URL('./stanceWorker.js', import.meta.url);
       if (this.jobsUrl) url.searchParams.set('jobs', this.jobsUrl);
       if (this.beat) url.searchParams.set('beat', this.beat);
       const mine = w = this.spawn ? this.spawn(url) : new Worker(url, { type: 'module' });

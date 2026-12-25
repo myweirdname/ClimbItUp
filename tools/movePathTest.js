@@ -10,8 +10,8 @@
 //     smoothness  how even the movement is: speeds and speed changes of every joint
 //     knee      one knee in steps of 1/30 s
 //     show      a path in numbers, 12 moments
-//     export    per move and variant the cheapest of the saved paths, with the time of every frame → paths.json, for tools/moveSheet.js
-// <folder> holds 1-moves.json (written by M.moves() in tools/moveSheet.js).
+//     export    per move and variant the cheapest of the saved paths, with the time of every frame → paths.json
+// <folder> holds 1-moves.json (a saved input, not in the repository).
 import { registerHooks } from 'node:module';
 import fs from 'node:fs';
 

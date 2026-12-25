@@ -3,14 +3,12 @@
 // wallShape.js):
 //  - HOLD FRAME (per hold, hold.frame): o = point on the wall surface at the hold, n = normal (away from the wall), up =
 //    grip direction (where the edge points to: the fingers hook over it), side = sideways (up × n). Wrist/ankle
-//    (gripPoint), fingers/thumb, the foot variant, matching and the box of the hold live in it. No hold.frame = the world (natural wall).
-//  - STANCE FRAME (per climber, Climber.standF): o, u (sideways, ⊥ gravity), v (up along the wall), n (away from the wall).
-//    The game rules, the pose (pelvis: distance to the wall, rotation …), the arcs of hand/foot and the zero direction
-//    of knee/elbow are computed in it – with the same code as before, because in this frame the wall *is* "z = 0" again.
-// On the natural wall both are the world (ident): every conversion then takes the fast path (nothing to convert), so the
-// regression test stays bit-identical and the tilt test (tools/tiltTest.js) tests the other path.
-// A frame switch between two stances (kink, roof – from step c/e on) does not exist yet: the stance frame is chosen at reset and
-// then stays (pelvis target, arrows and pelvis curve live in it).
+//    (gripPoint), fingers/thumb, the foot, matching and the box of the hold live in it. No hold.frame = the world (natural wall).
+//  - STANCE FRAME (per climber, ClimberState.standF): o, u (sideways, ⊥ gravity), v (up along the wall), n (away from the wall).
+//    The numbers of a stance (pelvis: place, distance to the wall, rotation …) and the zero direction of knee/elbow live in it:
+//    in this frame the wall *is* "z = 0" again.
+// On the natural wall both are the world (ident): every conversion then takes the fast path (nothing to convert).
+// The stance frame is chosen at reset and then stays; there is no switch to another frame on the way (kink, roof).
 import * as THREE from 'three';
 import { wall, env } from './wallShape.js';
 
@@ -49,8 +47,6 @@ export class Frame {
     const { x, y, z } = this, a = d.x, b = d.y, c = d.z;
     return out.set(a * x.x + b * x.y + c * x.z, a * y.x + b * y.y + c * y.z, a * z.x + b * z.y + c * z.z);
   }
-  // an array of frame coordinates (x, y, z) to the world, e.g. the pelvis [x, y, z, …] of stance.js
-  arrToWorld(a, out = new THREE.Vector3()) { return this.toWorld(out.set(a[0], a[1], a[2]), out); }
 }
 
 // The world as a frame (natural wall)
@@ -66,7 +62,7 @@ export function panelHoldFrame(o, U, V, N, grabAngle = 0) {
   return new Frame(o, side, up, N);
 }
 
-// Gravity seen from a stance frame F (hall step b0): `pitch` = the pelvis pitch (rad, + = upper body back, as PAR in stance.js)
+// Gravity seen from a stance frame F (hall step b0): `pitch` = the pelvis pitch (rad, + = upper body back, as in stancePose.js)
 // at which the body is upright with respect to gravity (slab 15° → +15°, overhang 20° → −20°), and hy, hz = the horizontal
 // direction away from the wall (⊥ gravity, in the plane of v and n) as components along v and n: a point at height y (along v) and
 // distance d from the wall is d·hz + (y − y_feet)·hy horizontally in front of the feet (the feet stand on the wall, z = 0).
@@ -79,7 +75,7 @@ export function gravityIn(F, g = env.g) {
 
 // Stance frame around the contact points `points` (world): n = wall normal at the wall point closest to their centre, u = sideways
 // (horizontal: ⊥ gravity and ⊥ n), v = n × u (up along the wall), o = point of that tangent plane closest to the
-// origin of the world (so heights in the frame stay comparable with the world: the rules know a floor). Natural
+// origin of the world (so heights in the frame stay comparable with the world: there is a floor). Natural
 // wall: exactly the world (IDENT). Under a roof (n ∥ gravity) "sideways" is undefined: then world x (step e: along the lip).
 export function standFrame(points, g = env.g) {
   const m = new THREE.Vector3();

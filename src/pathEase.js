@@ -1,4 +1,4 @@
-// Step 1: takes the snaps out of a finished path, after the search. Used by the new body (?body=new).
+// Step 1: takes the snaps out of a finished path, after the search.
 //
 //   easePath(move, E, { sigma }) → { list, sigma } · E = clocked frames (movePath.js clock); list = the same movement as poses at a fixed rate: [{ phase, u, v, t }], both sides of a phase border present
 //

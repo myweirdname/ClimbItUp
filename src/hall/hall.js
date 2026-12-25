@@ -7,18 +7,18 @@ import { hallBlocks, unionShape } from './hallShape.js';
 
 /*
  * Building the test hall from the data of layout.js: panels, volumes, holds (in the frame of their panel), crash pads,
- * signs. Returns a "wall" object with the same shape as createWall (wall.js): { holds, routes, start, top, startFor,
- * betaFor, … } + the hall things (problems, setProblem, sections).
+ * signs. Returns a "wall" object with the same shape as fixedWall.js: { holds, top, startFor, … } + the hall things
+ * (problems, setProblem, sections, betaFor).
  *
  * Step a2: the hall also has its SHAPE for the body (`hall.shape`, hallShape.js: union of convex blocks built from the same
- * data as the meshes); main.js / the regression test switch to it with wall.use(hall.shape) (wallShape.js). Holds have their
+ * data as the meshes); main.js switches to it with wall.use(hall.shape) (wallShape.js). Holds have their
  * hold frame (frame.js) and `hold.hallInfo`.
  *
  * Rock texture: "Rock Face" from Poly Haven (Greg Zaal, Dario Barresi), licence CC0 (public domain),
  * https://polyhaven.com/a/rock_face – scaled down to 512 px (assets/textures/rock_face_*_512.jpg). Looks only.
  */
 
-const LINK_COLOR = 0x9a948c; // grey: hold that belongs to no problem (as on the natural wall, wall.js)
+const LINK_COLOR = 0x9a948c; // grey: hold that belongs to no problem
 const UP = new THREE.Vector3(0, 1, 0);
 const v3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const DEG = Math.PI / 180;
@@ -226,8 +226,7 @@ function parseProblem(p) {
 }
 
 // ---------- The hall ----------
-// links: also the grey linking holds (layout.js). Only for the new body: the old one would climb some problems differently or touch them on its way
-export function createHall(scene, { links = false } = {}) {
+export function createHall(scene) {
   const group = new THREE.Group();
   scene.add(group);
   const M = rockMaterials();
@@ -335,7 +334,7 @@ export function createHall(scene, { links = false } = {}) {
     });
   }
   // linking holds: after all problem holds (their numbers are stored in saved moves), no random rotation
-  for (const link of links ? HALL_DEF.linkHolds : []) {
+  for (const link of HALL_DEF.linkHolds) {
     for (const [key, def] of Object.entries(link.holdCount)) addHold(byId[link.sectionId], `link/${key}`, def, LINK_COLOR, -1, 0);
   }
   // check: holds that touch each other (design error in the data)

@@ -1,7 +1,7 @@
 // Step 1, building step 2: tests of the stance service (src/stanceService.js).
 //
 //   Node:     node tools/stanceServiceTest.js                          the service itself, with toy jobs (seconds)
-//             node tools/stanceServiceTest.js real <situations.json> [3,7] [rest,R] [0,1,2]    real searches with that many workers (minutes; the file is written by K.situations(), tools/catalog.js).
+//             node tools/stanceServiceTest.js real <situations.json> [3,7] [rest,R] [0,1,2]    real searches with that many workers (minutes; the file is one of the saved inputs, not in the repository).
 //               Can be split: every line has a check number of the whole answer, equal numbers = exactly the same answer
 //             node tools/stanceServiceTest.js path <situations.json> 3 x [1,2]              the stances A, R, G, B of the next move and the path through them
 //   Browser:  T = await import('/tools/stanceServiceTest.js'); await T.run()      the same with toy jobs, plus the browser storage
@@ -207,8 +207,8 @@ export async function real({ workers = [0, 1, 2], problem = 'vert-1', passive = 
   const { jobs, wall } = await hallJobs(problem, passive), r = report(); await compare(r, wall, roles.map((k) => jobs[k]), workers); return r.done();
 }
 async function hallJobs(problem, passive) {
-  const { getHall, climberFor, FILES } = await import('./hallRow.js'), { wallData } = await service(), { bodyData, gripsOf, frameOfStart, makeSituation, moveSituations, wallKey } = await import('../src/situation.js'), { wall: shape } = await import('../src/wallShape.js');
-  const c = await climberFor(FILES[0]), H = getHall(), p = H.problems.find((q) => q.id === problem), before = shape.shape; shape.use(H.shape);
+  const { wallData } = await service(), { bodyData, gripsOf, frameOfStart, makeSituation, moveSituations, wallKey } = await import('../src/situation.js'), { wall: shape } = await import('../src/wallShape.js');
+  const { climber: c, wall: H } = window.game; await c.loading; if (!H.problems) throw new Error('open the page with ?wall=hall'); const p = H.problems.find((q) => q.id === problem), before = shape.shape; shape.use(H.shape);
   try {
     const body = bodyData(c), grips = gripsOf(H.holds, body.foot), on = Object.fromEntries(Object.entries(p.start).filter(([, h]) => h).map(([n, h]) => [n, h.id])), opts = { frame: frameOfStart(p.start), floor: H.floor };
     const [n, h] = p.beta[0], { R, G } = moveSituations(body, grips, on, { n, hold: h.id }, opts), job = (situation, role) => ({ kind: 'stance', situation, role, passive });

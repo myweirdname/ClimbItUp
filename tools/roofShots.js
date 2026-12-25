@@ -1,4 +1,4 @@
-// Pictures of computed stances on the model, two sides each (test helper, in the page ?wall=hall&body=new&ahead=0).
+// Pictures of computed stances on the model, two sides each (test helper, in the page ?wall=hall&ahead=0).
 //   const B = await import('./tools/roofShots.js');
 //   await B.shots([{ on, v, frame, label }], { name, port, cols })   one sheet: per stance from behind (she faces the wall) and from the side
 //   await B.film(list of { steps }, …)                               see below: the frames of moves, as sheets of moments

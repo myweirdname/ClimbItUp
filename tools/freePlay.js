@@ -1,4 +1,4 @@
-// Free climbing in the page of the game (?wall=hall&body=new&ahead=0&fresh=1): how long does she think, and is what is drawn right? Runs in the background, results grow in F.log.
+// Free climbing in the page of the game (?wall=hall&ahead=0&fresh=1): how long does she think, and is what is drawn right? Runs in the background, results grow in F.log.
 //
 //   const F = await import('/tools/freePlay.js');
 //   F.starts(['slab-1', …])                      per problem: is there a start, and how long did it take (all problems when nothing is given)

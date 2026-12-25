@@ -26,19 +26,13 @@
     <div class="panel stats">
       <div class="title"><span id="debugZone">ClimbItUp</span><button class="tbtn gear" id="gearBtn" title="Settings">⚙</button></div>
       <div id="settings">
-      <label class="charpick">Character <select id="char"></select></label>
       <label class="charpick">Wall <select id="wall"></select></label>
-      <label class="charpick" id="routePick">Route <select id="route"></select></label>
       <label class="charpick" id="problemPick" style="display:none">Problem <select id="problem"></select></label>
-      <label class="charpick" id="routeOnlyPick"><input type="checkbox" id="routeOnly" checked /> only holds of my route</label>
       </div>
       <div class="row hallrow" id="hallRow" style="display:none"><button id="betaBtn" title="Play the fixed moves of this problem">▶ play beta</button></div>
-      <div class="label">Stamina</div>
-      <div class="bar"><div id="stamina"></div></div>
       <div class="row"><span>Height</span><span id="height">0.0 m</span></div>
       <div class="row"><span>Best</span><span id="best">0.0 m</span></div>
       <div class="row"><span>Time</span><span id="time">0.0 s</span></div>
-      <div class="row"><span>Balance</span><span id="balance">–</span></div>
     </div>
 
     <div class="panel limbs">
@@ -52,13 +46,13 @@
       <div class="help-touch">
       <b>Tap</b> a hold → the best limb goes to it<br />
       <b>L/R hand, L/R foot</b> (top right) pick a limb yourself, then tap a hold<br />
-      <span class="arrows"><b>Arrows</b> (bottom right, press and hold) shift your body</span><br />
+      <span class="arrows"><b>Arrows</b> (bottom right): later, to shift your body</span><br />
       <b>Drag with one finger</b> rotate camera · <b>two fingers</b> zoom · <b>↺</b> restart
       </div>
       <div class="help-desk">
       <b>Click</b> a hold → the best limb goes to it<br />
       <b>Q E A D</b> pick a limb yourself (highlighted holds = reachable); a chosen foot on its own hold lets go<br />
-      <span class="arrows"><b>Arrow keys</b> shift your body (e.g. stand up on your feet)</span><br />
+      <span class="arrows"><b>Arrow keys</b>: later, to shift your body</span><br />
       <b>Right mouse</b> rotate camera · <b>scroll</b> zoom · <b>R</b> restart
       </div>
       <div class="legend" id="legend"></div>
@@ -67,10 +61,10 @@
 
     <!-- Touch buttons (only visible on phone/tablet: class "touch" on <html>) -->
     <div class="tpad" id="tpad">
-      <button class="tbtn" data-key="ArrowUp" style="grid-area: u">▲</button>
-      <button class="tbtn" data-key="ArrowLeft" style="grid-area: l">◀</button>
-      <button class="tbtn" data-key="ArrowRight" style="grid-area: r">▶</button>
-      <button class="tbtn" data-key="ArrowDown" style="grid-area: d">▼</button>
+      <button class="tbtn" disabled data-key="ArrowUp" style="grid-area: u">▲</button>
+      <button class="tbtn" disabled data-key="ArrowLeft" style="grid-area: l">◀</button>
+      <button class="tbtn" disabled data-key="ArrowRight" style="grid-area: r">▶</button>
+      <button class="tbtn" disabled data-key="ArrowDown" style="grid-area: d">▼</button>
     </div>
     <div class="tside">
       <button class="tbtn" id="resetBtn" title="Restart">↺</button>

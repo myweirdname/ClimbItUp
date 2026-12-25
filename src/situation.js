@@ -1,5 +1,5 @@
 // Step 1: a SITUATION = everything the stance cost (stanceCost.js) and the path search (movePath.js) need to know, as plain data: the body, the
-// limbs on their holds, the holds that can be in the way, the stance frame and the next move. Used by the new body (?body=new).
+// limbs on their holds, the holds that can be in the way, the stance frame and the next move. 
 //
 // It is made from the HOLDS only, never from where the body is now: the same holds give the same situation, however the climber got there. So a
 // computed stance can be stored under a key (situationKey) and computed anywhere (worker, Node, beforehand).
@@ -25,7 +25,7 @@ import { GRIP_AT } from './stancePose.js';
 
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 const arr = (v) => [v.x, v.y, v.z];
-// fingers on the hold = above the wrist, back towards the wall (GRIP.hand in holds.js: the wrist is placed from this point); as situationOf (stance.js)
+// fingers on the hold = above the wrist, back towards the wall (GRIP.hand in holds.js: the wrist is placed from this point)
 // THE HAND ON AN OVERHANG. A cut-in hold (INCUT, stanceCost.js) is cut in as far as the wall leans over: its edge stays level and it carries straight up. The fingers hang over that edge, so the hand
 // can turn about it, from flat along the wall to straight up. How far it does follows from the body: one free number per hand (stancePose.js HAND). lean = the largest turn (radians), from the shape of
 // the hold; it is only there when it is not 0: vertical wall, slab and holds that are not cut in (they run along the wall, and so does the hand) keep their situation and its key.
@@ -38,7 +38,7 @@ const PAD = 0.25; //  thickness of the body, radius of the largest hold and the 
 
 // ---- from the game (main thread) ----
 
-// The body as plain data (the same as situationOf in stance.js builds it). c = a loaded RigClimber.
+// The body as plain data. c = a climber with a loaded character (character.js).
 export function bodyData(c) {
   const M = c.torsoModel, local = (v) => [v.dot(M.r0), v.dot(M.u0), v.dot(M.f0)];
   const chest = M.seg.reduce((s, q) => s.add(q), M.seg[0].clone().set(0, 0, 0)), up = (o) => local(o.clone().add(chest));
@@ -62,7 +62,7 @@ export function gripsOf(holds, foot) {
       id: hold.id, type: hold.type, pos: arr(hold.pos), r: HOLD_RADIUS[hold.type], side: arr(F.side), up: arr(F.up), out: arr(F.n),
       hand: variants((side, shared) => arr(wristTarget(hold, side, shared))),
       foot: variants((side, shared) => {
-        const t = footTargets(hold, side, shared, 0, size);
+        const t = footTargets(hold, side, shared, size);
         return { ankle: arr(t.ankle), ball: arr(t.toe.clone().sub(t.ankle).setLength(foot).add(t.ankle)) };
       }),
     }];
@@ -71,7 +71,7 @@ export function gripsOf(holds, foot) {
 
 // The stance frame as plain data, from a frame.js Frame (e.g. climber.standF)
 export const frameData = (F) => ({ o: arr(F.o), u: arr(F.u), v: arr(F.v), n: arr(F.n) });
-// The stance frame a climber gets when starting on these holds (as Climber.reset). Uses the wall shape in use (wallShape.js wall.use).
+// The stance frame a climber gets when starting on these holds (as ClimberState.resetHolds). Uses the wall shape in use (wallShape.js wall.use).
 export const frameOfStart = (start) => frameData(standFrame(LIMBS.filter((n) => start[n]).map((n) => gripWorld(start[n], n[1] === 'h'))));
 
 // ---- pure: no three.js objects from here on ----

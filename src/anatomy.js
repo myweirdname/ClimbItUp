@@ -14,14 +14,12 @@
 //  - knee: the shin can only rotate once the knee is bent ("locked" when straight).
 //  - limits have two levels (see LIM): "norm" (average adult) and "extreme" (flexible people); they depend
 //    on each other (hip abduction/rotation on hip flexion, hip flexion on the knee, ankle on the knee, shoulder on the
-//    arm height). One function (bounds) supplies them to the solver (solveArm/solveLeg) and the pose audit (violations).
+//    arm height). One function (bounds) supplies them to the cost of a stance and to the check of a drawn pose (violations).
 //
-// Place in the chain: the yardstick of every step – the reachability map (reach.js, precomputed with solveArm/
-// solveLeg), the pose per stance (stance.js), the planned transition (body/transition.js) and the per-frame placement
-// (body/limbs.js, body/feet.js) use the same joint angles, limits and cost.
+// Place in the chain: the yardstick for joints – stanceCost.js, pathLimits.js and body/passive.js take their limits from it, poseRig.js sets the bones with it,
+// tools/plannedTest.js and tools/regress.js check the drawn body with violations().
 import * as THREE from './three.js';
 import { SIDE } from './util.js';
-import { env } from './wallShape.js';
 
 const D = 180 / Math.PI;
 
@@ -96,9 +94,6 @@ export const LIM = {
   spine: { flex: [45, 60], ext: [25, 35], lat: [25, 35], rot: [30, 40] }, // L&H; extreme ESTIMATE
   neck: { flex: [45, 60], ext: [45, 60], lat: [45, 55], rot: [60, 80] },  // AAOS; extreme ESTIMATE
 };
-// Flexibility per character (file → factor): 1 = norm (average adult), 2 = extreme, 0 = stiff
-// (norm − (extreme − norm)). If a character is missing: 1. Intended as an RPG attribute.
-export const FLEXIBILITY = {};
 const clamp01 = (t) => Math.min(1, Math.max(0, t));
 const lv = (p, L) => p[0] + (L - 1) * (p[1] - p[0]);
 const mix = (p, q, t) => [p[0] + (q[0] - p[0]) * clamp01(t), p[1] + (q[1] - p[1]) * clamp01(t)];
@@ -114,7 +109,7 @@ const pw = (x, knots) => {
 
 // Limits for a given pose (coupled). Returns per angle { x, hi: [name, [norm, extreme]], lo: [name, pair] }:
 // x > hi = too far on the high side, −x > lo = too far on the low side. part: 'arm' | 'leg' | 'spine' | 'neck'.
-// Used by violations() (pose audit) and the solver (via Anatomy.range): exactly the same limits.
+// Used by violations() and by range(): exactly the same limits.
 export function bounds(part, a) {
   if (part === 'leg') {
     const H = LIM.hip, K = LIM.knee, A = LIM.ankle;
@@ -157,8 +152,8 @@ export function bounds(part, a) {
   };
 }
 // How many degrees a limb pose lies beyond the EXTREME range (largest excess over the joints in `a`; angles
-// that are missing do not count). > TOL = "impossible" according to the pose audit (violations level 2). Independent of flexibility: the
-// extreme limit is the most a human can do. Used by the safety net (body/limbs.js wallSafe): it must never pick an impossible pose.
+// that are missing do not count). > TOL = "impossible" (violations level 2). Independent of flexibility: the
+// extreme limit is the most a human can do.
 export function beyond(part, a) {
   let m = 0;
   for (const b of Object.values(bounds(part, a))) {
@@ -168,78 +163,8 @@ export function beyond(part, a) {
   }
   return m;
 }
-const SWIVEL_STEPS = 36;   // elbow/knee positions that we try (every 10°)
-// Comfortable hip rotation: 20° external rotation (hips open). In ISB this means what was always intended: the
-// front of the thigh turned 20° outward (sitting: foot slightly inward). When standing, the old
-// (swing-twist) and the ISB measure coincide, so the number stays −20; in a frog position it used to mean up to ~40°
-// INTERNAL rotation (see analysis §1) – that was the skewed side of the old compass, not the intention.
-export const HIP_ROT_MID = -20;
-// A collision (knee/elbow into wall, torso or hold) costs more than a joint ~50° outside its normal range:
-// a flexible climber manages an extreme frog position, but everyone sees a knee going through the wall.
-const COLLIDE = 150;
-// Knee/elbow direction that the stance solver chose per stance (stance.js), as a target for the per-frame solver:
-// cost per (deviation / 90°)². Larger than the hysteresis of choose (0.3 + 10%), otherwise a knee stays stuck in the
-// pose of the previous move (lesson from step 2: the knee memory undid better choices per stance).
-export const WANT_W = 2;
-
-// Cost of a joint angle: 0 in the comfortable position (mid), rising gently towards the limits, steep beyond them.
-// Same idea as the "discomfort" function in posture prediction (Marler et al. 2005; Yang et al. 2004): angles
-// normalised to their range + a penalty term at/beyond the limit.
+// Degrees outside a range
 const excess = (x, lo, hi) => (x > hi ? x - hi : x < lo ? lo - x : 0);
-// Choice among the positions around the circle. A knee or elbow cannot turn through the wall (or a hold): if the
-// previous position is free, only positions reachable along a free path qualify. Hysteresis:
-// stay with the position closest to the previous one, unless another is clearly better (otherwise a
-// knee jumps back and forth between two about equally bad positions). `via` = where the joint is turning to now
-// (along the free path, at most 3 steps further), if that is not the shortest way.
-// maxHard (legs, with the stance solver): a knee also does not turn through positions far outside the
-// human range (e.g. "around the back" with the thigh twisted 130°) – it used to be only not through the wall. Relative:
-// more than maxHard degrees worse than the current position or the best achievable (with a high foot everything is outside).
-function choose(cands, prevAnt, maxHard = Infinity, keep = false) {
-  const N = cands.length;
-  let bi = 0;
-  for (let i = 1; i < N; i++) if (cands[i].cost < cands[bi].cost) bi = i;
-  if (!prevAnt) return cands[bi];
-  let ni = 0, na = Infinity;
-  // (keep = knee direction now: the closest knee itself, not the closest thigh front – that one turns with the pelvis)
-  for (let i = 0; i < N; i++) { const a = keep && keep.isVector3 && cands[i].dir ? cands[i].dir.angleTo(keep) : cands[i].ant.angleTo(prevAnt); if (a < na) { na = a; ni = i; } }
-  const near = cands[ni];
-  let lim = Infinity;
-  if (maxHard < Infinity) lim = Math.max(near.hard, Math.min(...cands.map((c) => c.hard))) + maxHard;
-  const pass = (c) => c.ok && !(c.hard > lim);
-  // keep (jam attempt, RigClimber.solveStanceNow): the knee stays on the side where it is now, even if that position is not free
-  // here – then with its cost (collision), so that the stance solver looks for a pelvis in which that side is free
-  if (!pass(near)) return keep || near.cost <= cands[bi].cost + 0.3 + 0.1 * cands[bi].cost ? near : cands[bi];
-  const walk = (step) => {
-    const out = [];
-    for (let k = 1; k < N; k++) { const i = (ni + step * k + N * k) % N; if (!pass(cands[i])) break; out.push(i); }
-    return out;
-  };
-  const fwd = walk(1), bwd = walk(-1);
-  // a large swing of knee/elbow costs extra (1 point per 90° along the path): only for a clear gain
-  const swing = (i) => (Math.min(fwd.includes(i) ? fwd.indexOf(i) + 1 : N, bwd.includes(i) ? bwd.indexOf(i) + 1 : N) * 4) / N;
-  bi = ni;
-  let bc = near.cost;
-  for (const i of [...fwd, ...bwd]) { const c = cands[i].cost + swing(i); if (c < bc) { bc = c; bi = i; } }
-  if (near.cost <= bc + 0.3 + 0.1 * bc) bi = ni;
-  const best = cands[bi];
-  if (bi === ni || fwd.length === N - 1) return best; // no collision on the way: shortest path
-  const path = fwd.includes(bi) ? fwd : bwd;
-  return { ...best, via: cands[path[Math.min(path.indexOf(bi), 2)]] };
-}
-const OUT_EPS = 1e-9; // degrees
-export function jointCost(x, lo, hi, mid = (lo + hi) / 2) {
-  mid = Math.min(Math.max(mid, lo), hi); // comfort position within the range (coupled limits can shrink)
-  const half = x >= mid ? hi - mid : mid - lo;
-  const u = (x - mid) / Math.max(half, 1);
-  let c = 0.3 * u * u;
-  const out = x > hi ? x - hi : x < lo ? lo - x : 0;
-  // per 10° too far: a lot more expensive. (Only from OUT_EPS on: an angle clamped or set to the limit is measured again and
-  // sometimes falls 1e-14° over the limit due to rounding – then the cost jumped +1 and rounding decided the choice; tilt test a1.)
-  if (out > OUT_EPS) c += 1 + 5 * (out / 10) ** 2;
-  return c;
-}
-// Only the penalty beyond the limit (same as in jointCost), for limits without a comfort position
-const outCost = (x, hi) => (x > hi ? 1 + 5 * ((x - hi) / 10) ** 2 : 0);
 const wq = (b) => b.getWorldQuaternion(new THREE.Quaternion());
 const wpos = (b) => b.getWorldPosition(new THREE.Vector3());
 const atan2D = (y, x) => Math.atan2(y, x) * D;
@@ -251,14 +176,12 @@ export const carry = (v, a, b) => v.clone().applyQuaternion(_q.setFromUnitVector
 // v perpendicular to axis (normalised)
 export const perp = (v, axis) => v.clone().addScaledVector(axis, -v.dot(axis)).normalize();
 const comb = (fr, v) => fr.r.clone().multiplyScalar(v.x).addScaledVector(fr.u, v.y).addScaledVector(fr.f, v.z);
-// desired direction of knee/elbow perpendicular to the line start→end (null if it lies almost along it)
-const wantOn = (w, axis) => { const v = w.clone().addScaledVector(axis, -w.dot(axis)); return v.lengthSq() > 1e-4 ? v.normalize() : null; };
 
 export class Anatomy {
   // Call while the skeleton is in the T-pose and the character faces the wall.
   constructor(character, B) {
     this.B = B;
-    this.chest = B.body[1][0];
+    this.chest = B.body[1];
     character.updateMatrixWorld(true);
     const cq = wq(character);
     // anatomical axes in the T-pose: right, up, forward (Mixamo faces +z, left = +x)
@@ -285,10 +208,10 @@ export class Anatomy {
     // at rest becomes the zero position.
     this.zero = null;
     this.zero = this.angles();
-    this.flexibility = 1; // flexibility (see FLEXIBILITY): the solver uses limits between norm (1) and extreme (2)
+    this.flexibility = 1; // 1 = norm (average adult), 2 = extreme: the range() a hand is kept in lies between them
   }
 
-  // Range [low, high] per angle for the solver, at this character's flexibility (same bounds as the pose audit)
+  // Range [low, high] per angle at this character's flexibility (same bounds as violations)
   range(part, a) {
     const b = bounds(part, a), L = this.flexibility, out = {};
     for (const [k, v] of Object.entries(b)) out[k] = [v.lo ? -lv(v.lo[1], L) : -Infinity, v.hi ? lv(v.hi[1], L) : Infinity];
@@ -427,156 +350,6 @@ export class Anatomy {
   }
 
   // ---------- Choosing elbow/knee within the human range ----------
-  // An arm/leg with a fixed start and end point can still rotate about the line start→end (the "swivel"): the elbow or
-  // knee lies somewhere on a circle. Every position on that circle means different joint angles (rotation in shoulder/
-  // hip, pronation, wrist, shin, ankle). We try SWIVEL_STEPS positions and pick the least uncomfortable one
-  // (cost function jointCost), without collision (clear) and without a large jump from the previous frame.
-  // Candidate points on the circle of the middle joint
-  circle(S, W, l1, l2) {
-    const axis = W.clone().sub(S);
-    const dist = Math.min(Math.max(axis.length(), Math.abs(l1 - l2) + 1e-3), l1 + l2 - 1e-3);
-    axis.normalize();
-    const along = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
-    const r = Math.sqrt(Math.max(l1 * l1 - along * along, 0));
-    const center = S.clone().addScaledVector(axis, along);
-    const end = S.clone().addScaledVector(axis, dist); // (reachable) end point
-    return { axis, r, center, end };
-  }
-
-  // Leg n: hip joint H, ankle target A, desired toe direction toe (from ankle to toes).
-  // Returns { dir (knee position, perpendicular to hip→ankle; null for a straight leg), ant (front of the thigh),
-  // toe (toe direction within the range), krot (shin rotation), cost, ok (free), hard (degrees outside the range), via }.
-  solveLeg(n, H, A, toe, { l1, l2, clear, prev, prevAnt, P = this.axes(this.B.hips), steps = SWIVEL_STEPS, want, wantW = WANT_W, pathHard, all = false, dirs = null, soft = false, keep = false }) {
-    const s = SIDE[n];
-    const c = this.circle(H, A, l1, l2);
-    const wantP = want && wantOn(want, c.axis);
-    // Straight leg: the knee is fixed, but the thigh can still rotate about its axis (hip rotation) – then we choose
-    // that rotation (front of the thigh = candidate direction) instead of a knee position.
-    const straight = c.r < 0.02;
-    const u1 = perp(P.f, c.axis), u2 = new THREE.Vector3().crossVectors(c.axis, u1);
-    const z = this.zero[n];
-    const zeroD = z.dorsi;
-    const kz = z.krot, fz = z.fyaw; // zero position of shin/foot (as angles() measures it)
-    const FY = lv(LIM.ankle.yaw, this.flexibility);
-    const cands = [];
-    // dirs (step 5, planned transition): only these knee directions (world, projected perpendicular to hip→ankle) instead of the
-    // positions around the circle; for a straight leg = front of the thigh
-    for (let i = 0; i < (dirs ? dirs.length : steps); i++) {
-      const ph = (2 * Math.PI * i) / steps;
-      const dir = dirs ? wantOn(dirs[i], c.axis) || u1.clone() : u1.clone().multiplyScalar(Math.cos(ph)).addScaledVector(u2, Math.sin(ph));
-      const K = c.center.clone().addScaledVector(dir, straight ? 0 : c.r);
-      const d = K.clone().sub(H).normalize(), sd = straight ? d.clone() : c.end.clone().sub(K).normalize();
-      // front of the thigh: the shin bends backward (straight: the candidate direction itself)
-      const at = straight ? perp(dir, d) : perp(sd, d).negate();
-      // hip angles: ISB with zero position, exactly as angles()
-      const hp = this.hipAngles(n, P, d, at), flex = hp.flex, abd = hp.abd, rot = hp.rot - z.rot;
-      const kflex = acosD(d.dot(sd)), kr = kflex / D;
-      const R = this.range('leg', { flex, abd, rot, kflex }); // coupled limits (same as the pose audit)
-      const refS = perp(at.clone().multiplyScalar(Math.cos(kr)).addScaledVector(d, Math.sin(kr)), sd);
-      const medS = new THREE.Vector3().crossVectors(sd, refS).multiplyScalar(-s);
-      // Foot: as close as possible to the desired toe direction, within what shin (knee rotation) and foot allow
-      const t = perp(toe, sd);
-      const yawWant = this.twist(t, refS, medS);
-      const krot = kz + Math.max(R.krot[0], Math.min(R.krot[1], yawWant - kz)); // (raw, the way placeLeg sets it)
-      const yaw = Math.max(krot + fz - FY, Math.min(krot + fz + FY, yawWant));
-      const y = yaw / D;
-      const tYaw = refS.clone().multiplyScalar(Math.cos(y)).addScaledVector(medS, Math.sin(y));
-      // toe in the plane (shin, tYaw) with the desired pitch, within dorsal/plantar
-      const pitchWant = atan2D(toe.dot(tYaw), toe.dot(sd));
-      const pitch = Math.max(zeroD + R.dorsi[0], Math.min(zeroD + R.dorsi[1], pitchWant));
-      const pr = pitch / D;
-      const toeOut = sd.clone().multiplyScalar(Math.cos(pr)).addScaledVector(tYaw, Math.sin(pr)).normalize();
-      let cost = jointCost(flex, R.flex[0], R.flex[1], 50) + jointCost(abd, R.abd[0], R.abd[1], 10) +
-        // comfort position turned slightly outward: on a vertical wall a climber keeps the hips open (knees
-        // outward); knee inward (drop knee) goes with a body turned sideways
-        jointCost(rot, R.rot[0], R.rot[1], HIP_ROT_MID) + jointCost(kflex, 0, R.kflex[1], 60) +
-        jointCost(krot - kz, R.krot[0], R.krot[1], 0) +
-        0.6 * (toeOut.angleTo(toe) / (Math.PI / 4)) ** 2; // foot deviates from the desired pose
-      const ok = !clear || clear(K);
-      if (!ok) cost += COLLIDE;
-      if (!straight && prev) cost += 0.4 * (dir.angleTo(prev) / (Math.PI / 2)) ** 2; // preferably no big switch
-      if (prevAnt) cost += 0.4 * (at.angleTo(prevAnt) / (Math.PI / 2)) ** 2;
-      if (wantP) cost += wantW * (dir.angleTo(wantP) / (Math.PI / 2)) ** 2; // position that the solver chose per stance
-      // how many degrees in total outside the range (hip + knee): > 0 = this hip position allows no human pose
-      const hard = excess(flex, R.flex[0], R.flex[1]) + excess(abd, R.abd[0], R.abd[1]) +
-        excess(rot, R.rot[0], R.rot[1]) + excess(kflex, 0, R.kflex[1]);
-      // (sd, refS, medS: shin without rotation, so that the foot choice can recompute the real ankle angles)
-      cands.push({ dir: straight ? null : dir, ant: at, toe: toeOut, krot, cost, ok, hard, angles: { flex, abd, rot, kflex }, sd, refS, medS });
-    }
-    // all: all positions (reachability map, reach.js); soft (step 5): the previous position only as a cost (above), not as
-    // a hard rule "only along a free path from the current knee" – that transition is then planned separately (planKeys)
-    return all ? cands : choose(cands, soft ? null : prevAnt, pathHard, keep);
-  }
-
-  // Arm n: shoulder joint S, wrist target W, desired finger direction and thumb side of the hand (grip).
-  // Returns { dir (elbow position; null for a straight arm), ant (front of the upper arm), fingers, thumb (hand pose within
-  // wrist/forearm range), cost, ok, angles, via }.
-  solveArm(n, S, W, fingers, thumb, { l1, l2, clear, prev, prevAnt, down = 0.3, T = this.axes(this.chest), steps = SWIVEL_STEPS, want, wantW = WANT_W, all = false, dirs = null, prevPro = null }) {
-    const s = SIDE[n];
-    const c = this.circle(S, W, l1, l2);
-    const wantP = want && wantOn(want, c.axis);
-    const straight = c.r < 0.02; // straight arm: we choose the rotation of the upper arm (see solveLeg)
-    // if the arm does not reach the hold, that costs a lot (counts when choosing the body's rotation)
-    const short = Math.max(0, S.distanceTo(W) - (l1 + l2));
-    const shortCost = short > 0 ? 2 + 40 * (short / 0.1) ** 2 : 0;
-    const u1 = perp(env.g, c.axis); // G: samples start at "elbow down" (gravity; natural wall (0, −1, 0))
-    if (!isFinite(u1.x)) u1.copy(perp(T.f, c.axis));
-    const u2 = new THREE.Vector3().crossVectors(c.axis, u1);
-    const hb = comb(T, this.rest[n]).normalize();
-    const z = this.zero[n];
-    const Lat = T.r.clone().multiplyScalar(s);
-    const cands = [];
-    // dirs (step 5): only these elbow directions (world); for a straight arm = front of the upper arm
-    for (let i = 0; i < (dirs ? dirs.length : steps); i++) {
-      const ph = (2 * Math.PI * i) / steps;
-      const dir = dirs ? wantOn(dirs[i], c.axis) || u1.clone() : u1.clone().multiplyScalar(Math.cos(ph)).addScaledVector(u2, Math.sin(ph));
-      const E = c.center.clone().addScaledVector(dir, straight ? 0 : c.r);
-      const h = E.clone().sub(S).normalize(), a = straight ? h.clone() : c.end.clone().sub(E).normalize();
-      const behind = asinD(-h.dot(T.f)), elev = acosD(-h.dot(T.u)), cross = asinD(-h.dot(Lat));
-      const ab = straight ? perp(dir, h) : perp(a, h); // the forearm bends towards the front of the upper arm
-      // shoulder rotation as angles() measures it: swing-twist from the T-pose, minus the zero position of this model
-      const rot = this.twist(ab, carry(T.f, hb, h), carry(T.u, hb, h)) - z.rot;
-      const eflex = acosD(h.dot(a)), fr = eflex / D;
-      const R = this.range('arm', { rot, behind, elev, cross, eflex }); // coupled to the arm height
-      const thumbRef = perp(ab.clone().multiplyScalar(Math.cos(fr)).addScaledVector(h, -Math.sin(fr)), a);
-      const palmRef = new THREE.Vector3().crossVectors(a, thumbRef).multiplyScalar(-s);
-      const hand = this.handWithin(a, thumbRef, palmRef, fingers, thumb, z, prevPro);
-      let cost = jointCost(rot, R.rot[0], R.rot[1], 30) + jointCost(behind, -90, R.behind[1], 0) +
-        jointCost(hand.pro, R.pro[0], R.pro[1], 0) + jointCost(hand.wflex, R.wflex[0], R.wflex[1], 0) +
-        jointCost(hand.wdev, R.wdev[0], R.wdev[1], -5) +
-        outCost(cross, R.cross[1]) + outCost(eflex, R.eflex[1]) + // arm across the midline, elbow
-        0.6 * ((hand.fingers.angleTo(fingers) + hand.thumb.angleTo(thumb)) / (Math.PI / 3)) ** 2 +
-        (straight ? 0 : down * (1 - dir.dot(env.g))); // G: elbow preferably low (least effort); g = (0,−1,0): exactly 1 + dir.y
-      const ok = straight || !clear || clear(E);
-      if (!ok) cost += COLLIDE;
-      cost += shortCost;
-      if (!straight && prev) cost += 0.4 * (dir.angleTo(prev) / (Math.PI / 2)) ** 2;
-      if (prevAnt) cost += 0.4 * (ab.angleTo(prevAnt) / (Math.PI / 2)) ** 2;
-      if (wantP) cost += wantW * (dir.angleTo(wantP) / (Math.PI / 2)) ** 2;
-      cands.push({ dir: straight ? null : dir, ant: ab, fingers: hand.fingers, thumb: hand.thumb, cost, ok, angles: { rot, behind, elev, cross, eflex, ...hand } });
-    }
-    return all ? cands : choose(cands, prevAnt);
-  }
-
-  // Toe direction as close as possible to `toe`, but within the ankle range relative to the shin as it is now
-  // (rotation ±LIM.ankle.yaw, dorsal/plantar according to LIM.ankle), measured the way angles() does.
-  // (prev = previous result: if the desired toe points almost along the shin, the rotation direction is undefined
-  // and we keep that of the previous frame – otherwise the foot spins around the shin)
-  footWithin(n, toe, prev) {
-    const B = this.B, s = SIDE[n];
-    const H = wpos(B[n][0]), K = wpos(B[n][1]), A = wpos(B[n][2]), sd = A.sub(K).normalize();
-    const sh = this.axes(B[n][1]), as = perp(sh.f, sd), med = perp(sh.r.clone().multiplyScalar(-s), sd);
-    const z = this.zero[n];
-    // the ankle range depends on the knee flexion (calf muscle, see LIM.ankle)
-    const R = this.range('leg', { kflex: acosD(K.sub(H).normalize().dot(sd)) });
-    const FY = lv(LIM.ankle.yaw, this.flexibility);
-    const ref = prev && Math.abs(toe.dot(sd)) > 0.9 ? prev : toe;
-    const yaw = Math.max(z.fyaw - FY, Math.min(z.fyaw + FY, atan2D(ref.dot(med), ref.dot(as)))) / D;
-    const tYaw = as.clone().multiplyScalar(Math.cos(yaw)).addScaledVector(med, Math.sin(yaw));
-    const pitch = Math.max(z.dorsi + R.dorsi[0], Math.min(z.dorsi + R.dorsi[1], atan2D(toe.dot(tYaw), toe.dot(sd)))) / D;
-    return sd.multiplyScalar(Math.cos(pitch)).addScaledVector(tYaw, Math.sin(pitch)).normalize();
-  }
-
   // Hand pose as close as possible to the desired one (fingers F*, thumb side T*), but with pronation and wrist within range
   // (z = zero position of this model in the T-pose: the limits are relative to that zero position, as in angles())
   // prev (step 5, planned transition): angles of the previous frame { pro, wflex, wdev } (degrees, relative to the zero position; a

@@ -1,5 +1,5 @@
 // Leg strength as a function of the joint angle: a factor on the peak moments of strength.js (which are Anderson's C1 values).
-// Pure arithmetic, no three.js (browser and Node). Used by the new body (?body=new).
+// Pure arithmetic, no three.js (browser and Node).
 //
 // Source: Anderson, Madigan & Nussbaum 2007 (J Biomech 40:3105, doi 10.1016/j.jbiomech.2007.03.022), isometric part of the model,
 // T(θ) = C1·cos(C2·(θ − C3)), table 3, 18–25 years, θ in rad, + = flexion / dorsiflexion.

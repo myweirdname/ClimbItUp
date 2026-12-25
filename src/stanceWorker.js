@@ -3,7 +3,7 @@
 //   out: { ready: true } · { id, result, ms } or { id, error, ms }   ms = how long the task took here · { beat: true } now and then while it computes
 // SIGN OF LIFE. A task runs without a break, so no timer can speak for this worker. Every computation keeps asking the wall for distances: that call
 // posts a beat at most every ?beat= ms (default 2000). stanceService.js restarts a worker that is busy and stays silent.
-// Address: ?jobs=<module with KINDS> (default stanceJobs.js) and the ?clothing= of the page (thickness.js reads it from the address).
+// Address: ?jobs=<module with KINDS> (default stanceJobs.js).
 const { KINDS } = await import(new URLSearchParams(self.location.search).get('jobs') || './stanceJobs.js');
 const { openWall } = await import('./stanceWall.js');
 

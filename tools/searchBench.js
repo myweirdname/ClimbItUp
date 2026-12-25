@@ -1,7 +1,7 @@
 // Step 1, part 4: test bench of the stance search (src/stanceSearch.js) with the real cost (src/stanceCost.js), on real situations of the test hall.
 // How often does it find the lowest cost ever found, what does that stance look like in numbers, how long does it take?
 //
-//   node tools/searchBench.js <command> --situations=<file.json> [--option=value …]        (the file is written by K.situations() in tools/catalog.js)
+//   node tools/searchBench.js <command> --situations=<file.json> [--option=value …]        (a saved input, not in the repository)
 //     check     same seed = same result, SQP never leaves the limits
 //     bench     every problem × --reps (4), compared with the lowest known cost: how often right, how often sure and right / wrong; also warm starts from a neighbour stance
 //     deep      very long search to lower the known minima (--starts=480 --sure=99 --reps=4)

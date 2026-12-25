@@ -83,8 +83,8 @@ export function skinSamples(character, B, { keep = false } = {}) {
 //    the wall of the skin vertices on the front, also beyond the ends: there the sausage is a sphere). The hip width and what hangs on the
 //    back (hood, quiver) does not touch the wall as long as the body faces it. (Turned in, the side touches: a round sausage
 //    cannot do that – known, as before.)
-//  - foot: measured but NOT used (see deriveDims): a foot is wide and flat with the toes beyond the toe bone; as a sausage
-//    around ankle → ball it comes out at 5–10 cm (width, sole) instead of the height of the forefoot. Gets a real shape in step b.
+//  - foot: measured but NOT used: a foot is wide and flat with the toes beyond the toe bone; as a sausage around ankle → ball it comes out at 5–10 cm
+//    (width, sole) instead of the height of the forefoot. Its real shape is SHOE below.
 export const PCT = 0.9;
 export const FRONT_PARTS = ['torso', 'chest', 'head'];
 export const CONE_PARTS = ['upperArm', 'forearm', 'thigh', 'shin', 'foot'];
@@ -104,36 +104,10 @@ export function measureThickness(character, B, pct = PCT) {
   return out;
 }
 
-// The former fixed thicknesses (the same for everyone, one radius per sausage): kept for the stick figure, the rules without
-// a character and the foot. (A number r = a sausage with radius r everywhere; a pair [r0, r1] = cone.)
+// Fixed thicknesses: still used for the foot, and for a character without a table. (A number r = a sausage with radius r everywhere; a pair [r0, r1] = cone.)
 export const STD = { torso: 0.12, chest: 0.11, head: 0.1, upperArm: 0.05, forearm: 0.04, thigh: 0.075, shin: 0.055, foot: 0.04 };
-// radius at the start / end of a sausage (number or [r0, r1])
-export const r0 = (r) => (typeof r === 'number' ? r : r[0]);
-export const r1 = (r) => (typeof r === 'number' ? r : r[1]);
-// Margins on top of the thickness: exactly the difference there used to be between the fixed distances and the fixed thicknesses (no new
-// numbers). A point where two sausages meet (chest bone Spine2, knee, elbow) has the thickness of the thicker of the two
-// (for cones: their ends there).
-//  - torso/chest/head to the wall (formerly B.body in rig.js and MIN_Z in stance.js): hip 0.2 = torso 0.12 + 0.08; chest 0.2 =
-//    max(torso, chest) 0.12 + 0.08; head 0.16 = head 0.1 + 0.06;
-//  - knee 0.1 = max(thigh, shin) 0.075 + 0.025; elbow 0.07 = max(upper arm, forearm) 0.05 + 0.02 (wallShape KNEE/ELBOW_CLEAR);
-//  - toes 0.045 = foot 0.04 + 0.005 (feet.js TOE_CLEAR).
-export const MARGIN = { hips: 0.08, chest: 0.08, head: 0.06, knee: 0.025, elbow: 0.02, toe: 0.005 };
 
-// All distances of one body from its thicknesses t (without t: STD). Foot: always STD (see above).
-export function deriveDims(t = STD) {
-  const seg = { ...STD, ...t, foot: STD.foot };
-  return {
-    seg,
-    limb: { arm: [seg.upperArm, seg.forearm], leg: [seg.thigh, seg.shin] },
-    minZ: { hips: seg.torso + MARGIN.hips, chest: Math.max(seg.torso, seg.chest) + MARGIN.chest, head: seg.head + MARGIN.head },
-    knee: Math.max(r1(seg.thigh), r0(seg.shin)) + MARGIN.knee,
-    elbow: Math.max(r1(seg.upperArm), r0(seg.forearm)) + MARGIN.elbow,
-    toe: seg.foot + MARGIN.toe,
-  };
-}
-export const DIMS_STD = deriveDims(STD);
-
-// ---- Shape of torso and head as spheres (step 1; used by stancePose.js / stanceCost.js only: the new body, ?body=new) ----
+// ---- Shape of torso and head as spheres (step 1; used by stancePose.js / stanceCost.js only) ----
 // One radius per sausage (THICK) has no belly, no width and no top of the head: measured on the real skin, stances found with it were up to
 // 7 cm in the wall. These spheres are FITTED to the skin, not chosen: 120 random poses of the spine (within the joint limits), 400 directions;
 // the smallest 4th-power mean difference between how far the skin and how far the spheres reach in a direction. Left = right.
@@ -148,7 +122,7 @@ export const SHAPE = {
     [3, 0, 0.0783, -0.0163, 0.1426], [3, 0.0759, 0.0759, -0.0412, 0.1195], [4, 0, 0.0837, 0.09, 0.068], [4, 0, 0.1138, 0.0375, 0.0765], [4, 0, 0.1137, -0.0166, 0.082]],
 };
 
-// ---- The skin of trunk and hips for the WALL and the holds (stancePose.js / stanceCost.js only: the new body) ----
+// ---- The skin of trunk and hips for the WALL and the holds (stancePose.js / stanceCost.js only) ----
 // SHAPE above moves with one bone per sphere and was measured with a bent spine only; the skin round the hips goes along with the legs too. So measured on the DRAWN skin (dqs.js:
 // part linear, part dual quaternions) in stances, it was up to 4 cm outside. Here the spheres are joined by cones and a centre may move with TWO bones, like the skin itself:
 // centre = (1 - share) * (place according to bone a) + share * (place according to bone b). Method: animated sphere-meshes (Thiery, Guy, Boubekeur, Eisemann 2016, ACM TOG 35, 30);
@@ -171,7 +145,7 @@ export const HULL = {
   },
 };
 
-// ---- The shoe as points on its skin (used by stancePose.js / stanceCost.js only: the new body, ?body=new) ----
+// ---- The shoe as points on its skin (used by stancePose.js / stanceCost.js only) ----
 // Measured on the skin of the model (every vertex that moves with the foot or toe bone, 612 per foot, left and right mirrored: 2 mm apart). Origin = the bone in the ball
 // of the foot; [forward along the sole, towards the inner side, up from the sole], metres. pitch = angle (degrees) between the line ankle → ball and the sole. The shoe is
 // 28.7 cm long: the tip is 12.4 cm beyond the ball, the inner edge 5.0 cm, the outer edge 6.9 cm, the sole 0.8 cm below the bone.

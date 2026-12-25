@@ -1,4 +1,4 @@
-// Step 1: when is every pose of a finished path shown? The tempo from what the movement asks of the muscles. Used by the new body (?body=new), after pathEase.js.
+// Step 1: when is every pose of a finished path shown? The tempo from what the movement asks of the muscles. After pathEase.js.
 //
 //   loadsOf(move, list)        → per pose what every joint needs (share of its strength): u = u0 + ua · s̈ + ub · ṡ²   (s = the place on the path, in the seconds of `list`)
 //   tempo(move, list, options) → { list with new times, T, effort, … }

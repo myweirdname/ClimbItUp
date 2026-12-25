@@ -1,8 +1,6 @@
 // Step 1, building step 1: tests of situation.js (holds → situation → key) and of withFloor (wallShape.js: wall + crash pad).
 //
 //   Node:     node tools/situationTest.js   (own stub for 'three'; saved stances are not in the repository: their folder in the environment variable CLIMB_SAVED, without it that part is skipped)
-//   Browser:  T = await import('/tools/situationTest.js'); await T.inGame(url)   (url = that folder) = the real hall: the same body and holds as situationOf (stance.js), two
-//             routes to the same holds, and what the saved stances of the 24 catalogue cases cost with all holds of the hall
 const NODE = typeof process !== 'undefined' && !!process.versions?.node;
 
 // ---- the few things of three.js that the imported files need in Node ----
@@ -153,79 +151,6 @@ export async function run() {
   keysTest(r.say);
   floorTest(r.say);
   if (NODE) await savedTest(r.say, r.info);
-  return r.done();
-}
-
-// ---------- 4. in the game: the real hall ----------
-export async function inGame(url) {
-  const K = await import('./catalog.js'), { getHall, climberFor, FILES } = await import('./hallRow.js'), { situationOf } = await import('../src/stance.js');
-  const { HALL_DEF } = await import('../src/hall/layout.js');
-  const r = report(), { say, info } = r;
-  const c = await climberFor(FILES[0]), H = getHall();
-  say(H.floor === HALL_DEF.mat, `hall.floor = ${H.floor}`);
-  const before = wall.shape;
-  wall.use(H.shape);
-  try {
-    const body = bodyData(c), grips = gripsOf(H.holds, body.foot), wallId = wallKey(H.shape);
-    const saved = await (await fetch(`${url}/situations.json`)).json(), minima = Object.values(await (await fetch(`${url}/minima.json`)).json());
-    say(saved.length === K.CASES.length, `${saved.length} saved situations`);
-    const older = {};
-    let numbers = 0, costs = 0, same = 0, changed = [], unexplained = 0, routes = 0, extraCases = 0;
-    for (const cs of K.CASES) {
-      const old = saved.find((q) => q.n === cs.n), prob = H.problems.find((p) => p.id === cs.problem), on = {};
-      for (const [n, h] of Object.entries(prob.start)) if (h) on[n] = h.id;
-      const played = prob.beta.slice(0, cs.k);
-      for (const [n, h] of played) on[n] = h ? h.id : null;
-      for (const n of cs.release || []) on[n] = null;
-      const frame = frameOfStart(prob.start), m = prob.beta[cs.k], next = m && m[1] ? { n: m[0], hold: m[1].id } : null;
-      const opts = { frame, floor: HALL_DEF.mat }, S = makeSituation(body, grips, on, { ...opts, next });
-      // (the same as the old function on the same holds)
-      const holdOf = (n) => (on[n] == null ? null : H.holds.find((h) => h.id === on[n]));
-      const sharedOf = (n) => on[n] != null && on[PAIR[n]] === on[n];
-      const standF = c.standF;
-      c.standF = { o: V(frame.o), u: V(frame.u), v: V(frame.v), n: V(frame.n) };
-      let now;
-      try { now = situationOf(c, next && { n: next.n, hold: H.holds.find((h) => h.id === next.hold) }, { holdOf, sharedOf, floor: HALL_DEF.mat }); } finally { c.standF = standF; }
-      for (const k of ['body', 'limbs', 'floor', 'next']) {
-        const d = diff(JSON.parse(JSON.stringify(now[k])), JSON.parse(JSON.stringify(S[k])));
-        if (d > 0) { numbers++; info(`#${cs.n} ${k} differs from situationOf by ${d}`); }
-        const e = diff(old.S[k], JSON.parse(JSON.stringify(S[k])));
-        if (e > 1e-9) (older[k] ||= []).push(cs.n);
-      }
-      // two routes: the same holds after moving one limb away and back, and with the holds given in another order
-      const limb = LIMBS.find((n) => on[n] != null), away = H.holds.find((h) => h.id !== on[limb] && h.route === prob.index);
-      const there = moveSituations(body, grips, { ...on, [limb]: away.id }, { n: limb, hold: on[limb] }, opts);
-      const back = makeSituation(body, gripsOf([...H.holds].reverse(), body.foot), Object.fromEntries(Object.entries(on).reverse()), opts), rest = makeSituation(body, grips, on, opts);
-      if (!there.G || situationKey(back, { wall: wallId }) !== situationKey(rest, { wall: wallId })) routes++;
-      // cost of the saved stances: saved situation (holds of the own problem near the hips) against the new one (all holds within reach)
-      const key = (h) => h.p.map((x) => x.toFixed(6)).join();
-      const had = new Set(old.S.obstacles.map(key)), has = new Set(S.obstacles.map(key));
-      const added = [...has].filter((k) => !had.has(k)), dropped = [...had].filter((k) => !has.has(k));
-      extraCases += added.length > 0;
-      const idOf = (k) => H.holds.find((h) => key({ p: [h.pos.x, h.pos.y, h.pos.z] }) === k)?.displayName || k;
-      if (added.length || dropped.length) info(`#${cs.n} ${cs.id}: holds in the way +${added.length} [${added.map(idOf).join(' ')}]${dropped.length ? ` −${dropped.length} [${dropped.map(idOf).join(' ')}]` : ''}`);
-      for (const q of minima.filter((q) => q.q.n === cs.n)) {
-        const role = q.q.role === 'free' ? "A'" : q.q.role;
-        if (role !== 'rest' && (q.q.role === 'free' || !next)) continue;
-        // (the body of today on both sides, so that only the holds differ: the saved one can be of an older measurement of the character)
-        const passive = q.q.passive, a = makeProblem({ ...old.S, body: S.body, wall: H.shape }, role, { passive }).eval(q.v, { open: true });
-        const b = makeProblem({ ...S, wall: H.shape }, role, { passive }).eval(q.v, { open: true });
-        costs++;
-        if (a.ok === b.ok && (a.cost === b.cost || Math.abs(a.cost - b.cost) <= 1e-9 * Math.max(1, Math.abs(a.cost)))) { same++; continue; }
-        // a difference is only allowed if an added hold is in the way of this body
-        const by = [...(b.limits || [])].filter(([k, x]) => x > 0 && / hold \d+$/.test(k) && added.includes(key(S.obstacles[+k.split(' ').at(-1)])))
-          .map(([k, x]) => `${k.replace(/ hold \d+$/, '')} ${(100 * x).toFixed(2)} cm into ${idOf(key(S.obstacles[+k.split(' ').at(-1)]))}`);
-        const hit = by.length > 0;
-        if (!hit) unexplained++;
-        changed.push(`#${cs.n} ${q.q.role} ${passive}: ${a.cost.toFixed(4)} → ${b.cost.toFixed(4)}${hit ? `, ${b.cost - a.cost} (${by.join(', ')})` : ' UNEXPLAINED'}`);
-      }
-    }
-    for (const [k, list] of Object.entries(older)) info(`${k} differs from the saved situation of part 5 (older measurement) in cases ${list.join(' ')}`);
-    say(!numbers, `body, limbs, floor, next: bit for bit as situationOf in ${K.CASES.length} cases (${numbers} differences)`);
-    say(!routes, `two routes to the same holds: same key (${routes} of ${K.CASES.length} differ)`);
-    say(costs > 0 && !unexplained, `saved stances: ${same} of ${costs} same cost to 1e-9, ${changed.length} changed, ${unexplained} without an added hold; cases with added holds: ${extraCases}; cost ${COST_VERSION}`);
-    for (const x of changed) info(x);
-  } finally { wall.use(before); }
   return r.done();
 }
 

@@ -6,14 +6,14 @@
 //             node --no-deprecation tools/freeMovesTest.js profile                            processor time of single search tasks (about a minute)
 //             node --no-deprecation tools/freeMovesTest.js count                              how many stances and paths there are when everything on a problem were computed beforehand
 //             Input: plan/hall.json (tools/hallData.js). A saved file is used again: only what is missing is computed
-//   Browser:  (?wall=hall&problem=vert-1&body=new&ahead=0&workers=2)   T = await import('/tools/freeMovesTest.js')
+//   Browser:  (?wall=hall&problem=vert-1&ahead=0&workers=2)   T = await import('/tools/freeMovesTest.js')
 //             T.fast()                                    thinking, cancelling, resetting, too far (seconds; nothing is computed to the end)
 //             T.faults()                                  the same click again, another route, problems without moves, an error in a frame (seconds; window in view)
 //             T.stopping()                                what she thinks about on screen; Escape, right click and the button stop it (seconds)
 //             T.lights()                                  what lights up: certainly possible, not known, certainly impossible; a "no" of the search is none of the last (at once)
 //             T.queue([['lf', 'g'], ['lh', 'f']], { port })   several clicks, saved after every one
 //             T.speed([1, 5, 8, 10, 11])                  poses per second with that many workers, and the longest pause of the picture (half a minute each)
-//             T.round({ port })                           the waiting times that count: only on a quiet computer, window in view, address ?wall=hall&problem=vert-1&body=new&ahead=0&fresh=1
+//             T.round({ port })                           the waiting times that count: only on a quiet computer, window in view, address ?wall=hall&problem=vert-1&ahead=0&fresh=1
 //                                                         (no workers= : the number the game chooses). First T.speed, then a foot, a hand and a long "no"
 //             T.click('lf', 'g')                          a real click, as a player: → rows of { t, text } and how long it took; also in window._free while it runs
 const NODE = typeof process !== 'undefined' && !!process.versions?.node, LIMBS = ['lh', 'rh', 'lf', 'rf'];

@@ -1,8 +1,7 @@
-// Step 1, part 2: the climber with the NEW body: every stance is the cheapest one the forces allow (stanceCost.js), every move one path that was optimised as a whole (movePath.js).
-// Erika in the hall (main.js), which is also what the page opens with; with ?body=old or on another wall nothing of this file is loaded.
+// The climber: every stance is the cheapest one the forces allow (stanceCost.js), every move one path that was optimised as a whole (movePath.js).
 //
-// Shares only loading, skeleton and measurements with the old body (character.js). Every frame is a complete pose, drawn by drawPose (poseRig.js): the pelvis comes from the path, the time from its
-// clock. No wallSafe, no push, no animation: what is wrong in the path is wrong in the picture.
+// Loading, skeleton and measurements: character.js. Every frame is a complete pose, drawn by drawPose (poseRig.js): the pelvis comes from the path, the time from its
+// clock. No safety net, no push, no animation: what is wrong in the path is wrong in the picture.
 //
 // STATES   rest → moves → rest, and rest → thinks → moves when the answer still has to be computed (moves.request, see plannedMoves.js).
 //   A click while she moves is the NEXT move: judged at once from the stance she is going to, started when she is there. A new click replaces the one that waits.
@@ -13,7 +12,7 @@
 // NO START  a problem without a computed start stance: she stands on the pad in front of it, noStart says why, no move is accepted.
 //   While a start is being worked out (moves.first) noStart says so, and she steps onto the wall when it is there; choosing another problem stops it.
 // AHEAD    from the moment a move begins, likely next moves from the stance she is going to are computed in the background (freeMoves.js).
-// Stamina and falling are off in the hall.
+// There is no stamina and no falling (yet): every pose is in balance (hard limit of the cost), what the strain on the hands does to the player comes later.
 import * as THREE from 'three';
 import { ClimberState } from './climberState.js';
 import { initCharacter, characterMethods } from './character.js';
@@ -38,14 +37,11 @@ const V = (a) => new THREE.Vector3(...a);
 
 export class PlannedClimber extends ClimberState {
   // moves = SavedMoves (plannedMoves.js), holds = all holds of the wall, floor = height of the crash pad (m)
-  // groups = hold id → name of its problem
-  constructor(scene, file, { moves, holds, floor, groups = {} }) {
+  // groups = hold id → name of its problem · top = the hold that ends the climb (state 'top'), null = none does (the hall has its own message)
+  constructor(scene, file, { moves, holds, floor, groups = {}, top = null }) {
     super(scene);
-    // (wait, ant, krot, stance: read by the debug screen and by tools/catalog.js)
-    Object.assign(this, { wait: { last: 0, max: 0, n: 0 }, ant: {}, krot: {}, stance: null, obstacles: [] });
     initCharacter(this, scene, file);
-    this.ownRules = true; // testMode.js: nothing is allowed that this class refuses
-    Object.assign(this, { moves, floor, byId: new Map(holds.map((h) => [h.id, h])), wallHolds: holds, groups, noStart: '', turn0: null, rest: null, move: null, next: null, queue: [], notice: '' });
+    Object.assign(this, { moves, floor, byId: new Map(holds.map((h) => [h.id, h])), wallHolds: holds, groups, top, noStart: '', turn0: null, rest: null, move: null, next: null, queue: [], notice: '' });
   }
   get phase() { return this.move ? 'moves' : this.next ? 'thinks' : 'rest'; }
   get thinking() { return this.phase === 'thinks' || !!this.starting; }
@@ -62,7 +58,7 @@ export class PlannedClimber extends ClimberState {
     if (!this.data) { this.data = bodyData(this); this.grips = gripsOf(this.wallHolds, this.data.foot); this.wallId = wallKey(wall.shape); }
     this.frame0 = frameData(this.standF); this.reachable = new Map(); this.move = this.next = null; this.queue = []; this.stand = null;
     this.moves.open?.({ body: this.data, grips: this.grips, frame: this.frame0, floor: this.floor, shape: wall.shape, wallId: this.wallId, groups: this.groups });
-    this.mixer.stopAllAction(); this.dqs.on = this.fix.dqs; this.turn0 ||= this.character.quaternion.clone(); this.cloth ??= roomOf(this); // (as loaded: facing the wall)
+    this.dqs.on = true; this.turn0 ||= this.character.quaternion.clone(); this.cloth ??= roomOf(this); // (as loaded: facing the wall)
     const on = Object.fromEntries(LIMBS.map((n) => [n, start[n] ? start[n].id : null])), S0 = makeSituation(this.data, this.grips, on, this.options()), belongs = (r) => this.key(S0, 'rest', r.version) === r.key, rest = this.moves.start(on, belongs), old = rest && !belongs(rest) && !this.moves.first;
     this.rest = rest && belongs(rest) ? rest : null; this.noStart = this.rest ? '' : old ? SAY.old : SAY.start; this.character.visible = true;
     if (!this.rest) { this.standOnPad(start); if (!old && this.moves.first) this.workOutStart(start, on); else this.notice = this.noStart; return; }
@@ -173,7 +169,7 @@ export class PlannedClimber extends ClimberState {
   }
   arrive() {
     const { limb, hold, answer } = this.move, l = this.limbs[limb]; this.move = null; this.rest = answer.end; this.stand = this.poseOf(this.rest);
-    l.hold = hold; l.move = null; for (const n of [limb, PAIR[limb]]) if (this.limbs[n].hold) this.limbs[n].pos.copy(contactPoint(this.limbs[n].hold, n));
+    l.hold = hold; l.move = null; if (hold && hold === this.top && isHand(limb)) this.state = 'top'; for (const n of [limb, PAIR[limb]]) if (this.limbs[n].hold) this.limbs[n].pos.copy(contactPoint(this.limbs[n].hold, n));
   }
 
   // ---- per frame ----
@@ -183,7 +179,7 @@ export class PlannedClimber extends ClimberState {
     if (this.move && (this.move.t += dt) >= this.move.end) this.arrive();
     if (!this.move && this.queue.length) this.step();
     if (!this.move && this.next?.answer) this.begin();
-    this.draw(); this.updateDerivedRig(dt); this.hipTarget.copy(this.hip); this.updateStamina(dt); this.updateMarker();
+    this.draw(); this.updateDerivedRig(dt); this.updateMarker();
   }
   pressCloth(P) { if (this.cloth) this.dqs.press(planesNear(wall.shape, V(P.X)), bodyOf(P, this.data)); } // (cloth.js: loose cloth lies against the wall instead of going through it)
   draw() {
@@ -191,9 +187,8 @@ export class PlannedClimber extends ClimberState {
     const f = poseAt(m.move, m.clocked, m.t), l = this.limbs[m.limb]; this.pose0 = f.P; l.move.t = m.t / m.end; l.hold = f.phase === 0 ? m.holds[m.limb] : f.phase === 2 ? m.hold : null; // (holding on until it lets go, and again from the moment it grabs)
     drawPose(this, f.P, gripsAt(m.holds, { limb: m.limb, to: m.hold }, f)); this.pressCloth(f.P); if (f.phase === 1) l.pos.copy(wp(this.B[m.limb][2]));
   }
-  // Every pose is in balance (hard limit of the cost); the strain on the hands is not turned into stamina yet
-  updateStamina() { this.balance = 0; this.load = 0; this.stamina = 100; }
-  finishFrame() {}
+  // Does a hand hold the hold that ends the problem?
+  holdsTop(top) { return LIMBS.some((n) => isHand(n) && this.limbs[n].hold === top); }
   // m: hand = wrist against its place on the hold, foot = ankle against the computed pose (the foot has no fixed place for the ankle)
   limbError(n) { const l = this.limbs[n]; if (!this.ready || !l.hold || !this.pose0) return 0; return wp(this.B[n][2]).distanceTo(isHand(n) ? (this.pose0.handAx?.[n] ? V(this.pose0.wr[n]) : wristTarget(l.hold, n === 'lh' ? -1 : 1, this.limbs[PAIR[n]].hold === l.hold)) : V(this.pose0.an[n])); }
 }

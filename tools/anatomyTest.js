@@ -7,7 +7,7 @@
 // In the console of the game:
 //   const AT = await import('/tools/anatomyTest.js');
 //   AT.run()            → current character: { ok, total, errorList, tableRows }
-//   await AT.runAll()   → all adult characters (loads the models separately, does not touch the game)
+//   await AT.runAll()   → every character of FILES (loads the models separately, does not touch the game)
 //
 // Coordinates: [sideways (outward), up, forward] relative to the pelvis (legs) or the chest (arms), for the
 // right side; left is tested mirrored (both must get the expected verdict).
@@ -20,7 +20,7 @@ import { SIDE } from '../src/util.js';
 
 const D = Math.PI / 180;
 const LEVEL = ['plain', 'extreme', 'impossible'];
-export const ADULTS = ['Megan.glb', 'Sophie.glb', 'ErikaArcher.glb', 'Ninja.glb', 'XBot.glb'];
+export const FILES = ['ErikaArcher.glb'];
 
 // thigh direction with clinical flexion/abduction (ISB: first flex in the sagittal plane, then sideways)
 const fa = (flex, abd) => [Math.sin(abd * D), -Math.cos(abd * D) * Math.cos(flex * D), Math.cos(abd * D) * Math.sin(flex * D)];
@@ -256,14 +256,14 @@ const summary = (rows, who) => ({
 // Current character in the game
 export function run() {
   const c = window.game.climber;
-  if (!c.anat) return 'no anatomical model (stick figure?)';
+  if (!c.anat) return 'the character is not loaded yet';
   const who = game.charFile;
   return summary(testSkeleton(c.anat, c.B, c.character), who);
 }
 
-// All adult characters: load the models separately (T-pose), independent of the game
+// Load the models separately (T-pose), independent of the game
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-export async function runAll(files = ADULTS, { flexibility } = {}) {
+export async function runAll(files = FILES, { flexibility } = {}) {
   const out = {};
   for (const f of files) {
     const ch = (await loader.loadAsync(new URL('../assets/models/' + f, import.meta.url).href)).scene;

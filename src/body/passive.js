@@ -1,5 +1,5 @@
 // Passive joint moments: what tendons, ligaments and stretched muscles deliver without muscle activity (step 1). In the new cost
-// they are part of the equilibrium: muscle moment = needed moment − passive moment (fastStatics.js). Used by the new body (?body=new).
+// they are part of the equilibrium: muscle moment = needed moment − passive moment (fastStatics.js).
 //
 // Signs: positive = towards the positive direction of statics.js (flexion, abduction, internal rotation, plantar flexion, lateral
 // bending to the right).

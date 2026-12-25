@@ -7,17 +7,20 @@
 //   (r = T.run({ sens: false, variants: false }) = without the slow parts)
 //   Node (with a stub for 'three', see the notes):  node --import <loader> tools/staticsTest.js
 //
-// Poses are built here with a small stand-alone builder on Erika's skeleton (reachData.js: torso points and segment lengths from the
+// Poses are built here with a small stand-alone builder on Erika's skeleton (SKELETON: torso points and segment lengths from the
 // T-pose): pelvis position/tilt, spine flexion, elbow and knee direction; arms and legs by two-link IK. Panel frame: x = right
 // (the climber faces the wall), y = up along the panel, d = out of the panel towards the climber; angle a > 0 = overhang.
 import { BODIES, THICK } from '../src/bodies.js';
-import { REACH_DATA } from '../src/reachData.js';
 import { strengthOf, FMAX_BW, MU, G } from '../src/body/strength.js';
 import { statics, qp, proximalMoment } from '../src/body/statics.js';
 import { lumbarFraction, segmentsOf, add, sub, mul, dot, cross, len, norm, lerp } from '../src/body/mass.js';
 
 const D = Math.PI / 180;
 const KEY = 'ErikaArcher.glb';
+// Measured on the model in the T-pose (m): torso points relative to the hip bone ([out, up, front]), upper and lower arm and leg
+const SKELETON = {
+  'ErikaArcher.glb': { hip: [0.0821, -0.0675, -0.016], sh: [0.1516, 0.3977, -0.0708], chest: [0, 0.2938, -0.022], head: [0, 0.5567, -0.0307], arm: [0.2784, 0.2833], leg: [0.4437, 0.4453] },
+};
 
 // ---------------------------------------------------------------------------------------------------------------- geometry
 const rot = (v, k, a) => { // Rodrigues: v about unit axis k by a
@@ -31,12 +34,7 @@ export function panel(aDeg) {
 }
 // Skeleton of a body: T-pose torso points relative to the hip bone ([out, up, front]), segment lengths, thicknesses
 export function skeleton(key = KEY) {
-  const R = REACH_DATA[key], b = BODIES[key], t = R.torso;
-  const arm = R.arm || REACH_DATA[R.like].arm, leg = R.leg || REACH_DATA[R.like].leg;
-  const T = THICK[key];
-  const abs0 = (v) => [Math.abs(v[0]), v[1], v[2]];
-  return { key, body: b, hip: abs0(t.hip), sh: abs0(t.sh), chest: abs0(t.chest), head: abs0(t.head),
-    arm: [arm.l1, arm.l2], leg: [leg.l1, leg.l2], thick: T };
+  return { key, body: BODIES[key], ...SKELETON[key], thick: THICK[key] };
 }
 const WRIST = [0, -0.07, 0.03], ANKLE = [0, 0.07, 0.14]; // [x, y, d] from the grip point / toe (ASSUMPTION, notes §3)
 

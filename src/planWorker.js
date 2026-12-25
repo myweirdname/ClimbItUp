@@ -2,7 +2,7 @@
 // Used by stanceService.js for kinds with `lead: true`. The tasks themselves still go to the ordinary workers, through the page.
 //   in:  { type: 'wall', wall } once · { type: 'plan', id, job, workers } · { type: 'results', id, n, out } · { type: 'drop', id }
 //   out: { ready } · { id, n, ask: tasks } · { id, note } · { id, result } or { id, error }
-// Address: ?jobs= and ?clothing= as stanceWorker.js.
+// Address: ?jobs= as stanceWorker.js.
 const { KINDS } = await import(new URLSearchParams(self.location.search).get('jobs') || './stanceJobs.js');
 const { openWall } = await import('./stanceWall.js');
 
