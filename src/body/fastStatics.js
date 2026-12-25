@@ -362,8 +362,8 @@ function giveWay(p, segs, acc) {
 //          tooWeak (joints above 100 % although the forces may be divided in any way), maxJoint: { name, util }, share: { hands, feet } (part of the weight carried), discomfort (passive on), W, com }
 //        or { ok: false, W, com }.
 let oldWay = false; export const setOldWay = (x) => { oldWay = x; }; // (only for the comparison in tools/slopeTest.mjs)
-export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P), acc = null } = {}) {
-  if (!acc && (!elastic || (light && !oldWay))) return solveFlat(body, P, contacts, { fmax, passive, curves, strength, relax, light, elastic, shoulder, seg }); // the same calculation on flat lists of numbers, faster (flatStatics.js)
+export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P), acc = null, pas = null } = {}) {
+  if (!acc && (!elastic || (light && !oldWay))) return solveFlat(body, P, contacts, { fmax, passive, curves, strength, relax, light, elastic, shoulder, seg, pas }); // the same calculation on flat lists of numbers, faster (flatStatics.js)
   const W = seg.M * G;
   const C = contacts.map((c) => {
     const n = norm(v3(c.n));
@@ -383,9 +383,8 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
   const { f0, Z } = eq, nf = 3 * C.length, n = Z.length;
 
   const rows = jointRows(body, P, seg, C, strength, curves, shoulder, null, pull);
-  let pas = null;
   if (passive) {
-    pas = passiveMoments(body, P, { strength, scale: passive === true ? {} : passive });
+    pas ||= passiveMoments(body, P, { strength, scale: passive === true ? {} : passive });
     for (const q of pas.moments) {
       const r = rows.find((x) => x.joint === q.joint && x.axis === q.axis);
       r.b -= q.m / W; // muscle = needed − passive

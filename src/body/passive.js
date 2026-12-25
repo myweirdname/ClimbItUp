@@ -14,7 +14,7 @@
 //    The paper has no passive dorsiflexor moment: the end of plantar flexion uses the generic curve below.
 // 2. Everything else (arms, hip sideways and rotation, forearm, wrist, foot turn): no source. [assumption] a share of the
 //    maximum moment of 0.1 at the norm limit of anatomy.js and 0.4 at the extreme limit (size taken from the legs), exponential.
-import { LIM, bounds } from '../anatomy.js';
+import { LIM, boundsOf } from '../anatomy.js';
 import { strengthOf } from './strength.js';
 import { elbowShare } from './strengthCurves.js';
 
@@ -102,40 +102,41 @@ export const genericShare = (x, p) => AT_NORM * Math.pow(AT_EXTREME / AT_NORM, (
 //           part: of the measured curves 'all' (default), 'within' or 'beyond' the measured range }.
 // Returns { moments: [{ joint, axis, m (N·m), max (maximum muscle moment against it) }] for the axes of statics.js,
 //           discomfort: Σ share² of the joints that are not in statics (forearm, wrist, foot turn, …) – a cost term }.
-export function passiveMoments(body, P, { strength = strengthOf(body), scale = {} } = {}) {
+// known = the answer 'within' for the same pose, when the caller has it: the ends of range and the measured legs in it are taken over.
+export function passiveMoments(body, P, { strength = strengthOf(body), scale = {}, known = null } = {}) {
   const S = strength, gs = scale.assumed ?? 1, ls = scale.legs ?? 1, part = scale.part ?? 'all';
   const leg = part === 'all' ? silderLeg : part === 'within' ? silderWithin
-    : (h, k, q) => { const a = silderLeg(h, k, q), b = silderWithin(h, k, q); return { hip: a.hip - b.hip, knee: a.knee - b.knee, ankle: a.ankle - b.ankle }; };
+    : (h, k, q, n) => { const a = silderLeg(h, k, q), b = known ? known.legs[n] : silderWithin(h, k, q); return { hip: a.hip - b.hip, knee: a.knee - b.knee, ankle: a.ankle - b.ankle }; };
   const hollow = (x) => (genericShare(x, LIM.spine.ext) - genericShare(upTo(x, TRUNK_END.ext), LIM.spine.ext)) * S.trunk.ext; // N·m beyond the measured range
   const back = (d, x) => { const q = TRUNK[d]; if (d === 'ext' && (part === 'beyond' || scale.costs)) return hollow(x) + (part === 'beyond' ? 0 : trunkMoment(q, upTo(x, TRUNK_END.ext))); if (part === 'all') return trunkMoment(q, x); const w = trunkMoment(q, upTo(x, TRUNK_END[d])); return part === 'within' ? w : trunkMoment(q, x) - w; };
-  const moments = [], shares = [];
-  let discomfort = 0;
+  const moments = [], shares = known ? known.shares : [], legs = {};
+  let discomfort = known ? known.discomfort : 0;
   const put = (joint, axis, m, mxPos, mxNeg) => { if (m || part !== 'all') moments.push({ joint, axis, m, max: m < 0 ? mxPos : mxNeg }); }; // (split curves: a 0 stays in the list, so that a slope over the end of the range compares the same joints)
   // x > 0 = into the positive direction: the passive moment there is negative
-  const pair = (joint, axis, x, hi, lo, mxPos, mxNeg) =>
+  const pair = (joint, axis, x, hi, lo, mxPos, mxNeg) => gs === 0 ? put(joint, axis, 0, mxPos, mxNeg) :
     put(joint, axis, gs * (-genericShare(x, hi) * mxPos + genericShare(-x, lo) * mxNeg), mxPos, mxNeg);
   const off = (x) => { discomfort += x * x; shares.push(x); };
 
   for (const n of ['lf', 'rf']) {
     const a = P.ang[n];
     if (!a) continue;
-    const s = leg(a.flex, a.kflex, a.dorsi), b = bounds('leg', a);
+    const s = legs[n] = leg(a.flex, a.kflex, a.dorsi, n), b = boundsOf('leg', a);
     put(`${n}.hip`, 'flex', ls * s.hip, S.hip.flex, S.hip.ext);
     put(`${n}.knee`, 'flex', ls * s.knee, S.knee.flex, S.knee.ext);
     put(`${n}.ankle`, 'plantar', ls * s.ankle - gs * genericShare(-a.dorsi, LIM.ankle.plantar) * S.ankle.plantar, S.ankle.plantar, S.ankle.dorsi);
     pair(`${n}.hip`, 'abd', a.abd, b.abd.hi[1], b.abd.lo[1], S.hip.abd, S.hip.add);
     pair(`${n}.hip`, 'rot', a.rot, b.rot.hi[1], b.rot.lo[1], S.hip.ir, S.hip.er);
-    const K = LIM.knee, Y = LIM.ankle.yaw, k = Math.min(1, a.kflex / 90); // the shin only turns with a bent knee (anatomy.js)
+    if (known) continue; const K = LIM.knee, Y = LIM.ankle.yaw, k = Math.min(1, a.kflex / 90); // the shin only turns with a bent knee (anatomy.js)
     off(genericShare(a.yaw, [K.ir[0] * k + Y[0], K.ir[1] * k + Y[1]]));
     off(genericShare(-a.yaw, [K.er[0] * k + Y[0], K.er[1] * k + Y[1]]));
   }
   for (const n of ['lh', 'rh']) {
     const a = P.ang[n];
     if (!a) continue;
-    const b = bounds('arm', a);
+    const b = boundsOf('arm', a);
     // anatomy.js counts rotation + = external, statics + = internal
     pair(`${n}.shoulder`, 'rot', -a.rot, b.rot.lo[1], b.rot.hi[1], S.shoulder.ir, S.shoulder.er);
-    off(genericShare(a.behind, b.behind.hi[1]));
+    if (known) continue; off(genericShare(a.behind, b.behind.hi[1]));
     off(genericShare(a.cross, b.cross.hi[1]));
     off(elbowShare(a.eflex));
     for (const k of ['pro', 'wflex', 'wdev']) { off(genericShare(a[k], b[k].hi[1])); off(genericShare(-a[k], b[k].lo[1])); }
@@ -146,5 +147,5 @@ export function passiveMoments(body, P, { strength = strengthOf(body), scale = {
     put('trunk', 'lat', ls * (back('lat', -s.lat) - back('lat', s.lat)), S.trunk.lat, S.trunk.lat);
     put('trunk', 'rot', ls * (back('rot', s.rot) - back('rot', -s.rot)), S.trunk.rot, S.trunk.rot); // (statics + = to the left, spine.rot + = to the right)
   }
-  return { moments, discomfort, shares };
+  return { moments, discomfort, shares, legs };
 }

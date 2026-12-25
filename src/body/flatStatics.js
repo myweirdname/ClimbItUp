@@ -348,7 +348,7 @@ function loosen(K, near, dx, dz, room) {
 //          tooWeak (joints above 100 % although the forces may be divided in any way), maxJoint: { name, util }, share: { hands, feet } (part of the weight carried), discomfort (passive on), W, com }
 //        or { ok: false, W, com }.
 const F0 = new Float64Array(MAX_N), G0 = new Float64Array(MAX_N), IQ_C = new Float64Array(MAX_IQ * MAX_N), IQ_E = new Float64Array(MAX_IQ);
-export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P) } = {}) {
+export function solveForces(body, P, contacts, { fmax = null, passive = false, curves = false, strength = strengthOf(body), relax = 1, light = false, elastic = false, shoulder = 'swing', seg = segmentsOf(body, P), pas = null } = {}) { // pas = the passive moments, when the caller has them
   const W = seg.M * G, fail = { ok: false, W, com: seg.com }, K = geometryOf(contacts, fmax, W, relax), { C, Z, n, nf, m } = K, dx = seg.com[0] - K.o[0], dz = seg.com[2] - K.o[2];
   for (const b of K.must) if (Math.abs(b[0] + dx * b[1] + dz * b[2]) > 1e-7) return fail; // no forces at these points can balance
   for (const e of K.never) if (e[0] + dx * e[1] + dz * e[2] > 1e-9) return fail; // violated and no freedom left
@@ -357,9 +357,8 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
   for (let i = 0; i < m; i++) IQ_E[i] = K.eu[i] + dx * K.ex[i] + dz * K.ez[i];
 
   jointRows(body, P, seg, K, F0, strength, curves, shoulder);
-  let pas = null;
   if (passive) {
-    pas = passiveMoments(body, P, { strength, scale: passive === true ? {} : passive });
+    pas ||= passiveMoments(body, P, { strength, scale: passive === true ? {} : passive });
     for (const q of pas.moments) RB[ROW_AT[q.joint][q.axis]] -= q.m / W; // muscle = needed − passive
   }
   let slack = 0, missed = false;

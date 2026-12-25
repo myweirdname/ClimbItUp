@@ -34,11 +34,13 @@ export function doTask(move, t) {
   if (t.stance) { const c0 = performance.now(), pb = stanceProblem(move, t.stance), r = sqp(pb, fitStance(pb, t.v)), v = Array.from(r.v), e = pb.eval(v); return { v, ok: !!e.ok, J: e.cost, evals: r.evals || 0, slopes: 0, ms: performance.now() - c0 }; }
   const r = onePath(move, t); return t.jump && r.ok ? { ...r, ...jumpOf(move, { C: r.C, spans: spansOf(move, r.C.length - 2), more: fineFrames(move, { C: r.C, spans: spansOf(move, r.C.length - 2) }) }) } : r;
 }
+const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 // The most sudden step of a joint while the game plays this path (m = frames per span with a time, as pathPlanner.js FRAMES)
 export function jumpOf(move, path, m = 60) {
-  const F = frames(path, m), E = path.more?.play && path.more.m === m ? F : clock(move, F), LIMBS = ['lh', 'rh', 'lf', 'rf'];
-  return suddenStep((t) => { const { P } = poseAt(move, E, t); return [...LIMBS.flatMap((n) => (n[1] === 'h' ? [P.sh[n], P.el[n], P.wr[n]] : [P.hip[n], P.kn[n], P.an[n]])), P.X, P.head]; }, E.at(-1).t);
+  const F = frames(path, m), E = path.more?.play && path.more.m === m ? F : clock(move, F);
+  return suddenStep((t) => jointsOf(poseAt(move, E, t).P), E.at(-1).t);
 }
+export const jointsOf = (P) => [...LIMBS.flatMap((n) => (n[1] === 'h' ? [P.sh[n], P.el[n], P.wr[n]] : [P.hip[n], P.kn[n], P.an[n]])), P.X, P.head];
 function onePath(move, { C, opt: { drop, near, ...opt }, best, win }) {
   const c0 = performance.now(), sum = { evals: 0, slopes: 0, iterations: 0 }, one = (C1, o, d) => { const r = refinePath(move, C1, { reuse: 0, ...o, stop: d && best < Infinity ? (it, now) => { const J = now.J + 100 * now.bad; return (it >= d[1] && J > d[0] * best) || (it >= d[3] && J > d[2] * best); } : null }); for (const k in sum) sum[k] += r[k]; return r; };
   let r; if (near) { const { drop: d, go, ...o } = near; r = one(C, win ? { ...o, win } : o, d); if (r.last.J + 100 * r.last.bad < go * best) r = one(r.last.C, opt, drop); else r.ok = false; } else r = one(C, opt, drop);

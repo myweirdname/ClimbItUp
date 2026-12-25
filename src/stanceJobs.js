@@ -19,7 +19,6 @@ import { makeProblem, COST_VERSION } from './stanceCost.js';
 import * as Search from './stanceSearch.js';
 import { makeMove } from './movePath.js';
 import * as Paths from './pathPlanner.js';
-import { jumpOf } from './pathSearch.js';
 import { fastMove, doTask as fastTask } from './fastMove.js';
 
 // The search is only known through its task list: searchPlan(problem, { seed }) is a generator that yields lists of tasks and returns the result of search();
@@ -105,10 +104,10 @@ const first = {
 const fast = {
   version: `${COST_VERSION}+fast-7`, lead: true,
   open: path.open,
-  task(move, t) { if (t.do !== 'time') return fastTask(move, t); const r = Paths.task(move, t); return { ...r, ...jumpOf(move, { ...t.path, more: r.more }) }; },
+  task: (move, t) => (t.do === 'finish' ? Paths.task(move, t) : fastTask(move, t)),
   async plan(job, move, run, note = () => {}) {
     const r = await fastMove(move, Array.from(job.A), run, { log: (stage) => note({ stage }) }), { level, mark } = r; if (!r.ok) return { ok: false, why: r.why, blocked: [...new Set((r.blocked || []).flatMap(([, list]) => list || []))], level, mark };
-    const { C, spans, S, J, canB, costB, bestB, weak, seconds } = r, [t] = await run([{ do: 'time', path: { C, spans } }]);
+    const { C, spans, S, J, canB, costB, bestB, weak, seconds } = r, t = await Paths.finish(move, { C, spans }, run, { seen: r.seen, jump: true });
     return { ok: !t.wrong, why: t.wrong ? 'path' : null, C, spans, more: t.more, S, J, frames: Paths.FRAMES, time: t.time, wrong: t.wrong, worst: t.worst, jump: t.jump, jumpAt: t.jumpAt, level, mark, canB, costB, bestB, weak, seconds };
   },
 };

@@ -9,7 +9,7 @@
 //   - thigh nearly straight out to the side: flexion and rotation turn 180° there (gimbal). Never allowed (abduction ends at 75°); there they count less and less, abduction shows the way back
 //   - an angle that passes ±180°: far too much one way becomes far too much the other way. Here the excess is measured to the nearest end of the range, over whichever side
 //   - upper arm straight across the chest to the other side (rotation), fingers square to the forearm (the other wrist angle): the same as the thigh
-import { bounds, LIM } from './anatomy.js';
+import { bounds, boundsOf, LIM } from './anatomy.js';
 
 const D = Math.PI / 180, COS75 = Math.cos(75 * D), ACROSS = 1 - Math.cos(30 * D), SQUARE = Math.sin(10 * D); // where the angles start to count less: outside what is allowed (75° = LIM.hip.abd90) [30° and 10°: assumption]
 // A sudden step: a joint that is faster in one frame of the screen than in the frame before AND the frame after it (m/s more). Whether such a step falls inside one frame or is cut in two is chance, so
@@ -33,7 +33,7 @@ const turned = (x, lo, hi) => { const mid = (hi - lo) / 2; return x - 360 * Math
 // One limb: null when all its joint limits hold, else { a: angles in the steady notation, w: how much each still counts (1 … 0 where it loses its meaning), ends: { angle: [lo, hi] }, side }
 function steady(P, body, n) {
   const a0 = P.ang[n]; if (!a0) return null; const hand = n[1] === 'h', part = hand ? 'arm' : 'leg', K = LIM.knee, Y = LIM.ankle.yaw[1];
-  const yaw = (a) => { const k = Math.min(1, a.kflex / 90); return [K.er[1] * k + Y, K.ir[1] * k + Y]; }; let B = bounds(part, a0), broken = false;
+  const yaw = (a) => { const k = Math.min(1, a.kflex / 90); return [K.er[1] * k + Y, K.ir[1] * k + Y]; }; let B = boundsOf(part, a0), broken = false;
   if (!hand) { const [lo, hi] = yaw(a0); broken = a0.yaw > hi || -a0.yaw > lo; } for (const k in B) { const q = B[k]; if (Number.isFinite(q.x) && ((q.hi && q.x > q.hi[1][1]) || (q.lo && -q.x > q.lo[1][1]))) broken = true; } if (!broken) return null;
   const a = { ...a0 }, w = {}, ends = {}; let side = 1;
   if (!hand) {

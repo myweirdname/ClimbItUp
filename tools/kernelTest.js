@@ -1,0 +1,12 @@
+// Is src/poseForces.js made from the source as it is now, and do both builds give the same bits? node tools/kernelTest.js
+import { createHash } from 'node:crypto'; import { readFileSync } from 'node:fs'; import * as KN from '../src/poseForces.js';
+let red = 0; const check = (name, ok, more = '') => { if (!ok) red++; console.log(ok ? 'ok   ' : 'RED  ', name, more); };
+const now = createHash('sha256').update(readFileSync(new URL('../src/kernel/poseForces.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')).digest('hex'); check('the build belongs to the source', now === KN.SOURCE, now === KN.SOURCE ? '' : '→ node tools/buildKernel.js');
+let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 * 2 - 1, A = KN.load(true), B = KN.load(false), W = 600; let same = 0, answers = 0; const COUNT = 300;
+for (let q = 0; q < COUNT; q++) { // random questions of every size: the inputs need not be a real pose
+  const K = 17 + q % 7, con = 2 + q % 3, nf = 3 * con, n = nf - 5 + (con === 2 ? 1 : 0), m = 4 * con, missed = q % 5 === 0 ? 1 : 0, X = new Float64Array(KN.SIZE); for (let i = 0; i < KN.OC; i++) X[i] = q % 4 || i % 7 ? rnd() : 0;
+  for (let i = 0; i < 16; i++) { X[KN.SK + i] = 1 + Math.abs(rnd()); X[KN.ST + i] = 0.5; } for (let i = 0; i < 4; i++) { X[KN.PL + i] = i < con ? i : -1; X[KN.CH + i] = i < 2 ? 300 : 0; } for (let i = 0; i < m; i++) X[KN.EU + i] = i % 6 ? -50 : 50;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) X[KN.HH + i * n + j] = i === j ? 5 : 0; for (let r = 0; r < 23; r++) { const s = KN.SPEC + 8 * r; X[s] = 0.1 + Math.abs(rnd()); X[s + 1] = 0.1 + Math.abs(rnd()); X[s + 2] = r % 3 - 1; X[s + 4] = r % 4 - 1; X[s + 7] = r % 5 - 1; } for (let h = 0; h < 2; h++) { X[KN.HO + 8 * h] = h - 1 < 0 ? -1 : con - 1; X[KN.HO + 8 * h + 5] = 1; }
+  const [a, b] = [A, B].map((k) => { k.F.fill(0); k.F.set(X); const r = k.solve(K, n, nf, m, q % 2 ? 2 : 0, missed, q % 3 ? 0.01 : 0, W); if (r === 2) { for (let i = 0; i < n; i++) k.F[KN.Y2 + i] = k.F[KN.YY + i]; k.second(K, n, m, 0.02, 1e-3); } return r; }); if (a) answers++;
+  const p = new Uint32Array(A.F.buffer, 0, 2 * KN.SIZE), r = new Uint32Array(B.F.buffer, 0, 2 * KN.SIZE); if (a === b && p.every((x, i) => x === r[i])) same++; }
+check('with and without vectors: the same bits everywhere in the memory', same === COUNT, `${same} of ${COUNT} questions, ${answers} with an answer`); console.log(red ? 'RED' : 'all green'); process.exitCode = red ? 1 : 0;

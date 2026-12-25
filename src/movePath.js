@@ -360,11 +360,16 @@ export const LOOK_TIME = 1 / 120; // s: poses closer in time than this are not l
 // The poses the game draws between two clocked frames that are further apart in time than LOOK_TIME: a knee that straightens does most of it in the last 1/100 of a span, and a limit can be broken
 // there and nowhere else. To judge a path, together with E itself
 export function drawnBetween(move, E, dt = LOOK_TIME) {
-  const out = []; for (let i = 1; i < E.length; i++) { const T = E[i].t - E[i - 1].t, n = Math.ceil(T / dt - 1e-9); for (let k = 1; k < n; k++) out.push(poseAt(move, E.slice(i - 1, i + 1), E[i - 1].t + T * k / n)); } return out;
+  return placesBetween(E, dt).map((p) => posed(move, p));
+}
+export function placesBetween(E, dt = LOOK_TIME) { // the same, only where they are: { t, phase, u, v, turn }
+  const out = []; for (let i = 1; i < E.length; i++) { const T = E[i].t - E[i - 1].t, n = Math.ceil(T / dt - 1e-9); for (let k = 1; k < n; k++) out.push(placeAt(E.slice(i - 1, i + 1), E[i - 1].t + T * k / n)); } return out;
 }
 // The frame at time t (s): the 17 numbers between two clocked frames, evaluated in the phase they belong to → { phase, u, v, P, … }
-export function poseAt(move, E, t) {
+export const poseAt = (move, E, t) => posed(move, placeAt(E, t));
+const posed = (move, { t, phase, u, v, turn }) => ({ t, phase, u, v, ...evalFrame(move, phase, u, v, { open: true, turn }) });
+export function placeAt(E, t) {
   let i = E.findIndex((f) => f.t > t); if (i < 0) i = E.length - 1; const a = E[Math.max(0, i - 1)], b = E[i];
   const k = b.t > a.t ? Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t))) : 1, same = a.phase === b.phase, u = same ? a.u + (b.u - a.u) * k : b.u, v = same ? a.v.map((x, j) => x + (b.v[j] - x) * k) : b.v, turn = a.turn && b.turn ? a.turn.map((x, j) => x + (b.turn[j] - x) * k) : null;
-  return { t, phase: b.phase, u, v, ...evalFrame(move, b.phase, u, v, { open: true, turn }) };
+  return { t, phase: b.phase, u, v, turn };
 }

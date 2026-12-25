@@ -36,10 +36,10 @@
 // NO EQUILIBRIUM: graded, never flat (a flat penalty made the search get lost): friction cones widened step by step, 400 / 500 / 600 / 700, else
 //   1000. Broken limits: 10⁴ · (1 + Σ excess).
 import * as THREE from './three.js';
-import { LIM, bounds } from './anatomy.js';
+import { LIM, boundsOf } from './anatomy.js';
 import { BODIES } from './bodies.js';
 import { wall, withFloor } from './wallShape.js';
-import { stancePose, massPose, selfLimits, shoePoints, turnLimb, legSlots, shoeOf, limbNow, hullOf, HAND_AT, REACH_EPS } from './stancePose.js';
+import { stancePose, massPose, selfLimits, shoeRoom, turnLimb, legSlots, shoeOf, limbNow, hullOf, HAND_AT, REACH_EPS } from './stancePose.js';
 import { solveForces, forceSystem, solveBase, solveNear } from './body/fastStatics.js';
 import { passiveMoments, genericShare, ELBOW_END } from './body/passive.js';
 import { strengthOf, FMAX_BW, GRIP_BW, MU, G } from './body/strength.js';
@@ -155,6 +155,7 @@ function planOf(body, P) { // balls: which spheres [list of P, place in it, leg 
 }
 const planFor = (body, P) => { let q = NAMES.get(body.shape); if (!q || q.key !== P.shape.length) NAMES.set(body.shape, q = planOf(body, P)); return q; };
 const LN = Object.fromEntries(LIMBS.map((n) => [n, Object.fromEntries(['knee wall', 'hip joint wall', 'ankle wall', 'toes wall', 'shoe wall', 'foot tilt in', 'foot tilt out', 'elbow wall', 'shoulder wall', 'hand wall', 'fingers wall', 'foot in', 'foot out', 'foot turned', 'heel', 'knee back', 'foot', 'elbow end', 'hand below the wall', 'hand past upright', 'upper arm', 'forearm', 'thigh', 'shin'].map((k) => [k, `${n} ${k}`]))]));
+const LIMB_PART = new Set(LIMBS.flatMap((n) => ['upper arm', 'forearm', 'thigh', 'shin', 'foot'].map((k) => LN[n][k])));
 const JN = new Map(); const jn = (n, k) => { let m = JN.get(n); if (!m) JN.set(n, m = new Map()); let s = m.get(k); if (!s) m.set(k, s = n + k); return s; };
 const HN = new Map(); const hn = (name, i) => { let a = HN.get(name); if (!a) HN.set(name, a = []); return a[i] ||= `${name} hold ${i}`; };
 const WN = new Map(); const wn = (name) => { let a = WN.get(name); if (!a) WN.set(name, a = `${name} wall`); return a; };
@@ -188,8 +189,22 @@ function paddedWall(w, y) { let m = PADS.get(w); if (!m) PADS.set(w, m = new Map
 // Distance of the shoe to wall and pad; a foot that did not move (same objects from stancePose) keeps its answer
 function shoeDist(asked, P, n, key, shape) {
   const toe = P.toe[n], ax = P.footAx[n], q = asked.shoe[n]; if (q && q.toe === toe && q.ax === ax) return q.d;
-  let d = Infinity; for (const p of shoePoints(P, n, key)) d = Math.min(d, shape.dist(VA.set(p[0], p[1], p[2]), d));
+  const d = shoeRoom(P, n, key, shape);
   asked.shoe[n] = { toe, ax, d }; return d;
+}
+// Balls around the parts of the body [middle, radius with the flesh] (AROUND), and around those at the front of the list that belong to no limb (TRUNK_BALL, trunkParts = how many)
+let AROUND = new Float64Array(400), trunkParts = 0; const TRUNK_BALL = new Float64Array(4);
+const away = (B, o, x, y, z, more) => { const dx = x - B[o], dy = y - B[o + 1], dz = z - B[o + 2], r = B[o + 3] + more; return dx * dx + dy * dy + dz * dz > r * r; };
+function ballsAround(parts) {
+  const n = parts.length; if (AROUND.length < 4 * n) AROUND = new Float64Array(8 * n); let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, k = 0, on = true;
+  for (let j = 0; j < n; j++) {
+    const q = parts[j], a = q[1], b = q[2], r = q[4], x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2, z = (a[2] + b[2]) / 2, dx = b[0] - x, dy = b[1] - y, dz = b[2] - z, o = 4 * j;
+    AROUND[o] = x; AROUND[o + 1] = y; AROUND[o + 2] = z; AROUND[o + 3] = Math.sqrt(dx * dx + dy * dy + dz * dz) + Math.max(r[0], r[1]) + 1e-9;
+    if (on && LIMB_PART.has(q[0])) on = false; if (on) { k++; x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z); x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z); }
+  }
+  const x = (x0 + x1) / 2, y = (y0 + y1) / 2, z = (z0 + z1) / 2; let most = 0; trunkParts = k; if (!k) { TRUNK_BALL[0] = TRUNK_BALL[1] = TRUNK_BALL[2] = 0; TRUNK_BALL[3] = Infinity; return; }
+  for (let j = 0; j < k; j++) { const o = 4 * j, dx = AROUND[o] - x, dy = AROUND[o + 1] - y, dz = AROUND[o + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) + AROUND[o + 3]; if (!(d <= most)) most = d; } // (a pose without a place: NaN, then nothing is left out)
+  TRUNK_BALL[0] = x; TRUNK_BALL[1] = y; TRUNK_BALL[2] = z; TRUNK_BALL[3] = most + 1e-9;
 }
 // bound: the caller only needs to know that the penalty is above it → null as soon as that is certain
 export function limitsOf(S, P, shape, role = 'rest', bound = Infinity, only = null) { // only = one limb: just the limits that depend on it
@@ -200,7 +215,7 @@ export function limitsOf(S, P, shape, role = 'rest', bound = Infinity, only = nu
   const J = []; const put = (k, x) => { J.push(k, x); note(x); };
   const joints = (n, part, a) => {
     const known = asked.joints[n]; if (known && known.a === a) { const q = known.list; for (let i = 0; i < q.length; i += 2) put(q[i], q[i + 1]); return; }
-    const from = J.length, B = bounds(part, a); for (const k in B) { const q = B[k]; if (!Number.isFinite(q.x)) continue;
+    const from = J.length, B = boundsOf(part, a); for (const k in B) { const q = B[k]; if (!Number.isFinite(q.x)) continue;
       if (q.hi) put(jn(n, q.hi[0]), (q.x - q.hi[1][1]) / 100); if (q.lo) put(jn(n, q.lo[0]), (-q.x - q.lo[1][1]) / 100); }
     asked.joints[n] = { a, list: J.slice(from) };
   };
@@ -258,14 +273,16 @@ export function limitsOf(S, P, shape, role = 'rest', bound = Infinity, only = nu
     set(wn(name), far ? -NEAR : asked.depth(a, b, r[0] + NEAR, r[1] + NEAR) - NEAR);
     if (bad > most) return null;
   }
-  const O = S.obstacles || [];
-  for (let i = 0; i < O.length; i++) { const h = O[i], [hx, hy, hz] = h.p; for (let j = 0; j < parts.length; j++) {
+  // First a ball around every part, and one around all parts of the trunk: 19 in 20 pairs of a hold and a part are too far apart to report, and that is seen from the balls alone
+  const O = S.obstacles || [], np = parts.length; if (O.length) ballsAround(parts);
+  for (let i = 0; i < O.length; i++) { const h = O[i], [hx, hy, hz] = h.p, hr = h.r - HOLD_HIT + NEAR_HOLD + 2e-6; for (let j = away(TRUNK_BALL, 0, hx, hy, hz, hr) ? trunkParts : 0; j < np; j++) {
+    if (away(AROUND, 4 * j, hx, hy, hz, hr)) continue;
     const q = parts[j], own = q[5]; if (own && h.own?.includes(own)) continue;
     const a = q[1], b = q[2], r = q[4], ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const s = Math.max(0, Math.min(1, ((hx - a[0]) * ux + (hy - a[1]) * uy + (hz - a[2]) * uz) / Math.max(1e-9, ux * ux + uy * uy + uz * uz)));
     const x = hx - (a[0] + (b[0] - a[0]) * s), y = hy - (a[1] + (b[1] - a[1]) * s), z = hz - (a[2] + (b[2] - a[2]) * s), rr = r[0] + (r[1] - r[0]) * s + h.r - HOLD_HIT, reach = rr + NEAR_HOLD + 1e-6;
     if (x * x + y * y + z * z > reach * reach) continue;
-    const e = rr - len([x, y, z]); if (e > -NEAR_HOLD) set(hn(q[0], i), e);
+    const e = rr - Math.sqrt(x * x + y * y + z * z); if (e > -NEAR_HOLD) set(hn(q[0], i), e);
   } if (bad > most) return null; }
   for (let i = 0; i < J.length; i += 2) out.set(J[i], J[i + 1]);
   return out;
@@ -325,7 +342,8 @@ function lookOf(S, load, role) {
 }
 
 // strength.js with what is better known for this cost
-export function strengthFor(body) { const s = strengthOf(body); return body.sex === 'male' ? s : { ...s, elbow: { ...s.elbow, ext: ELBOW_EXT } }; }
+const STRONG = new WeakMap(); // (once per body: a path makes a problem for every pose)
+export function strengthFor(body) { let q = STRONG.get(body); if (!q) { const s = strengthOf(body); STRONG.set(body, q = body.sex === 'male' ? s : { ...s, elbow: { ...s.elbow, ext: ELBOW_EXT } }); } return q; }
 
 // is the limb of the move already on the hold it goes to? (hand: the wrist is there; foot: the ankle at its place on the toes is one foot length from the contact)
 function onNext({ limbs, next, body }) {
@@ -356,12 +374,12 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
     const P = stancePose(S, v, turn), limits = limitsOf(S, P, shape, role, open ? Infinity : bound); if (!limits) return { cost: 1e9, ok: false };
     let bad = 0; for (const x of limits.values()) if (!(x <= 0)) bad += Number.isFinite(x) ? x : 100;
     if (bad && !open) return { cost: 1e4 * (1 + bad), ok: false, limits, P }; if (only) return { cost: 0, ok: !bad, limits, P };
-    const Q = elastic ? heldAngles(P, S.body) : P, mp = massPose(Q), seg = segmentsOf(body, mp), forces = solveForces(body, mp, contacts, { passive: inBalance, curves: true, strength, light, elastic, seg, acc });
+    const Q = elastic ? heldAngles(P, S.body) : P, mp = massPose(Q), seg = segmentsOf(body, mp), pas = inBalance ? passiveMoments(body, mp, { strength, scale: inBalance }) : null, forces = solveForces(body, mp, contacts, { passive: inBalance, curves: true, strength, light, elastic, seg, acc, pas });
     if (forces.ok) {
       let ends = forces.discomfort, stretch = 0; const u = elastic ? [...forces.u] : null; // (discomfort = the end of range terms)
       if (u && forces.shares && !inCost) u.push(...forces.shares);
       if (inCost) {
-        const m = passiveMoments(body, Q, { strength, scale: inCost });
+        const m = passiveMoments(body, Q, { strength, scale: inCost, known: passive === 'measured' ? pas : null });
         ends = m.discomfort; for (const q of m.moments) stretch += (q.m / q.max) ** 2; if (u) u.push(...m.shares, ...m.moments.map((q) => q.m / q.max));
       }
       for (const n of ['lf', 'rf']) if (P.ang[n]) { const [x, y] = tiltOf(P, n); ends += x ** 2 + y ** 2; if (u) u.push(x, y); }
@@ -382,13 +400,14 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
 
   // Slopes of one pose: → { ...evaluate(v, elastic), turns: [17 × { u, w, limits }] }: what u, the place of the hip bone and the limits become when number j is `h` typical steps larger.
   // A turn of one limb only (the hip bone stays): only that limb is computed again. The forces: the same limits stay active (fastStatics.js solveNear).
-  const system = forceSystem(body, contacts), free = !S.limbs.lh || !S.limbs.rh, SC = steps, NV = SC.length; // (free: an arm that hangs lies against the legs)
+  let made; const systemOf = () => (made === undefined ? (made = forceSystem(body, contacts)) : made); // (only `around` asks for it)
+  const free = !S.limbs.lh || !S.limbs.rh, SC = steps, NV = SC.length; // (free: an arm that hangs lies against the legs)
   const OF = Array.from({ length: NV }, (_, j) => { if (j < 9) return null; if (j < 17 && S.slots) for (const n in S.slots) if (!S.limbs[n] && LEG_AT[n].includes(j)) return 'none'; if (j < 17) return ['lh', 'rh', 'lf', 'rf', 'lf', 'rf', 'lf', 'rf'][j - 9];
     for (const n of ['lh', 'rh']) if (turns && j === leanAt + HAND_AT[n]) return S.limbs[n]?.lean ? n : 'none'; // (the angle of a hand)
     for (const n in S.slots) if (S.slots[n].includes(j) && (!S.limbs[n] || S.limbs[n].free !== undefined)) return n; for (const n of LIMBS) if (S.limbs[n]?.nudge) return n; return 'none'; }); // which limb a number belongs to; 'none' = it does nothing here
   const held = (P) => massPose(heldAngles(P, S.body));
   const around = (v, h, known = null) => { // known = evaluate(v, elastic), when the caller has it
-    const base = { ...(known || evaluate(v, { open: true, light: true, elastic: true })) }; if (!base.u) return { ...base, turns: null };
+    const base = { ...(known || evaluate(v, { open: true, light: true, elastic: true })) }; if (!base.u) return { ...base, turns: null }; const system = systemOf();
     const near = system && !(base.limits.get('equilibrium') > -1e-3 + 1e-12) ? solveBase(system, body, held(base.P), segmentsOf(body, held(base.P)), { passive: inBalance, strength }) : null, q0 = near && neck ? neckCost(body, base.P).u : [], turns = [];
     const full = base.u, sq = (u) => { let s = 0; for (const x of u) s += x * x; return s; }; if (near) base.u = joined(near, base.P, q0); // (the two ways of computing differ by up to 5e-4 of the cost: never compare one with the other)
     const from = near ? sq(base.u) : 0;

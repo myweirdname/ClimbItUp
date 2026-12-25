@@ -1,6 +1,8 @@
 // Step 1: takes the snaps out of a finished path, after the search.
 //
-//   easePath(move, E, { sigma }) → { list, sigma } · E = clocked frames (movePath.js clock); list = the same movement as poses at a fixed rate: [{ phase, u, v, t }], both sides of a phase border present
+//   yield* easePath(move, E, { sigma }) → { list, sigma } · E = clocked frames (movePath.js clock); list = the same movement as poses at a fixed rate: [{ phase, u, v, t }], both sides of a phase border present
+//
+// It asks for all its poses in lists: yield [what, list] → the results of EASE[what](move, item) in the same order. Who runs it does them, alone or divided over workers (pathPlanner.js finished).
 //
 // WHY. A path may ask for a hip bone further away than a leg is long (up to 23 cm on vert-1-C move 2: it costs nothing). stancePose.js then puts the hip bone back on the edge of the reach: the knee is
 // locked (0.2°). Where the path comes back inside the reach it does so with speed, and a straight leg bends with the ROOT of what the hip gives: 6 mm is 14° already. So the knee snaps open, and a
@@ -24,13 +26,12 @@ const ends = (P, body, n) => (n[1] === 'h' ? [P.sh[n], P.wr[n], body.arm[n]] : [
 const reachOf = ([a, b], flex) => Math.sqrt(a * a + b * b + 2 * a * b * Math.cos(flex * D)); // length of a limb with this bend
 
 // The poses of a clocked path at a fixed step: { t, phase, u, v } with v = the 17 (20) numbers with the true place of the hip bone
-function sample(move, E) {
-  const T = E.at(-1).t, n = Math.max(8, Math.round(T * RATE_HZ)), out = []; let i = 1;
+function* sample(move, E) {
+  const T = E.at(-1).t, n = Math.max(8, Math.round(T * RATE_HZ)), at = []; let i = 1;
   for (let k = 0; k <= n; k++) { const t = T * k / n; while (i < E.length - 1 && E[i].t < t) i++; const a = E[i - 1], b = E[i], q = b.t > a.t ? Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t))) : 1, same = a.phase === b.phase;
-    const u = same ? a.u + (b.u - a.u) * q : b.u, v = same ? a.v.map((x, j) => x + (b.v[j] - x) * q) : b.v, e = evalFrame(move, b.phase, u, v, { open: true, light: true }); out.push({ t, phase: b.phase, u, w: withHip(move, e, v), flex: LIMBS.map((l) => flexOf(e.P, l)) }); }
-  return out;
+    const u = same ? a.u + (b.u - a.u) * q : b.u, v = same ? a.v.map((x, j) => x + (b.v[j] - x) * q) : b.v; at.push({ t, phase: b.phase, u, v }); }
+  const got = yield ['sample', at]; return at.map(({ t, phase, u }, k) => ({ t, phase, u, ...got[k] }));
 }
-const withHip = (move, e, v) => setHip(move, v, e.P.X);
 
 // WHERE THE HIP BONE GOES. Per pose: what the elbows and knees ask of it. A nearly straight limb asks for the length that goes with its smoothed bend, with weight c: from 0 (STRAIGHT[1]) to nearly exact
 // (STRAIGHT[0] and straighter; 1/KEPT is left: an arm and a leg stretched in one line would otherwise throw the hip bone sideways for a hair's breadth). No limb gets longer than `full`: straighter than its smoothed bend, as far as that is under LOOSE.
@@ -73,9 +74,15 @@ function wayBack(move, f, why) { // why = 'equilibrium': then also how far out o
   const d = new Float64Array(n); for (let r = 0; r < 30; r++) for (let i = 0; i < bad.length; i++) { let s = bad[i][1] - tolOf(bad[i][0]) + ROOM, g = 1e-9; for (let j = 0; j < n; j++) { s += G[i][j] * d[j]; g += G[i][j] ** 2; } if (s > 0) for (let j = 0; j < n; j++) d[j] -= s / g * G[i][j]; }
   return Array.from(d, (x, j) => Math.max(-0.5, Math.min(0.5, x)) * move.scale[j]);
 }
+export const EASE = { // the poses it asks for, one at a time (plain data in and out)
+  sample(move, { phase, u, v }) { const e = evalFrame(move, phase, u, v, { open: true, light: true }); return { w: setHip(move, v, e.P.X), flex: LIMBS.map((l) => flexOf(e.P, l)) }; },
+  asks: (move, { phase, u, v, flex, own, air }) => asks(move, phase, u, v, flex, own, air),
+  broken: (move, f) => broken(move, f),
+  back: (move, { why, ...f }) => wayBack(move, f, why),
+};
 const BACK = 16, OVER = 1.3, MORE = 1.15; // rounds of putting poses back, how much too far, and how that grows per round (what is spread and smoothed arrives smaller) [numerical]
-export function easePath(move, E, { sigmas = SIGMAS, log = null, keep = false, always = false } = {}) {
-  const S = sample(move, E), dt = S[1].t - S[0].t, tR = E.find((f) => f.phase === 1)?.t ?? 0, tG = E.find((f) => f.phase === 2)?.t ?? E.at(-1).t, end = E.at(-1), N = move.n;
+export function* easePath(move, E, { sigmas = SIGMAS, log = null, keep = false, always = false } = {}) {
+  const S = yield* sample(move, E), dt = S[1].t - S[0].t, tR = E.find((f) => f.phase === 1)?.t ?? 0, tG = E.find((f) => f.phase === 2)?.t ?? E.at(-1).t, end = E.at(-1), N = move.n;
   for (const sigma of sigmas) {
     const V = smoothRows(S.map((q) => [...q.w, ...q.flex]), dt, sigma), n = V.length; let list, bad, worst, before = Infinity;
     // The bend of the limb that moves says nothing about the hip bone around letting go and grabbing: smoothed, it already bends while the foot still stands, and the hip bone would have to make up for it
@@ -85,17 +92,19 @@ export function easePath(move, E, { sigmas = SIGMAS, log = null, keep = false, a
       const R = smoothRows(Array.from({ length: m + 1 }, (_, j) => [j === 0 ? 0 : j === m ? 1 : u0(a + j * h)]), h, sigma); for (let i = i0; i < i0 + k; i++) { const x = Math.max(0, Math.min(m - 1e-9, (S[i].t - a) / h)), j = Math.floor(x); way[i] = Math.max(0, Math.min(1, R[j][0] + (R[j + 1][0] - R[j][0]) * (x - j))); } }
     for (let round = 0; round <= BACK; round++) {
       list = [];
-      const X = hipWay(S.map((q, i) => asks(move, q.phase, way[i], V[i].slice(0, N), V[i].slice(N), ownOf(q.phase, q.t), airOf(q.phase, q.t))), dt, sigma), W = V.map((q, i) => setHip(move, q.slice(0, N), X[i]));
+      const X = hipWay(yield ['asks', S.map((q, i) => ({ phase: q.phase, u: way[i], v: V[i].slice(0, N), flex: V[i].slice(N), own: ownOf(q.phase, q.t), air: airOf(q.phase, q.t) }))], dt, sigma), W = V.map((q, i) => setHip(move, q.slice(0, N), X[i]));
       const put = (phase, u, v, t, i) => list.push({ phase, u, v, t, i, own: ownOf(phase, t), air: airOf(phase, t) });
       const mix = (t) => { const x = Math.max(0, Math.min(n - 1, t / dt)), i = Math.min(n - 2, Math.floor(x)), k = x - i; return W[i].map((y, j) => y + (W[i + 1][j] - y) * k); };
       S.forEach((q, i) => { // (at a phase border: the same pose once in each phase)
         const last = S[i - 1]; if (last && last.phase !== q.phase) for (let p = last.phase; p < q.phase; p++) { const t = p === 0 ? tR : tG, y = mix(t); put(p, 1, y, t, i); put(p + 1, 0, y, t, i); }
         if (i === 0) list.push({ phase: q.phase, u: q.u, v: rest(E[0].v, S[0].w), t: 0 }); else if (i === n - 1) list.push({ phase: end.phase, u: end.u, v: rest(end.v, S[n - 1].w), t: end.t }); else put(q.phase, way[i], W[i], q.t, i);
       });
-      bad = 0; worst = null; const back = S.map(() => null), say = []; for (const f of list) { const w = broken(move, f); if (!w) continue; bad++; if (!worst || w[1] > worst[1]) worst = [...w, f.phase, f.u, f.t]; if (f.i !== undefined) say.push([w, f]); }
+      bad = 0; worst = null; const back = S.map(() => null), say = [], wrong = yield ['broken', list.map(({ phase, u, v }) => ({ phase, u, v }))]; for (const [k, f] of list.entries()) { const w = wrong[k]; if (!w) continue; bad++; if (!worst || w[1] > worst[1]) worst = [...w, f.phase, f.u, f.t]; if (f.i !== undefined) say.push([w, f]); }
       const every = Math.max(1, Math.floor(sigma / dt / 3)); // (neighbours need nearly the same change: of every few the worst one)
-      for (let k = 0; k < say.length; k += every) { const f = say.slice(k, k + every).reduce((a, b) => (b[0][1] > a[0][1] ? b : a))[1]; { const d = wayBack(move, f, broken(move, f)[0]), o = back[f.i]; if (d) back[f.i] = o ? o.map((x, j) => (Math.abs(x) > Math.abs(d[j]) ? x : d[j])) : d; } }
-      if (!bad || round === BACK || (round >= 6 && round % 3 === 0 && worst[1] > 0.8 * before)) break; if (round % 3 === 0) before = worst[1];
+      if (!bad || round === BACK || (round >= 6 && round % 3 === 0 && worst[1] > 0.8 * before)) break;
+      const worse = []; for (let k = 0; k < say.length; k += every) worse.push(say.slice(k, k + every).reduce((a, b) => (b[0][1] > a[0][1] ? b : a)));
+      (yield ['back', worse.map(([w, { phase, u, v, own, air }]) => ({ phase, u, v, own, air, why: w[0] }))]).forEach((d, k) => { const { i } = worse[k][1], o = back[i]; if (d) back[i] = o ? o.map((x, j) => (Math.abs(x) > Math.abs(d[j]) ? x : d[j])) : d; });
+      if (round % 3 === 0) before = worst[1];
       // put back smoothly: every change is spread over its neighbours with the same width; the sum of smooth changes is smooth
       const add = V.map(() => new Float64Array(N)), r = Math.ceil(3 * sigma / dt), top = V.map(() => new Float64Array(N)); back.forEach((d, i) => { if (d) for (let k = Math.max(1, i - r); k <= Math.min(n - 2, i + r); k++) { const g = Math.exp(-0.5 * ((k - i) * dt / sigma) ** 2) * Math.min(1, 1.5 * dt * Math.min(k, n - 1 - k) / sigma); for (let j = 0; j < N; j++) if (Math.abs(g * d[j]) > Math.abs(top[k][j])) top[k][j] = g * d[j]; } });
       const soft = smoothRows(top.map((q) => Array.from(q)), dt, sigma / 2); soft.forEach((q, i) => q.forEach((x, j) => { V[i][j] += OVER * MORE ** round * x; }));

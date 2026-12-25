@@ -56,19 +56,19 @@ const DO = {
   looks: (move, { list }) => doLooks(move, list),
   slopes: (move, { list }) => doSlopes(move, list),
   check: (move, { C }) => check(move, C),
-  frames: (move, { C, part, of }) => { const path = { C, spans: spansOf(move, C.length - 2) }, [a, b] = cutOf(frames(path, FRAMES).length, part, of); path.more = fineFrames(move, path, FRAMES, [a, b]); const F = frames(path, FRAMES), k = path.more.at.length, E = F.slice(a, b + k).map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true }) })); return { sum: judged(move, E), E: E.map(slim) }; },
-  drawn: (move, { E }) => judged(move, drawnBetween(move, E)),
+  frames: (move, { C, part, of }) => { const path = { C, spans: spansOf(move, C.length - 2) }, [a, b] = cutOf(frames(path, FRAMES).length, part, of); path.more = fineFrames(move, path, FRAMES, [a, b]); const F = frames(path, FRAMES), k = path.more.at.length, E = F.slice(a, b + k).map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true }) })); return { sum: judged(move, E), at: path.more.at, E: E.map(slim) }; },
+  drawn: (move, { E }) => { const D = drawnBetween(move, E); return { ...judged(move, D), D: D.map(({ t, P }) => ({ t, P: { skull: P.skull } })) }; },
   value(move, { C, m }) { const r = refinePath(move, C, { m, iterations: 0 }); return { J: r.J, worst: r.last.worst, bad: r.last.bad }; }, // the path cost of any path, measured as in the search
   plain: (move, { t }) => pathTask(move, t),
 };
 export const doTask = (move, t) => DO[t.do](move, t);
 // The check below divided over the workers: every frame (with the fine ones before it) is looked at by one of them, the time follows here, then the frames as they are drawn in between
 const cutOf = (n, part, of) => [Math.floor(n * part / of), Math.floor(n * (part + 1) / of)];
-const slim = ({ phase, u, v, w, leg, P }) => ({ phase, u, v, w, leg, P: { X: P.X, pelvis: P.pelvis, skull: P.skull, ang: P.ang } }); // (what `timed` reads)
+const slim = ({ phase, u, v, w, leg, P }) => ({ phase, u, v, w, leg, P: { X: P.X, pelvis: P.pelvis, skull: P.skull, ang: P.ang, turn: P.turn } }); // (what `timed` and pathPlanner.js read)
 function judged(move, E) { let wrong = 0, worst = 0, at = '', weak = 0; for (const f of E) { let bad = !Number.isFinite(f.cost), lag = f.phase === 1 ? f.P.lag || 0 : 0; if (lag > 1e-4) { bad = true; if (lag > worst) { worst = lag; at = 'limb behind'; } } for (const [k, q] of f.limits) { if (!(q <= tolOf(k))) bad = true; if (q > worst) { worst = q; at = k; } } if (bad) wrong++; if (f.tooWeak?.length) weak++; } return { wrong, worst, at, weak }; }
 export async function checkAll(move, C, run) {
   const of = Math.max(1, run.workers || 1), r = await run(Array.from({ length: of }, (_, part) => ({ do: 'frames', C, part, of }))), E = timed(Object.assign(r.flatMap((q) => q.E), { uneven: true }), move.room), n = E.length;
-  const s = await run(Array.from({ length: of }, (_, part) => { const [a, b] = cutOf(n - 1, part, of); return { do: 'drawn', E: E.slice(a, b + 1).map(({ phase, u, v, t }) => ({ phase, u, v, t })) }; })), all = [...r.map((q) => q.sum), ...s], top = all.reduce((a, b) => (b.worst > a.worst ? b : a)); return { wrong: all.reduce((x, q) => x + q.wrong, 0), worst: top.worst, at: top.at, weak: all.reduce((x, q) => x + q.weak, 0), frames: n, seconds: E.at(-1).t };
+  const s = await run(Array.from({ length: of }, (_, part) => { const [a, b] = cutOf(n - 1, part, of); return { do: 'drawn', E: E.slice(a, b + 1).map(({ phase, u, v, t }) => ({ phase, u, v, t })) }; })), all = [...r.map((q) => q.sum), ...s], top = all.reduce((a, b) => (b.worst > a.worst ? b : a)); return { wrong: all.reduce((x, q) => x + q.wrong, 0), worst: top.worst, at: top.at, weak: all.reduce((x, q) => x + q.weak, 0), frames: n, seconds: E.at(-1).t, seen: { at: r.flatMap((q) => q.at), E, between: s.flatMap((q) => q.D), worst: top.worst } }; // (seen: for pathPlanner.js finish, which starts with exactly these frames)
 }
 function check(move, C) { // the final check of pathPlanner.js (timed), with the same fine frames, so a path that passes here also passes there; weak = frames that need more than the strength of a joint (only information, planHall does not judge it either)
   const path = { C, spans: spansOf(move, C.length - 2) }; path.more = fineFrames(move, path, FRAMES); const E = clock(move, frames(path, FRAMES)); let wrong = 0, worst = 0, at = '', weak = 0;
@@ -161,7 +161,7 @@ export async function fastMove(move, A, run, { seed = 1, rule = RULE, log = null
     spare.push(...top.slice(0, 5)); // (also the one that failed: the longer search has other settings)
     return { good, rough };
   };
-  const yes = (r) => { note('done'); const { b, S, C, J, wrong, worst, at, weak, seconds } = r; return { ...out, ok: true, C, spans: spansOf(move, C.length - 2), J, S, wrong, worst, at, weak, seconds, rank: r.rank, costB: b.cost, canB: b.can, bestB: got.B[0].cost }; };
+  const yes = (r) => { note('done'); const { b, S, C, J, wrong, worst, at, weak, seconds } = r; return { ...out, ok: true, C, spans: spansOf(move, C.length - 2), J, S, wrong, worst, at, weak, seconds, seen: r.seen, rank: r.rank, costB: b.cost, canB: b.can, bestB: got.B[0].cost }; };
   let a = await attempt(0); if (a.good) return yes(a.good);
   if (!out.level) { await widen_(); await second(500); } a = await attempt(50); if (a.good) return yes(a.good); // (also when the stances already needed the wide search: other rows)
   if (rule.last < 2) return no('path');

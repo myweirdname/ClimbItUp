@@ -41,17 +41,20 @@ export function backFactor(flex) { // flex: + = round, − = hollow (degrees)
   return 1 - slope / upright * (ramp(-flex) - ramp(-flex - BACK.end));
 }
 const NO_LOWER_END = 'ankle.plantar';
+// What every name needs, by name. A Map, not TABLE[sex][key]: a name put together at run time makes the browser engine throw its fast version of curveFactor away at every call (seen in V8: 700 times in a few seconds)
+const CURVE = Object.fromEntries(['female', 'male'].map((s) => [s, new Map(Object.entries(TABLE[s]).map(([k, c]) => { const range = RANGE[k.slice(0, k.indexOf('.'))]; return [k, { cubic: null, bend: false, c, low: k === NO_LOWER_END ? -Infinity : range[0], high: range[1] }]; }))]));
+for (const m of Object.values(CURVE)) for (const [k, e] of Object.entries(CUBIC)) m.set(k, { cubic: e, bend: k === 'elbow.flex', c: null, low: 0, high: 0 });
 const FLOOR = 0.05; // [assumption] never less than 5 % of the peak (nothing is divided by zero)
 
 // Factor (FLOOR..1) for 'hip.ext', 'knee.flex', 'ankle.plantar', … at the joint angle in degrees; 1 where there is no curve.
 export function curveFactor(sex, key, deg) {
-  if (key === 'elbow.flex' && deg > 130) return Math.max(FLOOR, AT130 * (1 - elbowShare(deg)) / (1 - elbowShare(130)));
-  if (key === 'elbow.flex' && deg > 120) { const x = cubic(CUBIC[key].k, 120 * D) / CUBIC[key].top; return x + (AT130 - x) * (deg - 120) / 10; }
-  const e = CUBIC[key]; if (e) return Math.max(FLOOR, cubic(e.k, Math.min(e.range[1], Math.max(e.range[0], deg)) * D) / e.top);
-  const c = TABLE[sex === 'male' ? 'male' : 'female'][key]; // a child uses the female columns, as in strength.js [assumption]
-  if (!c) return 1;
-  const range = RANGE[key.slice(0, key.indexOf('.'))];
-  const th = Math.min(range[1], Math.max(key === NO_LOWER_END ? -Infinity : range[0], deg * D));
+  const q = (sex === 'male' ? CURVE.male : CURVE.female).get(key); if (!q) return 1; // a child uses the female columns, as in strength.js [assumption]
+  const e = q.cubic; if (e) {
+    if (q.bend && deg > 130) return Math.max(FLOOR, AT130 * (1 - elbowShare(deg)) / (1 - elbowShare(130)));
+    if (q.bend && deg > 120) { const x = cubic(e.k, 120 * D) / e.top; return x + (AT130 - x) * (deg - 120) / 10; }
+    return Math.max(FLOOR, cubic(e.k, Math.min(e.range[1], Math.max(e.range[0], deg)) * D) / e.top);
+  }
+  const c = q.c, th = Math.min(q.high, Math.max(q.low, deg * D));
   const x = c[0] * (th - c[1]);
   return Math.abs(x) > Math.PI / 2 ? FLOOR : Math.max(FLOOR, Math.cos(x));
 }

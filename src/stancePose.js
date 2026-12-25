@@ -308,6 +308,12 @@ function soleAxes(t, r, key) {
   return { t, r, sole: add(mul(t, q[0]), mul(n, q[1])), up: add(mul(n, q[0]), mul(t, -q[1])) };
 }
 // The points of the shoe in the world; ball = where the ball of the foot is
+// The distance of the shoe to a wall: those points one by one, without making a list of them
+export function shoeRoom(P, n, key, shape) {
+  const { sole, up, r } = P.footAx[n], b = P.toe[n], m = -SIDES[n], q = pointsOf(key); let d = Infinity;
+  for (let i = 0; i < q.length; i++) { const p = q[i], x = p[0], y = p[1], z = p[2]; d = Math.min(d, shape.dist(at3.set(b[0] + sole[0] * x + r[0] * m * y + up[0] * z, b[1] + sole[1] * x + r[1] * m * y + up[1] * z, b[2] + sole[2] * x + r[2] * m * y + up[2] * z), d)); }
+  return d;
+}
 export function shoePoints(P, n, key) {
   const { sole, up, r } = P.footAx[n], b = P.toe[n], m = -SIDES[n];
   return pointsOf(key).map(([x, y, z]) => [b[0] + sole[0] * x + r[0] * m * y + up[0] * z, b[1] + sole[1] * x + r[1] * m * y + up[1] * z, b[2] + sole[2] * x + r[2] * m * y + up[2] * z]);
@@ -315,10 +321,11 @@ export function shoePoints(P, n, key) {
 // Which point of the sole [forward, inward] from the ball stands on the contact point: the nearest to the ball for which the shoe fits in front of the wall. The further that
 // point lies towards the wall (`need`, m, square to the hold), the further the shoe is from it. For one flat wall `need` follows from the room; where another panel begins near
 // the hold it is solved on the real wall (dist): 0 = the shoe just clears it.
+let ARMS = new Float64Array(0); const SPOT = [0.5, 0.5, 0.5]; // (work space of standsOn)
 const FITS = 1e-4, NEAR_ZERO = 1e-8; // m: the shoe stays this far from the wall (rounding)
 export function standsOn(n, A, c, room, key, dist = null) {
   const { front } = shoeOf(key), points = pointsOf(key), m = -SIDES[n], a = -dot(A.sole, c.out), b = -dot(A.r, c.out) * m, u = -dot(A.up, c.out), g2 = a * a + b * b;
-  let far = -Infinity, first = 0; points.forEach(([x, y, z], i) => { const q = x * a + y * b + z * u; if (q > far) { far = q; first = i; } });
+  let far = -Infinity, first = 0; for (let i = 0; i < points.length; i++) { const p = points[i], q = p[0] * a + p[1] * b + p[2] * u; if (q > far) { far = q; first = i; } }
   let most = -Infinity, top = null; for (const q of front) { const p = q[0] * a + q[1] * b; if (p > most) { most = p; top = q; } }
   const at = (need) => { // the points at least that far towards the wall lie beyond one straight line across the front of the sole, so the nearest is on that line
     if (need <= 0) return [0, 0]; if (need >= most) return top;
@@ -330,10 +337,11 @@ export function standsOn(n, A, c, room, key, dist = null) {
     const s = Math.max(lo, Math.min(hi, 0)); return [(need * a - s * b) / g2, (need * b + s * a) / g2];
   };
   let x0 = Math.max(0, Math.min(most, far - Math.max(0, room - FITS))); if (!dist) return at(x0);
-  const arms = points.map(([x, y, z]) => add(add(mul(A.sole, x), mul(A.r, m * y)), mul(A.up, z))), lack = (need) => { // how much the shoe is short of fitting
-    const [x, y] = at(need), o = sub(sub(c.p, mul(A.sole, x)), mul(A.r, m * y)); let d = Infinity; for (const q of arms) d = Math.min(d, dist(add(o, q), d)); return FITS - d;
+  const S = A.sole, R = A.r, U = A.up, count = points.length, arms = ARMS.length >= 3 * count ? ARMS : (ARMS = new Float64Array(6 * count));
+  for (let k = 0; k < count; k++) { const p = points[k === 0 ? first : k <= first ? k - 1 : k], x = p[0], y = m * p[1], z = p[2], o = 3 * k; arms[o] = S[0] * x + R[0] * y + U[0] * z; arms[o + 1] = S[1] * x + R[1] * y + U[1] * z; arms[o + 2] = S[2] * x + R[2] * y + U[2] * z; } // (the point nearest to a flat wall first: then the others are soon known to be further away)
+  const lack = (need) => { // how much the shoe is short of fitting
+    const [x, y] = at(need), o = sub(sub(c.p, mul(A.sole, x)), mul(A.r, m * y)); let d = Infinity; for (let k = 0; k < 3 * count; k += 3) { SPOT[0] = o[0] + arms[k]; SPOT[1] = o[1] + arms[k + 1]; SPOT[2] = o[2] + arms[k + 2]; d = Math.min(d, dist(SPOT, d)); } return FITS - d;
   };
-  arms.unshift(...arms.splice(first, 1)); // (the point nearest to a flat wall first: then the others are soon known to be further away)
   let f0 = lack(x0); if (Math.abs(f0) < NEAR_ZERO || (f0 < 0 && !x0) || (f0 > 0 && x0 >= most)) return at(x0);
   // a bracket: from the first guess in steps of what is missing, then the regula falsi (Illinois)
   let x1 = x0, f1 = f0; for (let i = 0; i < 40 && f1 * f0 > 0; i++) { x0 = x1; f0 = f1; x1 = Math.max(0, Math.min(most, x1 + 1.5 * f1 + Math.sign(f1) * 1e-6)); if (x1 === x0) return at(x1); f1 = lack(x1); }

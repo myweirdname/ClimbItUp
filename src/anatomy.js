@@ -110,6 +110,11 @@ const pw = (x, knots) => {
 // Limits for a given pose (coupled). Returns per angle { x, hi: [name, [norm, extreme]], lo: [name, pair] }:
 // x > hi = too far on the high side, −x > lo = too far on the low side. part: 'arm' | 'leg' | 'spine' | 'neck'.
 // Used by violations() and by range(): exactly the same limits.
+const ONCE = [], KEEP = 8; let next = 0; // the last answers of boundsOf, by the angles themselves (an object that is not changed any more)
+export function boundsOf(part, a) { // = bounds, for the same angles asked several times in a row; the answer is only read
+  for (let i = 0; i < ONCE.length; i++) if (ONCE[i].a === a) return ONCE[i].B;
+  const q = { a, B: bounds(part, a) }; ONCE[next] = q; next = (next + 1) % KEEP; return q.B;
+}
 export function bounds(part, a) {
   if (part === 'leg') {
     const H = LIM.hip, K = LIM.knee, A = LIM.ankle;
