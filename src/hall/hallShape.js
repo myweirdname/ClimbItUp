@@ -20,9 +20,11 @@
 // the right way, otherwise bisection; then the minimum over the blocks. On a single flat face this gives exactly the end
 // formulas of the plane (min(a.z, b.z), the deeper end sphere of a cone) – the anchor test (vertical section S2 = plane z = 0)
 // is bit-identical.
-// Speed: a block is only computed if the distance to its bounding box (a lower bound) can beat the best so far; the
-// block that was nearest last time is tried first. So only the blocks around the body are computed ("local blocks"),
-// without a fixed radius.
+// Speed: a block is only computed if the distance to its bounding box (a lower bound) can beat the best so far, and only
+// the blocks that can be the nearest at that place are looked at: the space is divided into small cubes, and for each cube
+// (made when a question first falls in it) it is worked out once which blocks and faces can be the nearest for ANY point in
+// it (a distance never changes more than the point moves). The lists depend only on the cube, never on earlier questions,
+// and what is left out is more than SAFE further away: the answer is the same to the last bit as without them.
 import * as THREE from '../three.js';
 
 // Thickness of the band of blocks behind a panel (m). Only the back of the band is not a real surface (the meshes are solid
@@ -34,6 +36,9 @@ export const BAND = 1;
 // the body (TOUCH = 1 cm).
 const SEG_EPS = 1e-7;
 const GOLD = (Math.sqrt(5) - 1) / 2;
+// The cubes: edge, room around the blocks that is divided (m; a question outside it looks at all blocks), most cubes (a larger wall does without them), and the margin
+// that keeps rounding (1e-15 m) out of the choice of what is left out
+const CUBE = 0.125, ROOM = 1.5, MOST = 4e6, SAFE = 1e-9;
 
 // ---------- one convex block ----------
 // face = { n: [x, y, z] (unit, outward), off (n·p on the face), pts, edges: [{ a, b, ab, abab, en, eoff }], real, box }
@@ -118,6 +123,9 @@ function blockSd(B, x, y, z, enough = Infinity) {
   return best;
 }
 
+// A place that is not a number (a pose that could not be worked out) counts as endlessly deep in the wall
+const lost = (x, y, z) => x !== x || y !== y || z !== z;
+
 // Distance from a point to a box (0 inside): lower bound for the distance to everything inside the box. The box = six numbers of F from place i on
 function boxDist(F, i, x, y, z) {
   const dx = Math.max(F[i] - x, 0, x - F[i + 3]), dy = Math.max(F[i + 1] - y, 0, y - F[i + 4]), dz = Math.max(F[i + 2] - z, 0, z - F[i + 5]);
@@ -193,11 +201,40 @@ export function unionShape(blocks, name = 'hall') {
   const nB = blocks.length, flat = blocks.map((B) => ({ box: Float64Array.of(B.box.min.x, B.box.min.y, B.box.min.z, B.box.max.x, B.box.max.y, B.box.max.z), flat: B.faces.map(flatFace) }));
   const realFaces = blocks.flatMap((B, i) => flat[i].flat.filter((_, k) => B.faces[k].real));
 
+  // ---- the cubes ----
+  const lo = [0, 1, 2].map((k) => Math.min(...flat.map((B) => B.box[k])) - ROOM), [ox, oy, oz] = lo;
+  const [nx, ny, nz] = lo.map((o, k) => Math.ceil((Math.max(...flat.map((B) => B.box[k + 3])) + ROOM - o) / CUBE)), ALL = { near: flat, real: realFaces, low: null, one: null };
+  let place = null; const cubes = [null]; // place of a cube → its number in the list (0 = not made yet)
+  // near = the blocks that can be the nearest one, real = the real faces that can be the nearest one (both in the order of the whole list), low = per block: no point in the cube is
+  // nearer to it than this, one = the only face that counts here, with every projection inside it: then the distance to its plane is the answer (null = more than one)
+  function makeCube(ix, iy, iz) {
+    const x = ox + (ix + 0.5) * CUBE, y = oy + (iy + 0.5) * CUBE, z = oz + (iz + 0.5) * CUBE, half = CUBE / 2, h = half * Math.sqrt(3) + SAFE;
+    const reach = (F, i) => half * (Math.abs(F[i]) + Math.abs(F[i + 1]) + Math.abs(F[i + 2])) + SAFE, off = (F, i) => F[i] * x + F[i + 1] * y + F[i + 2] * z - F[i + 3]; // (of a plane, over the whole cube)
+    const d = flat.map((B) => blockSd(B, x, y, z)), least = Math.min(...d), near = flat.filter((_, i) => d[i] <= least + 2 * h);
+    const r = realFaces.map((F) => faceClosest(F, x, y, z, off(F, 0))), rLeast = Math.min(...r), real = realFaces.filter((_, i) => r[i] <= rLeast + 2 * h);
+    let one = null;
+    if (near.length === 1) {
+      const faces = near[0].flat, F = faces.reduce((a, b) => (off(b, 0) > off(a, 0) ? b : a)); let sure = least > h || (real.length === 1 && real[0] === F);
+      for (const f of faces) if (f !== F && off(f, 0) + reach(f, 0) >= off(F, 0) - reach(F, 0)) sure = false;
+      for (let i = HEAD; i < F.length; i += EDGE) if (off(F, i) + reach(F, i) >= CLEAR) sure = false;
+      if (sure) one = F;
+    }
+    return { near, real, low: Float64Array.from(d, (q) => q - h), one };
+  }
+  function cubeAt(x, y, z) {
+    const qx = (x - ox) / CUBE, qy = (y - oy) / CUBE, qz = (z - oz) / CUBE;
+    if (!(qx >= 0 && qx < nx && qy >= 0 && qy < ny && qz >= 0 && qz < nz)) return ALL; // (also if a number is not a number)
+    if (!place) { if (nx * ny * nz > MOST) return ALL; place = new Int32Array(nx * ny * nz); }
+    const ix = Math.floor(qx), iy = Math.floor(qy), iz = Math.floor(qz), k = (ix * ny + iy) * nz + iz; let i = place[k];
+    if (i === 0) { i = place[k] = cubes.length; cubes.push(makeCube(ix, iy, iz)); }
+    return cubes[i];
+  }
+
   // inside the wall: depth = distance to the nearest REAL face (not a seam, not the back of the band)
-  function insideDepth(x, y, z, outN, outQ) {
+  function insideDepth(faces, x, y, z, outN, outQ) {
     let best = Infinity;
-    for (let i = 0; i < realFaces.length; i++) {
-      const F = realFaces[i]; if (boxDist(F, 4, x, y, z) >= best) continue;
+    for (let i = 0; i < faces.length; i++) {
+      const F = faces[i]; if (boxDist(F, 4, x, y, z) >= best) continue;
       const d = faceClosest(F, x, y, z, F[0] * x + F[1] * y + F[2] * z - F[3]);
       if (d < best) {
         best = d;
@@ -209,14 +246,21 @@ export function unionShape(blocks, name = 'hall') {
   }
   // signed distance of the union (+ normal, closest point); no memory of earlier questions
   function query(p, outN, outQ) {
-    const { x, y, z } = p; let best = Infinity, bi = -1;
-    for (let i = 0; i < nB; i++) {
-      const B = flat[i]; if (boxDist(B.box, 0, x, y, z) >= best) continue;
-      const d = blockSd(B, x, y, z, best);
-      if (d < best) { best = d; bi = i; }
+    const { x, y, z } = p; if (lost(x, y, z)) return -Infinity;
+    const C = cubeAt(x, y, z), F = C.one;
+    if (F) {
+      const s = F[0] * x + F[1] * y + F[2] * z - F[3];
+      if (outN) outN.set(F[0], F[1], F[2]); if (outQ) outQ.set(x - s * F[0], y - s * F[1], z - s * F[2]);
+      return s > 0 ? s : -Math.abs(s);
     }
-    if (best <= 0) return insideDepth(x, y, z, outN, outQ);
-    if (outN || outQ) { blockSd(flat[bi], x, y, z); if (outN) outN.set(bnx, bny, bnz); if (outQ) outQ.set(bqx, bqy, bqz); }
+    const near = C.near; let best = Infinity, nearest = null;
+    for (let i = 0; i < near.length; i++) {
+      const B = near[i]; if (boxDist(B.box, 0, x, y, z) >= best) continue;
+      const d = blockSd(B, x, y, z, best);
+      if (d < best) { best = d; nearest = B; }
+    }
+    if (best <= 0) return insideDepth(C.real, x, y, z, outN, outQ);
+    if (outN || outQ) { blockSd(nearest, x, y, z); if (outN) outN.set(bnx, bny, bnz); if (outQ) outQ.set(bqx, bqy, bqz); }
     return best;
   }
 
@@ -238,14 +282,25 @@ export function unionShape(blocks, name = 'hall') {
     }
     return v;
   }
-  // smallest f over the union (min over the blocks), with the exact depth if it is inside the wall
+  // f is nowhere below this for block B: the distance to a plane of B is never more than the distance to B, and along the segment it is smallest at an end
+  function segLow(B, a, b, r0, r1, enough) {
+    const faces = B.flat; let m = -Infinity;
+    for (let i = 0; i < faces.length; i++) {
+      const F = faces[i], p = F[0] * a.x + F[1] * a.y + F[2] * a.z - F[3] - r0, q = F[0] * b.x + F[1] * b.y + F[2] * b.z - F[3] - r1, v = p < q ? p : q;
+      if (v > m) { m = v; if (m > enough) break; }
+    }
+    return m;
+  }
+  // smallest f over the union (min over the blocks), with the exact depth if it is inside the wall. enough (≥ 0): the caller only needs the answer when it is not above this
   const P = new THREE.Vector3(); let tBest = 0; // place of the last answer, 0..1
-  function segMin(a, b, r0, r1) {
+  function segMin(a, b, r0, r1, enough = Infinity) {
+    if (r0 - r0 === 0 && r1 - r1 === 0) { const none = lost(a.x, a.y, a.z); if (none || lost(b.x, b.y, b.z)) { tBest = none ? 0 : 1; return -Infinity; } } else enough = Infinity; // (a thickness that is not a number: the full way)
     const L = a.distanceTo(b), rm = Math.max(r0, r1), mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5, mz = (a.z + b.z) * 0.5;
     let best = Infinity; // no memory of earlier questions
-    const ts = [];
+    const ts = [], low = cubeAt(mx, my, mz).low, far = enough + SAFE, wide = far + L / 2 + rm;
     for (let i = 0; i < nB; i++) {
-      const B = flat[i]; if (boxDist(B.box, 0, mx, my, mz) - L / 2 - rm >= best) continue;
+      const B = flat[i]; if (low !== null && low[i] > wide) continue;
+      if (boxDist(B.box, 0, mx, my, mz) - L / 2 - rm >= best || segLow(B, a, b, r0, r1, far) > far) continue;
       const v = segMinBlock(B, a, b, r0, r1);
       if (v <= 0) ts.push(tMin);
       if (v < best) { best = v; tBest = tMin; }
@@ -276,17 +331,19 @@ export function unionShape(blocks, name = 'hall') {
     // enough (optional): the caller only wants to know the distance when it is below this; otherwise the answer is some number ≥ enough
     dist(p, enough = Infinity) {
       if (!(enough > 0) || enough === Infinity) return query(p);
-      const { x, y, z } = p; let best = enough;
-      for (let i = 0; i < nB; i++) { const B = flat[i]; if (boxDist(B.box, 0, x, y, z) >= best) continue; const d = blockSd(B, x, y, z, best); if (d < best) best = d; }
-      return best <= 0 ? insideDepth(x, y, z) : best;
+      const { x, y, z } = p; if (lost(x, y, z)) return -Infinity;
+      const C = cubeAt(x, y, z), F = C.one, near = C.near; let best = enough;
+      if (F) { const s = F[0] * x + F[1] * y + F[2] * z - F[3]; if (s >= enough) return enough; if (s < enough - SAFE) return s > 0 ? s : -Math.abs(s); } // (in between: rounding decides, so the full way)
+      for (let i = 0; i < near.length; i++) { const B = near[i]; if (boxDist(B.box, 0, x, y, z) >= best) continue; const d = blockSd(B, x, y, z, best); if (d < best) best = d; }
+      return best <= 0 ? insideDepth(C.real, x, y, z) : best;
     },
     normal(p, out) { query(p, out); return out; },
     closest(p, out) { query(p, null, out); return out; },
     segDist: (a, b) => segMin(a, b, 0, 0),
-    deepestAt(a, b, r0, r1) { segMin(a, b, r0, r1); return tBest; }, // where along a-b the cone goes deepest (0..1): for slopes
+    deepestAt(a, b, r0, r1) { segMin(a, b, r0, r1, Math.max(0, query(a) - r0)); return tBest; }, // where along a-b the cone goes deepest (0..1): for slopes
     // depth of a sausage (r = number) or cone (r = [r0, r1]) into the wall (≥ 0)
     depth(a, b, r) {
-      return typeof r === 'number' ? Math.max(0, -segMin(a, b, r, r)) : Math.max(0, -segMin(a, b, r[0], r[1]));
+      return typeof r === 'number' ? Math.max(0, -segMin(a, b, r, r, 0)) : Math.max(0, -segMin(a, b, r[0], r[1], 0));
     },
   };
 }
