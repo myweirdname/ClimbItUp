@@ -8,7 +8,7 @@
 //   once per wall and body (main thread, needs meshes): grips = gripsOf(wall.holds, body.foot)   → plain data per hold
 //                                                        wallId = wallKey(wall.shape)
 //   then, pure arithmetic:                              S     = makeSituation(body, grips, on, { frame, next, floor })
-//                                                        { R, G } = moveSituations(body, grips, on, next, { frame, floor })
+//                                                        { before, after, R, G } = moveSituations(body, grips, on, next, { frame, floor })
 //                                                        key   = situationKey(S, { role, passive, wall: wallId })
 //   on = { lh: holdId, rh: holdId, lf: holdId, rf: holdId } (a limb that is absent or null hangs free) · next = { n, hold: holdId | null }
 //   The situation has no `wall`: whoever evaluates it adds the shape ({ ...S, wall: shape }), functions cannot go to a worker.
@@ -20,8 +20,9 @@ import { gripWorld, HOLD_RADIUS } from './holds.js';
 import { IDENT, standFrame } from './frame.js';
 import { SHAPE, SHOE } from './thickness.js';
 import { SIDE, PAIR } from './util.js';
-import { COST_VERSION, INCUT, overhangOf } from './stanceCost.js';
+import { COST_VERSION, INCUT, overhangOf, duoOf } from './stanceCost.js';
 import { GRIP_AT } from './stancePose.js';
+import { FINGERS_ON } from './makeRoom.js';
 
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 const arr = (v) => [v.x, v.y, v.z];
@@ -86,7 +87,7 @@ function gripOf(grips, id) {
 function limbOn(grips, on, n) {
   const g = gripOf(grips, on[n]), v = variantOf(on, n), L = { type: g.type, side: g.side.slice(), up: g.up.slice(), out: g.out.slice() };
   if (n[1] === 'h') {
-    L.wrist = g.hand[v].slice(); L.p = contactOf(L.wrist, L.up, L.out); const lean = leanOf(g.type, L.out); if (lean) L.lean = lean; // (wrist = with the hand along the wall)
+    L.wrist = g.hand[v].slice(); L.p = contactOf(L.wrist, L.up, L.out); const lean = leanOf(g.type, L.out); if (lean) L.lean = lean; if (v !== '0' && FINGERS_ON[g.type]) L.part = FINGERS_ON[g.type]; // (wrist = with the hand along the wall)
   } else { L.p = g.foot[v].ball.slice(); if (INCUT[g.type] && overhangOf(g.out) > 1e-9) L.hook = 2; } // (hook: the toes can pull over the edge of this hold, stanceCost.js; nothing is added on any other hold, so those keys stay)
   return L;
 }
@@ -120,14 +121,17 @@ export function makeSituation(body, grips, on, { frame, next = null, floor = nul
   return { body, limbs, floor, frame, next: nextOf(grips, on, next), obstacles: obstaclesOf(body, grips, on, limbs, next?.n) };
 }
 
-// The two stances of a move (stanceCost.js roles): R = the situation before it, G = after it. In G only the moving limb has changed: the others
-// stay exactly where they were, also a partner on the same hold (it makes room, or takes the middle again, only in the stance after the move).
-// next.hold == null (letting go): G = null.
+// A move: before / after = the situations of its two rest stances (after: with the holds in the way that go with the move) and R / G = letting go and just grabbed (stanceCost.js roles). The limbs
+// that do not move stand still, except a partner on the same hold: it makes room before the other comes and takes the middle again after the other has gone, as a part of the move (makeRoom.js).
+// So in R and G it stands on its own half, in the stance next to the shared hold and in the other one alike. Without a shared hold R = before and G = after.
+// next.hold == null (letting go): after = G = null.
 export function moveSituations(body, grips, on, next, opts) {
   const R = makeSituation(body, grips, on, { ...opts, next });
-  if (!R.next) return { R, G: null };
-  const after = { ...on, [next.n]: next.hold }, limbs = { ...R.limbs, [next.n]: limbOn(grips, after, next.n) };
-  return { R, G: { ...R, limbs, obstacles: obstaclesOf(body, grips, after, limbs, next.n) } };
+  if (!R.next) return { before: R, after: null, R, G: null };
+  const then = { ...on, [next.n]: next.hold }, limbs = { ...R.limbs, [next.n]: limbOn(grips, then, next.n) }, G = { ...R, limbs, obstacles: obstaclesOf(body, grips, then, limbs, next.n) };
+  const p = PAIR[next.n], joins = on[p] != null && on[p] === next.hold, leaves = on[p] != null && on[p] === on[next.n]; if (!joins && !leaves) return { before: R, after: G, R, G };
+  const own = limbOn(grips, then, p), put = (S) => ({ ...S, limbs: { ...S.limbs, [p]: own } }); // (own: where the partner stands after the move: on its half when the other joins, in the middle when the other has left)
+  return joins ? { before: R, after: put(G), R: put(R), G: put(G) } : { before: R, after: put(G), R, G };
 }
 
 // The stance in the middle of a move for which only ONE hand carries: between two hands and two hands she hangs on it, the other hand and both legs free. Letting go and grabbing while she hangs
@@ -144,8 +148,8 @@ export function pathSituations(body, grips, on, { n, hold }, opts) {
     const before = makeSituation(body, grips, on, opts), after = makeSituation(body, grips, { ...on, [n]: null }, opts), hands = ['lh', 'rh'].filter((h) => before.limbs[h]).map((h) => before.limbs[h].p);
     return { before, after, R: { ...before, next: { n, at: before.limbs[n].p }, look: hands[0].map((_, i) => hands.reduce((s, p) => s + p[i], 0) / hands.length) }, G: null };
   }
-  const { R, G } = moveSituations(body, grips, on, { n, hold }, opts);
-  return { before: R, after: G, R: on[n] == null ? null : R, G };
+  const { before, after, R, G } = moveSituations(body, grips, on, { n, hold }, opts);
+  return { before, after, R: on[n] == null ? null : R, G };
 }
 
 // ---- keys ----
@@ -186,6 +190,6 @@ export function situationKey(S, { role = 'rest', passive = 'balance', wall, vers
   if (!wall) throw new Error('situation: no wall key');
   let body = BODY_HASH.get(S.body);
   if (!body) BODY_HASH.set(S.body, body = bodyKey(S.body));
-  const { limbs, floor, frame, next, obstacles, stand } = S; // (stand: how far standing feet may turn, footStance.js; absent = nothing in the key)
-  return [version, passive, S.body.key, body, wall, role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles, ...(stand && Object.keys(stand).length ? { stand } : {}) }))].join('|');
+  const { limbs, floor, frame, next, obstacles, stand } = S; // (stand: how far standing feet may turn, footStance.js; absent = nothing in the key · room: two on one hold, makeRoom.js: answers from before that are not used again; raise it when the making of room changes)
+  return [version, passive, S.body.key, body, wall, role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles, ...(stand && Object.keys(stand).length ? { stand } : {}), ...(duoOf(S) ? { room: 1 } : {}) }))].join('|');
 }

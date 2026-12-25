@@ -140,6 +140,7 @@ function whatIsInTheWay(name) {
   if (name === 'miss') return 'out of reach';
   if (/ wall$/.test(name)) return 'the wall is in the way';
   if (/ hold \d+$/.test(name)) return 'a hold is in the way';
+  if (name === 'own hands' || name === 'own shoes') return 'no room for two on that hold';
   if (/-/.test(name)) return 'your own body is in the way';
   const limb = name.slice(0, 2);
   return PART[limb] ? `the ${PART[limb]} would have to bend too far` : 'the body would have to bend too far';

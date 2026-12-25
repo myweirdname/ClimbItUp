@@ -127,9 +127,14 @@ export function depthOf(A, B) {
   return Math.max(pointDepth(A[0], A[1], A[2], A[6], B, vx, vy, vz, lb, kb), pointDepth(A[3], A[4], A[5], A[7], B, vx, vy, vz, lb, kb),
     pointDepth(B[0], B[1], B[2], B[6], A, ux, uy, uz, la, ka), pointDepth(B[3], B[4], B[5], B[7], A, ux, uy, uz, la, ka));
 }
+// TWO ON ONE HOLD (duo, only then): the hands against each other and the front parts of the shoes against each other. Everywhere else the forearms and 'own shins' (shoe up to the ball of the foot) keep
+// them apart, on one hold they are side by side. hand: half the palm of Erika is 4.0-4.7 cm (drawn skin, thumb not counted). shoe: [forward along the sole, up from the sole, radius] at the
+// heel, the ball and the toes (measured on the skin, thickness.js SHOE_SKIN: inner edge 4.6, 4.9 and 4.1 cm from the middle). They may press into each other as far as other parts (DENT.rest).
+export const DUO = { hand: [0.04, 0.04], shoe: [[-0.11, 0.025, 0.045], [0.02, 0.022, 0.049], [0.085, 0.02, 0.041]] };
+export const shoeLine = (P, n) => DUO.shoe.map(([x, z]) => add(P.toe[n], add(mul(P.footAx[n].sole, x), mul(P.footAx[n].up, z))));
 // → [[name, excess (m, ≤ 0 = fine)], …]. Parts that meet in a joint are left out near it: the limbs start some way along (upper arm 40 %, 60 % for the torso: below the armpit;
 // forearm 15 % for the torso; thigh 30–60 %) and the thighs are not held against the hips. Without a measured shape of torso and head (P.shape empty) only the limbs.
-export function selfLimits(P, only = null) { // only = one limb: just the pairs it takes part in
+export function selfLimits(P, only = null, duo = '') { // only = one limb: just the pairs it takes part in
   const out = [], C = CORE, torso = [], middle = [], head = []; for (const q of P.shape) { const b = [q.c[0], q.c[1], q.c[2], q.c[0], q.c[1], q.c[2], q.r, q.r]; if (q.bone === 4) head.push(b); else { torso.push(b); if (q.bone > 0) middle.push(b); } }
   const put = (name, dent, as, bs) => { if (!bs.length) return; let m = -Infinity; for (const a of as) for (const b of bs) { const d = depthOf(a, b); if (d > m) m = d; } out.push([name, m - dent]); };
   const mine = (a, b) => !only || a === only || b === only;
@@ -141,6 +146,8 @@ export function selfLimits(P, only = null) { // only = one limb: just the pairs 
   for (const n of ['lf', 'rf']) if (mine(n)) { put(OWN[n].thigh, DENT.thighTorso, [thigh(n, 0.6)], middle); put(OWN[n].torso, DENT.rest, low[n], torso); put(OWN[n].head, DENT.rest, [thigh(n, 0.5), low[n][0]], head); }
   if (mine('lf', 'rf')) put('own thighs', DENT.thighs, [thigh('lf', 0.5)], [thigh('rf', 0.5)]); put('own shins', DENT.rest, low.lf, low.rf);
   if (mine('lf', 'rf')) put('own lf shin rf thigh', DENT.rest, low.lf, [thigh('rf', 0.3)]); put('own rf shin lf thigh', DENT.rest, low.rf, [thigh('lf', 0.3)]);
+  if (duo.includes('h') && mine('lh', 'rh')) put('own hands', DENT.rest, [cone(P.wr.lh, P.grip.lh, DUO.hand)], [cone(P.wr.rh, P.grip.rh, DUO.hand)]);
+  if (duo.includes('f') && mine('lf', 'rf')) { const shoe = (n) => { const q = shoeLine(P, n), R = DUO.shoe.map((k) => k[2]); return [cone(q[0], q[1], [R[0], R[1]]), cone(q[1], q[2], [R[1], R[2]])]; }; if (P.footAx.lf.sole && P.footAx.rf.sole) put('own shoes', DENT.rest, shoe('lf'), shoe('rf')); }
   for (const a of ['lh', 'rh']) for (const f of ['lf', 'rf']) if (mine(a, f)) put(OWN[a][f], DENT.armLeg, arm[a], [thigh(f, 0.3), low[f][0]]);
   return out;
 }

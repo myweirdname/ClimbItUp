@@ -8,6 +8,7 @@ import { dot } from './body/mass.js';
 import { steadyJoints, signedReach } from './pathLimits.js';
 import { addAlong } from './poseSlopes.js';
 import { solveSparseQP } from './pathQP.js';
+import { paceOf } from './makeRoom.js';
 
 
 const small = (e) => ({ cost: e.cost, u: e.u, limits: e.limits, w: e.w, leg: e.leg, lean: e.lean, deep: e.deep, over: e.over, top: e.top, P: { pelvis: e.P.pelvis, X: e.P.X, xy: e.P.xy, ang: Object.fromEntries(LIMBS.map((n) => [n, { kflex: e.P.ang[n]?.kflex, eflex: e.P.ang[n]?.eflex }])) } });
@@ -32,7 +33,7 @@ function layout(move, m, win = null, pieces = 0) {
   const spans = spansOf(move, pieces), n = spans.length, air = spans.filter((p) => p === 1).length, [lo, hi] = win || [1, n], one = Array.from({ length: n + 2 }, (_, i) => Array.from({ length: n + 2 }, (_q, j) => +(i === j)));
   const path = { spans, at: curve(one) }, first = [0, 1, 2].map((p) => spans.indexOf(p)), count = [0, 1, 2].map((p) => spans.filter((x) => x === p).length);
   const pose = (f, same = false) => ({ phase: f.phase, u: f.u, w: f.v.map((x, k) => [k, x]).filter(([, x]) => x > 1e-12), same }), ways = (f) => { f.moves = f.w.filter(([k]) => k >= lo && k <= hi).map(([k, x]) => [(k - lo) * N, x]); return f; };
-  const list = frames(path, m).map((f, i, all) => pose(f, i > 0 && all[i - 1].phase !== f.phase)); for (const f of list) { f.air = f.phase === 1 && !f.same ? 1 / (m * air) : 0; ways(f); }
+  const list = frames(path, m).map((f, i, all) => pose(f, i > 0 && all[i - 1].phase !== f.phase)); list.forEach((f, i) => { f.air = f.phase === 1 && !f.same ? 1 / (m * air) : i && !f.same ? paceOf(move.room, list[i - 1], f) : 0; ways(f); }); // (air: the least time of this step, as a part of a whole reach)
   const mid = (a, b) => { const t = (a.u + b.u) / 2 * count[a.phase], s = Math.min(count[a.phase] - 1, Math.floor(t)), f = ways(pose(placeOn(path, path.at, first[a.phase] + s, t - s))); f.air = b.air / 2; return f; };
   return { n, list, lo, hi, mid };
 }

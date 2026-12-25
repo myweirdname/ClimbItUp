@@ -35,6 +35,7 @@ if (NODE) {
 }
 const THREE = await import('three');
 const { makeSituation, moveSituations, hangSituation, situationKey, wallKey, reachOf, gripsOf, bodyData, frameData, frameOfStart } = await import('../src/situation.js');
+const { roomOf, partnerAt, paceOf } = await import('../src/makeRoom.js');
 const { wall, withFloor, planeShape } = await import('../src/wallShape.js');
 const { SHOE } = await import('../src/thickness.js');
 const { unionShape } = await import('../src/hall/hallShape.js');
@@ -94,10 +95,22 @@ function keysTest(say) {
   }
   say(S.obstacles.length === 5 && S.obstacles.every((h) => h.p[1] < 5), `holds out of reach (${reachOf(body).toFixed(2)} m) are left out`);
   say(S.obstacles.find((h) => h.p[0] === -0.3).own.join() === 'lh', 'own hold of a limb is marked');
-  // two hands on one hold: each its half; in G the partner stays where it was
+  // two hands on one hold: each its half. The partner makes room before the other lets go of its old hold (makeRoom.js): in R and G it is on its half, before the move in the middle, and after the move everything stands as at rest
   const match = moveSituations(body, grips, on, { n: 'rh', hold: 'a' }, opts), after = makeSituation(body, grips, { ...on, rh: 'a' }, opts);
-  say(match.G.limbs.rh.wrist[0] === grips.a.hand['1'][0] && match.G.limbs.lh.wrist[0] === grips.a.hand['0'][0] && after.limbs.lh.wrist[0] === grips.a.hand['-1'][0],
-    'matching: G keeps the partner, the situation after the move gives both their half');
+  say(match.before.limbs.lh.wrist[0] === grips.a.hand['0'][0] && [match.R, match.G, match.after, after].every((q) => q.limbs.lh.wrist[0] === grips.a.hand['-1'][0]) && [match.G, match.after, after].every((q) => q.limbs.rh.wrist[0] === grips.a.hand['1'][0]),
+    'matching: the partner is in the middle before the move and on its half from letting go on');
+  const both = { ...on, rh: 'a' }, leave = moveSituations(body, grips, both, { n: 'rh', hold: 'b' }, opts), x = (q) => q.limbs.lh.wrist[0];
+  say([leave.before, leave.R, leave.G].every((q) => x(q) === grips.a.hand['-1'][0]) && x(leave.after) === grips.a.hand['0'][0], 'leaving a shared hold: the partner stays on its half until the other has its new hold');
+  const plain = moveSituations(body, grips, on, { n: 'rh', hold: 'e' }, opts); say(plain.R === plain.before && plain.G === plain.after, 'no shared hold: the stances of the move are those of the path');
+  const feet = { ...on, lf: 'd' }, foot = moveSituations(body, grips, on, { n: 'lf', hold: 'd' }, opts), gone = moveSituations(body, grips, feet, { n: 'lf', hold: 'c' }, opts), size = (a, b) => Math.hypot(...a.map((y, i) => y - b[i]));
+  say(roomOf(plain.before, plain.after, 'rh') === null, 'no shared hold: nobody makes room');
+  for (const [name, m, limb] of [['a hand joins', match, 'rh'], ['a hand leaves', leave, 'rh'], ['a foot joins', foot, 'lf'], ['a foot leaves', gone, 'lf']]) {
+    const room = roomOf(m.before, m.after, limb), at = [0, 1, 2].flatMap((phase) => Array.from({ length: 401 }, (_, i) => ({ phase, u: i / 400, L: partnerAt(room, phase, i / 400) }))), q = room.n; let step = 0, time = 0;
+    for (let i = 1; i < at.length; i++) { step = Math.max(step, size(at[i].L.p, at[i - 1].L.p)); time += paceOf(room, at[i - 1], at[i]); }
+    const wide = size(room.from.p, room.to.p), hand = q[1] === 'h', busy = at.filter((f) => f.L.part !== undefined);
+    say(size(at[0].L.p, m.before.limbs[q].p) === 0 && size(at.at(-1).L.p, m.after.limbs[q].p) === 0 && step < wide * 0.02 && Math.abs(time - (hand ? 2 : 1)) < 1e-9, `${name}: the other one goes over without a jump (largest step ${(1000 * step).toFixed(1)} of ${(1000 * wide).toFixed(0)} mm) and takes its time`);
+    say(hand ? busy.length > 50 && busy.every((f) => f.phase === (room.joins ? 0 : 2)) : !busy.length, `${name}: ${hand ? 'less strength while it goes over, and only then' : 'it keeps its strength'}`);
+  }
   say(match.R.next.at[0] === grips.a.hand['1'][0], 'matching: the target is the own half');
   // letting go
   const off = moveSituations(body, grips, on, { n: 'lf', hold: null }, opts);

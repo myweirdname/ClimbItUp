@@ -25,6 +25,7 @@ export { OPENED, CLOSING, openAt };
 import { contactOf, leanOf } from './situation.js';
 import { wall } from './wallShape.js';
 import { SIDE, PAIR } from './util.js';
+import { wayOf } from './makeRoom.js';
 
 const D = Math.PI / 180, HANDS = ['lh', 'rh'], FEET = ['lf', 'rf'];
 const LOOSE = 0.35;            // rad per finger joint: an open, relaxed hand (as grip in rig.js without a hold) [assumption]
@@ -39,16 +40,19 @@ const axesOf = (F) => ({ r: V(F.r), u: V(F.u), f: V(F.f) });
 const perp = (v, a) => v.clone().addScaledVector(a, -v.dot(a)).normalize();
 
 // ---- which hand holds what ----
+// (close: 0-1 = how far the thumb lies against the fingers, because the other hand is beside it on the same hold)
 // → { lh, rh, lf, rf }: { hold } on a hold, { from, to, u, wrists } in the air (u = part of the reach; wrists = where the wrist is on both holds), or null = free
 export function gripsAt(holds, move = null, f = null) {
   const out = {};
   for (const n of [...HANDS, ...FEET]) {
+    const q = PAIR[n], next = (x) => (move && x === move.limb ? move.to : holds[x]), was = !!holds[n] && holds[n] === holds[q], is = !!next(n) && next(n) === next(q);
     if (!move || n !== move.limb) out[n] = holds[n] ? { hold: holds[n] } : null;
     else if (f.phase !== 1) out[n] = { hold: f.phase === 0 ? holds[n] : move.to };
     else {
       out[n] = { from: holds[n], to: move.to, u: f.u }; const at = (h) => wristTarget(h, SIDE[n], holds[PAIR[n]] === h);
       if (n[1] === 'h') out[n].wrists = { from: at(holds[n]), to: at(move.to) };
     }
+    if (n[1] === 'h' && out[n] && (was || is)) { const x = !move ? 0 : n !== move.limb ? progress(wayOf({ n, joins: is }, f.phase, f.u)) : f.phase === 1 ? progress(f.u) : f.phase / 2; out[n].close = (was ? 1 - x : 0) + (is ? x : 0); }
   }
   return out;
 }
@@ -205,6 +209,15 @@ function roomFor(ch, axis, a, need) {
   }
   curl(ch, axis, best);
 }
+// TWO HANDS ON ONE HOLD: a thumb that stands out reaches 6.7-7.5 cm from the middle of the hand, the palm 4-4.7 cm, and there are 9-10 cm between the two (drawn skin of Erika). So the thumb goes against the
+// side of the fingers, as with fingers and thumb closed: turned in the plane of the palm until it points the way of the fingers. part = 0-1. → its bones without a bend
+const THUMB_IN = 0.4; // rad past the direction of the fingers, partly under the index finger: then only the bases of the thumbs touch, 1.0 cm deep (measured; skin gives way) [assumption]
+function thumbIn(g, dirs, part) {
+  const b = g.thumb.bones[0]; g.thumb.bones.forEach((x, i) => x.quaternion.copy(g.thumb.base[i])); g.hand.updateMatrixWorld(true);
+  const d = wp(g.thumb.bones.at(-1)).sub(wp(b)), x = perp(dirs.thumb, dirs.fingers), k = new THREE.Vector3().crossVectors(x, dirs.fingers).normalize(), a = Math.atan2(d.dot(x), d.dot(dirs.fingers));
+  const p = b.parent.getWorldQuaternion(new THREE.Quaternion()); const turn = p.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(k, (Math.max(0, a) + THUMB_IN) * part)).multiply(p);
+  return g.thumb.base.map((q, i) => (i ? q : turn.multiply(q)));
+}
 function drawHand(g, n, dirs, state, ax = null) { // ax = the hand as the calculation has it, on a hold about which it can turn
   const cur = basis(wp(g.mid).sub(wp(g.hand)).normalize(), wp(g.index).sub(wp(g.pinky)).normalize());
   rotateWorld(g.hand, basis(dirs.fingers, dirs.thumb).multiply(cur.invert()));
@@ -212,9 +225,9 @@ function drawHand(g, n, dirs, state, ax = null) { // ax = the hand as the calcul
   const open = !state ? 1 : state.hold ? 0 : openAt(state.u), off = new THREE.Vector3(); let hold = state?.hold;
   if (state && !hold) { const near = state.u < (OPENED + CLOSING) / 2 ? 'from' : 'to'; hold = state[near]; if (ax) { const H = holdFrame(hold); off.copy(V(ax.p)).sub(V(contactOf(state.wrists[near].toArray(), H.y.toArray(), H.z.toArray()))); } else off.copy(wp(g.hand)).sub(state.wrists[near]); } // bent as on the hold it leaves or goes to
   for (const ch of g.chains) { const shut = open < 1 ? touching(ch, axis, hold, off) : LOOSE; const a = shut + (Math.min(LOOSE, shut) - shut) * open; roomFor(ch, axis, a, TIP); } // (also on a hold: on a narrow edge the tip can lie on the hold and still behind the plane of the wall)
-  const t = THUMB[0] + (THUMB[1] - THUMB[0]) * open, th = { bones: g.thumb.bones, base: g.thumb.base, tip: g.thumb.bones.at(-1) }; th.tip = th.tip.children.find((b) => /Thumb4$/.test(b.name)) || th.tip; // (its real tip)
+  const t = THUMB[0] + (THUMB[1] - THUMB[0]) * open, th = { bones: g.thumb.bones, base: state?.close ? thumbIn(g, dirs, state.close) : g.thumb.base, tip: g.thumb.bones.at(-1) }; th.tip = th.tip.children.find((b) => /Thumb4$/.test(b.name)) || th.tip; // (its real tip)
   th.bones.forEach((b, i) => b.quaternion.copy(th.base[i]).multiply(_q.setFromAxisAngle(axis, t)));
   g.hand.updateMatrixWorld(true); if (gap(th, TIP) < TIP) roomFor(th, axis, t, TIP);
-  else g.thumb.bones.forEach((b, i) => b.quaternion.copy(g.thumb.base[i]).multiply(_q.setFromAxisAngle(axis, t)));
+  else g.thumb.bones.forEach((b, i) => b.quaternion.copy(th.base[i]).multiply(_q.setFromAxisAngle(axis, t)));
   g.hand.updateMatrixWorld(true);
 }

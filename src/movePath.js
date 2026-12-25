@@ -20,15 +20,16 @@
 // ITS OWN HOLDS: a foot may never be deeper in the hold it leaves or goes to than when it stands on it (OWN_PLAY more): so it comes from above or from outside. (A hand closes round its hold.)
 // EXTRA LIMIT (only here, not in the stance cost): the loose hand / foot against other holds. The body against itself is in the stance cost (selfLimits in stancePose.js).
 import { deepest, depthSlope, DEEP, addAlong } from './poseSlopes.js';
-import { makeProblem, SCALE, handScale, fistDepth } from './stanceCost.js';
+import { makeProblem, SCALE, handScale, fistDepth, duoOf } from './stanceCost.js';
 import { depthOf, cone, footAt, legSlots, HAND_AT } from './stancePose.js';
 import { makeRng, cmaRun } from './stanceSearch.js';
+import { roomOf, partnerAt, paceOf, ROOM_SPANS } from './makeRoom.js';
 import { add, sub, mul, dot, len, norm, lerp } from './body/mass.js';
 
 const D = Math.PI / 180, TAU = 2 * Math.PI;
 export const SPANS = { h: [0, 0, 0, 1, 1, 2, 2, 2], f: [0, 0, 1, 1, 2, 2] }; // phase of every span; control points = spans + 2
 const SPANS_FREE = { off: [0, 0, 0, 1, 1, 2], on: [0, 1, 1, 2, 2, 2] }; // a leg that lets go has nothing to settle afterwards, one that comes from free nothing before: that span goes where the body has to turn
-export function spansOf(move, n = 0) { let s = SPANS_FREE[move.how] || SPANS[move.kind]; while (s.length < n) s = s.flatMap((p) => [p, p]); return s; } // n = spans of a path that was split (halve), 0 = the coarse path
+export function spansOf(move, n = 0) { let s = move.room ? ROOM_SPANS(move) : SPANS_FREE[move.how] || SPANS[move.kind]; while (s.length < n) s = s.flatMap((p) => [p, p]); return s; } // n = spans of a path that was split (halve), 0 = the coarse path
 export const REACH_TIME = 0.47; // s: hand from hold to hold (Low 2005, table 6-1: 0.18 speeding up + 0.28–0.30 slowing down); the foot the same [assumption]
 const PEAK = 0.8; // exponent of the time in the minimum-jerk curve: top speed at 39 % of the reach instead of 50 % (Low 2005: 0.18 of 0.47 s)
 export const ARC = { h: 0.04, f: 0.05 }; // m: arc away from the wall (as HAND_ARC / FOOT_ARC in transition.js) [assumption]
@@ -62,7 +63,9 @@ export function makeMove({ limb, before, after }, { passive = 'measured', extra 
   const lean = Math.max(0, ...[before, after].flatMap((S) => ['lh', 'rh'].map((n) => S.limbs[n]?.lean || 0))); // the largest turn of a hand on its hold in this move (radians), 0 = no numbers for it
   const spare = limb[1] === 'h' ? [a, b].map((c) => { const d = fistDepth(before, limb, c); return d && d + 1e-9; }) : null; // (1e-9: rounding)
   before = wide(before); after = wide(after);
-  return { how, n: scale.length, scale, lean, spare, limb, kind: limb[1], before, after, passive, extra, from: a, to: b, airObstacles: own, seen: new Map(),
+  const duo = ['h', 'f'].filter((k) => duoOf(before).includes(k) || duoOf(after).includes(k)).join(''); if (duo) { before = { ...before, duo }; after = { ...after, duo }; } // (two on one hold, before or after: they keep clear of each other during the whole move)
+  const room = roomOf(before, after, limb); // the partner on the same hold makes room, or takes the middle again (null = no shared hold)
+  return { ...(room ? { room } : {}), how, n: scale.length, scale, lean, spare, limb, kind: limb[1], before, after, passive, extra, from: a, to: b, airObstacles: own, seen: new Map(),
     look: { a: hands, goal: how === 'off' ? hands : before.next.at, b: mean(handsOf(after)) } };
 }
 // Hand or foot in the air at u = 0..1: contact data as a situation wants them
@@ -82,6 +85,7 @@ export function problemAt(move, phase, u) {
     const { before, after, limb, look } = move;
     const S = phase === 1 ? { ...before, obstacles: move.airObstacles, limbs: { ...before.limbs, ...after.limbs, [limb]: limbAt(move, u) }, look: look.goal }
       : phase === 0 ? { ...before, look: look.a, lookTo: [look.goal, smooth(u)] } : { ...after, look: look.b, lookTo: [look.goal, 1 - smooth(u)] };
+    if (move.room) S.limbs = { ...S.limbs, [move.room.n]: partnerAt(move.room, phase, u) };
     if (move.seen.size > 5000) move.seen.clear();
     move.seen.set(key, pb = makeProblem(S, 'rest', { passive: move.passive }));
   }
@@ -141,7 +145,7 @@ export function stanceProblem(move, key) {
   if (key === 'R' && move.how === 'on') key = 'A'; if (key === 'G' && move.how === 'off') key = 'B'; // (nothing to let go, nothing to grab)
   const plain = (S) => ({ ...S, slots: undefined, scale: undefined, leanAt: undefined }); // (a stance has its 17 numbers)
   if (key === 'A' || key === 'B') return makeProblem(plain(key === 'A' ? move.before : move.after), 'rest', { passive: move.passive });
-  const S = plain(key === 'R' ? (move.how === 'off' ? { ...move.before, next: { n: move.limb, at: move.from.p }, look: move.look.goal } : move.before) : { ...move.after, next: { n: move.limb, at: move.before.next.at } }), pb = makeProblem(S, key, { passive: move.passive });
+  const S = plain(key === 'R' ? (move.how === 'off' ? { ...move.before, next: { n: move.limb, at: move.from.p }, look: move.look.goal } : move.before) : { ...move.after, next: { n: move.limb, at: move.before.next.at } }); if (move.room) S.limbs = { ...S.limbs, [move.room.n]: move.room.air }; const pb = makeProblem(S, key, { passive: move.passive });
   if (!move.extra || move.how !== 'hold') return pb; const side = key === 'R' ? 0 : 1, wide = (v) => [...v.slice(0, 17), 0, 0, 0, ...(move.lean ? [v[17] ?? 1, v[18] ?? 1] : [])], placed = (v, P) => [P.xy[0], P.xy[1], ...v.slice(2)]; // (placed: the hip bone where this limb lets it be; the air frame does not know that limb)
   return { ...pb, eval: (v, opt = {}) => { const e = pb.eval(v, opt); if (!e.limits) return e; const air = evalFrame(move, 1, side, wide(opt.elastic ? placed(v, e.P) : v), { open: true, light: true, only: true }); return withLimits(e, new Map([...air.limits].filter(([k, x]) => x > 0 && !(e.limits?.get(k) > 0))), opt.open); },
     slopes: (v, e, opt = {}) => { const q = pb.slopes(v, e, opt); if (!q) return q; const more = [...e.limits.keys()].filter((k) => !q.L.has(k) && e.limits.get(k) > (opt.least ?? -Infinity)); if (!more.length) return q; // (the limits that come from the air frame: its own slopes, without the three numbers it has more)
@@ -230,7 +234,7 @@ function part(path, f, a, b, q) { const u = a.u + (b.u - a.u) * q; return { phas
 // much longer than the other, and always when it lasts longer than LOOK_TIME (a snap in one corner of it can hide from its halves): then the limits of RATE hold for what is drawn. UNEVEN, DEEPEST: [assumption, numerical]. No pose changes, only when it is shown.
 const UNEVEN = 0.02, DEEPEST = 8;
 export function fineFrames(move, path, m = 60, only = null) { // only = [a, b]: just before the frames a … b - 1 (the work divided)
-  const f = path.at || curve(path.C), at = [], see = (x) => ({ ...x, ...evalFrame(move, x.phase, x.u, x.v, { open: true, light: true }) }), pace = (a, b) => (b.phase === 1 ? b.u - a.u : 0), time = (a, b) => Math.max(stepTime(a, b, pace(a, b)), turnOf(a.P.skull, b.P.skull) / HEAD_RATE); // (the head too, as in `timed`: it may turn far while the body hardly moves)
+  const f = path.at || curve(path.C), at = [], see = (x) => ({ ...x, ...evalFrame(move, x.phase, x.u, x.v, { open: true, light: true }) }), pace = (a, b) => (b.phase === 1 ? b.u - a.u : paceOf(move.room, a, b)), time = (a, b) => Math.max(stepTime(a, b, pace(a, b)), turnOf(a.P.skull, b.P.skull) / HEAD_RATE); // (the head too, as in `timed`: it may turn far while the body hardly moves)
   const cut = (a, b, A, B, i, q0, q1, deep) => { // A, B = the two frames, a, b = the poses at parts q0 and q1 between them
     const T = time(a, b); if (!deep || T < LOOK_TIME / 16) return; const q = (q0 + q1) / 2, c = see(part(path, f, A, B, q)), x = time(a, c), y = time(c, b);
     if (T <= LOOK_TIME && x + y <= T * (1 + UNEVEN) && Math.abs(x - y) <= UNEVEN * T) return; cut(a, c, A, B, i, q0, q, deep - 1); at.push([i, q]); cut(c, b, A, B, i, q, q1, deep - 1);
@@ -270,8 +274,8 @@ export function pathValue(move, spans, Q, s0, s1, m, bound = Infinity, ends = nu
     if (!q && s > s0 && spans[s] === spans[s - 1]) continue;
     const { phase, u, v } = placeOn(path, f, s, q / m), edge = ends && ((s === s0 && !q) || (s === s1 && q === m)), old = edge && ends.get(s * 100 + q); let r;
     if (old && old.v.every((x, i) => x === v[i])) r = old.r; else { r = evalFrame(move, phase, u, v, { light: true }); if (edge) ends.set(s * 100 + q, { v, r }); }
-    sum += penalty(r.cost); if (p) sum += stepTime(p, r, phase === 1 && q ? 1 / (m * air) : 0) * (r.cost < 300 ? r.cost : 1) + SPREAD * stepOf(p.w, r.w, move.scale);
-    p = r; if (sum > bound) return sum;
+    sum += penalty(r.cost); if (p) sum += stepTime(p, r, phase === 1 && q ? 1 / (m * air) : q ? paceOf(move.room, p, { phase, u }) : 0) * (r.cost < 300 ? r.cost : 1) + SPREAD * stepOf(p.w, r.w, move.scale);
+    p = move.room ? { ...r, phase, u } : r; if (sum > bound) return sum;
   }
   return sum;
 }
@@ -340,11 +344,11 @@ export function connect(move, phase, from, to, { seed = 1, tries = 20000, reach 
 // Speed along the path as high as the speed limits allow, with a run-up of RUN_UP. During the reach the limb keeps one pace (its own speed curve is in limbAt), slower only where
 // the body or a joint cannot keep up (an elbow or knee that leaves the straight position: it bends a lot for a little movement of the body).
 export function clock(move, list) {
-  return timed(Object.assign(list.map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true }) })), { uneven: list.uneven }));
+  return timed(Object.assign(list.map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true }) })), { uneven: list.uneven }), move.room);
 }
-export function timed(E) { // the same for frames that are evaluated already
+export function timed(E, room = null) { // the same for frames that are evaluated already
   const n = E.length, air = E.filter((f) => f.phase === 1).length - 1;
-  const need = [0]; for (let i = 1; i < n; i++) need.push(E[i].phase === 1 && E[i - 1].phase !== 1 || E[i].phase === 2 && E[i - 1].phase === 1 ? 0 : Math.max(stepTime(E[i - 1], E[i], E[i].phase === 1 ? (E.uneven ? E[i].u - E[i - 1].u : 1 / air) : 0), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE)); // (the turn of the head only here, not in the search: the body may stand almost still while the eyes go to the next hold)
+  const need = [0]; for (let i = 1; i < n; i++) need.push(E[i].phase === 1 && E[i - 1].phase !== 1 || E[i].phase === 2 && E[i - 1].phase === 1 ? 0 : Math.max(stepTime(E[i - 1], E[i], E[i].phase === 1 ? (E.uneven ? E[i].u - E[i - 1].u : 1 / air) : paceOf(room, E[i - 1], E[i])), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE)); // (the turn of the head only here, not in the search: the body may stand almost still while the eyes go to the next hold)
   // rate r = part of the full speed: r² changes by at most 2 · Δτ / RUN_UP over a piece that lasts Δτ at full speed
   const r = new Array(n).fill(1); r[0] = r[n - 1] = 0;
   for (let i = 1; i < n; i++) r[i] = Math.min(r[i], Math.sqrt(r[i - 1] ** 2 + 2 * need[i] / RUN_UP));

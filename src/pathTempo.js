@@ -12,6 +12,7 @@
 import { evalFrame, stepTime, turnOf, HEAD_RATE, RATE } from './movePath.js';
 import { massPose } from './stancePose.js';
 import { segmentsOf } from './body/mass.js';
+import { paceOf } from './makeRoom.js';
 
 export const TAU = 0.05;   // s: how slowly a muscle lets go (0.015 to switch on, 0.050 to switch off: Thelen 2003, doi 10.1115/1.1531112); the slower one for both [assumption]
 export const PRICE = 1.0;  // effort per second that a second is worth: the one free number. 8 moves of vert-1: a hand is off the wall for 0.52 s (Low 2005: 0.47), its highest acceleration is 20 m/s² (16–19 ± 5),
@@ -46,11 +47,11 @@ const KNOTS = 80; // times at which s is decided [numerical]
 // caps: per pose the highest ṡ that keeps the speed limits
 export function capsOf(move, list, rates = PACE) {
   const E = list.map((f) => ({ ...f, ...evalFrame(move, f.phase, f.u, f.v, { open: true, light: true }) })), out = new Array(list.length).fill(Infinity);
-  for (let i = 1; i < E.length; i++) { const d = E[i].t - E[i - 1].t; if (d < 1e-9) continue; const need = Math.max(stepTime(E[i - 1], E[i], 0, rates), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE), c = need > 0 ? d / need : Infinity; out[i] = Math.min(out[i], c); out[i - 1] = Math.min(out[i - 1], c); } return out;
+  for (let i = 1; i < E.length; i++) { const d = E[i].t - E[i - 1].t; if (d < 1e-9) continue; const need = Math.max(stepTime(E[i - 1], E[i], paceOf(move.room, E[i - 1], E[i]), rates), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE), c = need > 0 ? d / need : Infinity; out[i] = Math.min(out[i], c); out[i - 1] = Math.min(out[i - 1], c); } return out;
 }
 export function tempo(move, list, { price = PRICE, tau = TAU, loads = loadsOf(move, list), caps = capsOf(move, list), knots = KNOTS, log = null } = {}) {
   const F = loads.frames, S = loads.T, N = knots, M = Math.max(...F.map((f) => f.u0.length));
-  const find = (s) => { let a = 0, b = F.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (F[m].t <= s) a = m; else b = m; } if (F[b].t - F[a].t < 1e-9) return [a, a, 0]; return F[a].phase === F[b].phase ? [a, b, Math.max(0, Math.min(1, (s - F[a].t) / (F[b].t - F[a].t)))] : [b, b, 0]; };
+  const find = (s) => { let a = 0, b = F.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (F[m].t <= s) a = m; else b = m; } if (F[b].t - F[a].t < 1e-9) return [a, a, 0]; return F[a].phase === F[b].phase && (!move.room || F[a].u0.length === F[b].u0.length) ? [a, b, Math.max(0, Math.min(1, (s - F[a].t) / (F[b].t - F[a].t)))] : [b, b, 0]; };
   const mix = (s, key) => { const [a, b, k] = find(s), x = F[a][key], y = F[b][key]; return a === b ? x : x.map((q, i) => q + (y[i] - q) * k); };
   const cap = (s) => { const [a, b, k] = find(s); return Math.min(caps[a], caps[b]); };
   const wall = 300; // price of going faster than a cap (per square of the excess share) and of going back [numerical]

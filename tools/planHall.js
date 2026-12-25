@@ -99,7 +99,7 @@ async function main() {
     // before / after = the situations of the path; R / G = those of letting go and just grabbed. A foot that lets go for good: no G (the leg hangs free as in the rest stance after it); a free foot that goes to a hold: no R
     const movesOf = (n, hold, k) => {
       if (hold == null) { const before = C.ST.makeSituation(H.body, H.grips, on[k], at), after = C.ST.makeSituation(H.body, H.grips, on[k + 1], at), hands = ['lh', 'rh'].map((h) => before.limbs[h].p); return { before, after, R: { ...before, next: { n, at: before.limbs[n].p }, look: hands[0].map((x, i) => (x + hands[1][i]) / 2) }, G: null }; }
-      const { R, G } = C.ST.moveSituations(H.body, H.grips, on[k], { n, hold }, at); return { before: R, after: G, R: on[k][n] == null ? null : R, G };
+      const { before, after, R, G } = C.ST.moveSituations(H.body, H.grips, on[k], { n, hold }, at); return { before, after, R: on[k][n] == null ? null : R, G };
     };
     const rests = on.map((o, k) => ({ k, on: o, S: C.ST.makeSituation(H.body, H.grips, o, at) })), moves = p.beta.map(([limb, hold], k) => ({ k, limb, from: on[k][limb], to: hold, ...movesOf(limb, hold, k) })).filter((m) => !opt.only || opt.only.split(',').includes(String(m.k)));
     const need = new Set(moves.flatMap((m) => [m.k, m.k + 1]));

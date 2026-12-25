@@ -17,6 +17,7 @@ import * as THREE from 'three';
 import { ClimberState } from './climberState.js';
 import { initCharacter, characterMethods } from './character.js';
 import { LIMBS, isHand, contactPoint } from './limbNames.js';
+import { partnerAt } from './makeRoom.js';
 import { PAIR, addMethods } from './util.js';
 import { wp, wristTarget, rotateWorld } from './rig.js';
 import { wall } from './wallShape.js';
@@ -184,12 +185,12 @@ export class PlannedClimber extends ClimberState {
   pressCloth(P) { if (this.cloth) this.dqs.press(planesNear(wall.shape, V(P.X)), bodyOf(P, this.data)); } // (cloth.js: loose cloth lies against the wall instead of going through it)
   draw() {
     const m = this.move; if (!m) { this.pose0 = this.stand; drawPose(this, this.stand, gripsAt(Object.fromEntries(LIMBS.map((n) => [n, this.limbs[n].hold])))); this.pressCloth(this.stand); return; }
-    const f = poseAt(m.move, m.clocked, m.t), l = this.limbs[m.limb]; this.pose0 = f.P; l.move.t = m.t / m.end; l.hold = f.phase === 0 ? m.holds[m.limb] : f.phase === 2 ? m.hold : null; // (holding on until it lets go, and again from the moment it grabs)
+    const f = poseAt(m.move, m.clocked, m.t), l = this.limbs[m.limb]; this.pose0 = f.P; m.at = f; l.move.t = m.t / m.end; l.hold = f.phase === 0 ? m.holds[m.limb] : f.phase === 2 ? m.hold : null; // (holding on until it lets go, and again from the moment it grabs)
     drawPose(this, f.P, gripsAt(m.holds, { limb: m.limb, to: m.hold }, f)); this.pressCloth(f.P); if (f.phase === 1) l.pos.copy(wp(this.B[m.limb][2]));
   }
   // Does a hand hold the hold that ends the problem?
   holdsTop(top) { return LIMBS.some((n) => isHand(n) && this.limbs[n].hold === top); }
   // m: hand = wrist against its place on the hold, foot = ankle against the computed pose (the foot has no fixed place for the ankle)
-  limbError(n) { const l = this.limbs[n]; if (!this.ready || !l.hold || !this.pose0) return 0; return wp(this.B[n][2]).distanceTo(isHand(n) ? (this.pose0.handAx?.[n] ? V(this.pose0.wr[n]) : wristTarget(l.hold, n === 'lh' ? -1 : 1, this.limbs[PAIR[n]].hold === l.hold)) : V(this.pose0.an[n])); }
+  limbError(n) { const l = this.limbs[n], m = this.move, room = m?.move.room; if (!this.ready || !l.hold || !this.pose0) return 0; if (isHand(n) && m?.at && room?.n === n && !this.pose0.handAx?.[n]) return wp(this.B[n][2]).distanceTo(V(partnerAt(room, m.at.phase, m.at.u).wrist)); return wp(this.B[n][2]).distanceTo(isHand(n) ? (this.pose0.handAx?.[n] ? V(this.pose0.wr[n]) : wristTarget(l.hold, n === 'lh' ? -1 : 1, this.limbs[PAIR[n]].hold === l.hold)) : V(this.pose0.an[n])); }
 }
 addMethods(PlannedClimber, characterMethods);

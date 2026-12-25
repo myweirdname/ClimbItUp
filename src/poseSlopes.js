@@ -20,7 +20,7 @@
 import * as THREE from './three.js';
 import { LIM } from './anatomy.js';
 import { cross, dot, norm, sub, HEAD_UP, DE_LEVA, HAND_AT, FOOT_AT } from './body/mass.js';
-import { HAND_AT as HAND_SLOT, rotate, SIDES, CORE, REACH_EPS, NECK_SHARE, EYES, shoeOf, nearestInDiscs, pointsOf, hullOf } from './stancePose.js';
+import { HAND_AT as HAND_SLOT, rotate, SIDES, CORE, REACH_EPS, NECK_SHARE, EYES, shoeOf, nearestInDiscs, pointsOf, hullOf, DUO, shoeLine } from './stancePose.js';
 import { genericShare, AT_NORM, AT_EXTREME } from './body/passive.js';
 import { legSlopes, armSlopes, backSlopes, LEG_N, ARM_N, BACK_N, LEG_LIMITS, ARM_LIMITS, BACK_LIMITS, LEG_CURVE, LEG_WITHIN, LEG_COST, LEG_SHARE, LEG_TILT, ARM_CURVE, ARM_COST, ARM_SHARE, BACK_CURVE, BACK_WITHIN, BACK_COST } from './angleSlopes.js';
 
@@ -310,9 +310,9 @@ export function slopesOf(ctx, v, e, { steady = false, plain = !steady, least = -
     const ball = (q) => ({ c: [...q.c, ...q.c, q.r, q.r], a: q.J, b: null }), torso = [], middle = [], head = []; for (const q of balls) { const b = ball(q); if (q.bone === 4) head.push(b); else { torso.push(b); if (q.bone > 0) middle.push(b); } }
     const thigh = (n, s) => cone(P.hip[n], P.kn[n], R[n], Jm[n], CORE.thigh, s), arm = {}, low = {}; for (const n of HANDS) arm[n] = [cone(P.sh[n], P.el[n], R[n], Jm[n], CORE.upperArm, 0.4), cone(P.el[n], P.wr[n], Jm[n], end[n], CORE.forearm)]; for (const n of FEET) low[n] = [cone(P.kn[n], P.an[n], Jm[n], end[n], CORE.shin), cone(P.an[n], P.toe[n], end[n], tip[n], CORE.foot)];
     const own = (name, as, bs) => { if (!wants(name) || !bs.length) return; let m = -Infinity, best = null; for (const a of as) for (const b of bs) { const d = deepest(a.c, b.c); if (d > m) { m = d; best = [a, b, DEEP[1], DEEP[2]]; } } const [a, b, s, t] = best; L.set(name, depthSlope(a, b.b ? b : { c: b.c, a: b.a, b: b.a }, s, t)); };
-    for (const n of HANDS) { own(`own ${n} head`, arm[n], head); own(`own ${n} torso`, [cone(P.sh[n], P.el[n], R[n], Jm[n], CORE.upperArm, 0.6), cone(P.el[n], P.wr[n], Jm[n], end[n], CORE.forearm, 0.15)], torso); } own('own arms', arm.lh, arm.rh);
+    for (const n of HANDS) { own(`own ${n} head`, arm[n], head); own(`own ${n} torso`, [cone(P.sh[n], P.el[n], R[n], Jm[n], CORE.upperArm, 0.6), cone(P.el[n], P.wr[n], Jm[n], end[n], CORE.forearm, 0.15)], torso); } own('own arms', arm.lh, arm.rh); if (lim.has('own hands')) own('own hands', ...HANDS.map((n) => [cone(P.wr[n], P.grip[n], end[n], tip[n], DUO.hand)]));
     for (const n of FEET) { own(`own ${n} thigh torso`, [thigh(n, 0.6)], middle); own(`own ${n} shin torso`, low[n], torso); own(`own ${n} head`, [thigh(n, 0.5), low[n][0]], head); }
-    own('own thighs', [thigh('lf', 0.5)], [thigh('rf', 0.5)]); own('own shins', low.lf, low.rf); own('own lf shin rf thigh', low.lf, [thigh('rf', 0.3)]); own('own rf shin lf thigh', low.rf, [thigh('lf', 0.3)]); for (const a of HANDS) for (const f of FEET) own(`own ${a} ${f}`, arm[a], [thigh(f, 0.3), low[f][0]]);
+    own('own thighs', [thigh('lf', 0.5)], [thigh('rf', 0.5)]); own('own shins', low.lf, low.rf); if (lim.has('own shoes')) own('own shoes', ...FEET.map((n) => { const q = shoeLine(P, n), R = DUO.shoe.map((k) => k[2]), J = q.map((at) => { const o = sub(at, P.toe[n]), j = tip[n].slice(); [[TURN[n], foot[n].w1], [HEEL[n], foot[n].w2]].forEach(([k, w]) => { const c = cross(w, o); for (let i = 0; i < 3; i++) j[i * K + k] += c[i]; }); return j; }); return [cone(q[0], q[1], J[0], J[1], [R[0], R[1]]), cone(q[1], q[2], J[1], J[2], [R[1], R[2]])]; })); own('own lf shin rf thigh', low.lf, [thigh('rf', 0.3)]); own('own rf shin lf thigh', low.rf, [thigh('lf', 0.3)]); for (const a of HANDS) for (const f of FEET) own(`own ${a} ${f}`, arm[a], [thigh(f, 0.3), low[f][0]]);
   }
   // per typical step
   const nu = U.length, out = new Float64Array(nu * K), g = new Float64Array(K); for (let i = 0; i < nu; i++) { const u_ = U[i], q = 2 * Q[i]; for (let j = 0; j < K; j++) { const x = u_[j] * scale[j]; out[i * K + j] = x; g[j] += q * x; } } for (const a of L.values()) if (!a.done) { for (let j = 0; j < K; j++) a[j] *= scale[j]; a.done = true; }

@@ -123,10 +123,10 @@ const toeArm = (key) => { const s = shoeOf(key); return TOE_PART * (s ? Math.max
 const hookOf = (S, c, body) => ({ pull: c.out.map((x, i) => -x - FOOT_GRIP * c.up[i]), arm: toeArm(S.body.key), max: TOE_FLEX * body.mass, edge: holdNormal(c) }); // moment = arm × (pull · force)
 function contactsOf(S, load, body, factor) {
   const W = body.mass * G;
-  return load.map((n) => {
-    const c = S.limbs[n];
+  return load.map((n) => { // (c.part: only a part of the fingers is on the hold, makeRoom.js)
+    const c = S.limbs[n], part = c.part ?? 1;
     return n[1] === 'h'
-      ? { limb: n, p: c.p, n: holdNormal(c), t1: c.side, mu: MU.hand, fmax: (c.fmax ?? GRIP_BW[FMAX_TYPE[c.type]]) * factor * W, fref: (c.fmax ?? FMAX_BW[FMAX_TYPE[c.type]]) * factor * W }
+      ? { limb: n, p: c.p, n: holdNormal(c), t1: c.side, mu: MU.hand, fmax: (c.fmax ?? GRIP_BW[FMAX_TYPE[c.type]]) * factor * W * part, fref: (c.fmax ?? FMAX_BW[FMAX_TYPE[c.type]]) * factor * W * part }
       : c.hook ? { limb: n, p: c.p, n: c.up, t1: c.side, mu: FOOT_GRIP, hook: hookOf(S, c, body) } : { limb: n, p: c.p, n: c.up, t1: c.side, mu: FOOT_GRIP };
   });
 }
@@ -226,7 +226,7 @@ export function limitsOf(S, P, shape, role = 'rest', bound = Infinity, only = nu
   if (bad > most) return null;
   const set = (k, x) => { out.set(k, x); note(x); };
   set('miss', 100 * P.miss - 1e-3); if (bad > most) return null;
-  for (const [k, x] of selfLimits(P, only)) set(k, x); if (bad > most) return null;
+  for (const [k, x] of selfLimits(P, only, S.duo)) set(k, x); if (bad > most) return null;
   const shaped = P.shape.length > 0; let plan = null, bd = null;
   let balls = null; if (shaped) { // (only a leg: the spheres that go along with it)
     plan = planFor(S.body, P); balls = plan.balls.map((q) => P[q.list][q.i]);
@@ -314,6 +314,9 @@ export function moveBetween(body, P, Q) {
   return Math.sqrt(sum / M);
 }
 
+// two hands ('h') or two feet ('f') on one hold, or both, or neither ('')
+export const duoOf = (S) => ['h', 'f'].filter((k) => (S.obstacles || []).some((o) => o.own.includes('l' + k) && o.own.includes('r' + k))).join('');
+
 // where the head looks
 function lookOf(S, load, role) {
   if (role !== 'rest') return S.next.at;
@@ -341,7 +344,7 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
   const load = LIMBS.filter((n) => S.limbs[n] && !S.limbs[n].loose && !(role !== 'rest' && n === S.next.n)), contacts = contactsOf(S, load, body, fmax);
   const wallOnly = S.wall || wall.shape, limbs = { ...S.limbs }; // (room in front of the wall for the shoe; the crash pad is a limit only)
   for (const n of ['lf', 'rf']) if (limbs[n]) { const p = limbs[n].p; limbs[n] = { ...limbs[n], room: wallOnly.dist(VA.set(p[0], p[1], p[2])) }; }
-  S = { ...S, limbs, wall: wallOnly, look: S.look !== undefined ? S.look : lookOf(S, load, role), carry: load.length === 1 || load.length === 2 ? load : null };
+  S = { ...S, duo: S.duo ?? duoOf(S), limbs, wall: wallOnly, look: S.look !== undefined ? S.look : lookOf(S, load, role), carry: load.length === 1 || load.length === 2 ? load : null };
   const own = S.scale ? [] : handScale(S.limbs), steps = S.scale || (own.length ? [...SCALE, ...own] : SCALE), leanAt = S.leanAt ?? 17, turns = S.scale ? S.leanAt !== undefined : own.length > 0; // (turns: there are numbers for the angle of the hands)
   const legs = scale.legs ?? 1, assumed = scale.assumed ?? 1;
   const inBalance = passive === 'penalty' ? false : passive === 'measured' ? { legs, assumed: 0, part: 'within' } : { legs, assumed }; // carries
