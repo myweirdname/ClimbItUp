@@ -28,6 +28,7 @@
       <div id="settings">
       <label class="charpick">Wall <select id="wall"></select></label>
       <label class="charpick" id="problemPick" style="display:none">Problem <select id="problem"></select></label>
+      <label class="charpick" title="The force each hold gives her: orange = hands, green = feet, 1 m = her body weight. Red = centre of mass."><input type="checkbox" id="showForces"> Show forces</label>
       </div>
       <div class="row hallrow" id="hallRow" style="display:none"><button id="betaBtn" title="Play the fixed moves of this problem">▶ play beta</button></div>
       <div class="row"><span>Height</span><span id="height">0.0 m</span></div>
@@ -71,8 +72,7 @@
       <button class="tbtn" id="helpBtn" title="Help">?</button>
     </div>
 
-    <div id="debug" class="panel debug"><div id="debugInfo"></div>
-      <label class="dbgpick" title="Draw the contact forces (arrows, 1 m = 1 body weight) and the centre of mass of the current pose from the static-equilibrium measure. Drawing only."><input type="checkbox" id="showForces"> force arrows</label></div>
+    <div id="debug" class="panel debug"><div id="debugInfo"></div></div>
 
     <div id="msg"></div>
     <div id="toast"></div>

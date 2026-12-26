@@ -313,8 +313,8 @@ addEventListener('resize', () => {
 });
 
 // ---------- Debug screen (click 3x top right) ----------
-// Force arrows (V7): contact forces + centre of mass from src/body/statics.js, drawing only, off by default
-const forceView = new ForceView(scene, CHARACTER);
+// Force arrows (menu): drawing only, off by default
+const forceView = new ForceView(scene); forceView.on = $('showForces').checked;
 $('showForces').onchange = (e) => { forceView.on = e.target.checked; };
 let debugClicks = 0, debugClickTimer = 0, debugRefresh = 0, fps = 60;
 $('debugZone').addEventListener('pointerdown', (e) => {
@@ -336,7 +336,6 @@ function updateDebug(dt) {
     const l = climber.limbs[n];
     return `${n}:${l.hold ? l.hold.type : l.move ? '→' : '–'}`;
   }).join(' ');
-  if (forceView.on) forceView.update(climber, 0.2); // (this function runs every 0.2 s while the debug screen is open)
   $('debugInfo').innerHTML =
     row('version', `<b>${VERSION}</b>`) +
     row('wall', isHall ? `hall · ${wall.problem.id}` : `natural · seed ${wall.seed}`) +
@@ -428,6 +427,7 @@ function view(dt) {
     limbEls[n].className = 'limb' + (l.hold ? ' attached' : '') + (l.move ? ' moving' : '') + (selected === n ? ' selected' : '');
   }
   if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').classList.remove('show');
+  forceView.update(climber);
   updateDebug(dt);
 }
 // What she has to say, the waiting times and what she is thinking about

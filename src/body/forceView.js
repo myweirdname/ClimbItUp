@@ -1,19 +1,18 @@
-// Debug view (step 0 afwerking, V7): contact force arrows + centre of mass of the CURRENT game pose, from the static-equilibrium
-// measure (statics.js, mass.js). DRAW ONLY: nothing in the game reads the result; it is off by default (debug screen, checkbox
-// "force arrows"). One arrow per hand/foot that holds a hold: from the contact point, along the force the hold exerts on the body,
-// 1 m per body weight. Red ball + plumb line = centre of mass (de Leva segment masses, mass.js). While a limb moves, or when no
-// equilibrium exists within the friction cones, there are no arrows and the reason is reported.
+// Force arrows (option in the menu): the contact forces and the centre of mass of the pose on the screen. DRAW ONLY, off by default.
+// They are the forces the climber herself is computed with (stanceCost.js): during a move those of the frame that is drawn, at rest those of the
+// stance, worked out once. The speed of the body is not in them. One arrow per hand or foot that carries: from the contact, along the force the hold
+// exerts on the body, 1 m per body weight. Red ball + plumb line = centre of mass.
 import * as THREE from 'three';
 import { wp } from '../rig.js';
-import { holdFrame } from '../frame.js';
 import { gripWorld } from '../holds.js';
-import { BODIES } from '../bodies.js';
+import { wall } from '../wallShape.js';
+import { makeSituation } from '../situation.js';
+import { makeProblem } from '../stanceCost.js';
 import { lumbarFraction, lerp } from './mass.js';
-import { statics } from './statics.js';
-import { FMAX_BW, MU, G } from './strength.js';
 
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
-const FMAX_KEY = { jug: 'jug', top: 'jug', edge: 'ledge', ledge: 'ledge', crimp: 'crimp', sloper: 'sloper' }; // top = jug, edge = ledge [assumption]
+const COLOR = { h: 0xff8800, f: 0x10a010, com: 0xff2020 };
+const LEAST = 0.01; // body weights: a smaller force gets no arrow
 const arr = (v) => [v.x, v.y, v.z];
 
 // Pose of the game rig in the format of mass.js (P). Joint order of the rig: B[hand] = shoulder, elbow, wrist; B[foot] = hip, knee, ankle, toe.
@@ -38,57 +37,34 @@ export function poseOfRig(c, body) {
   return P;
 }
 
-// Contacts of the limbs that hold a hold: normal axis = "up" of the hold frame, tangent = its side (as in tools/staticsTest.js)
-export function contactsOfRig(c, body, P) {
-  const W = body.mass * G, out = [];
-  for (const n of LIMBS) {
-    const hold = c.limbs[n].hold;
-    if (!hold) continue;
-    const F = holdFrame(hold), up = arr(F.up), side = arr(F.side);
-    if (n[1] === 'h') out.push({ limb: n, p: P.grip[n], n: up, t1: side, mu: MU.hand, fmax: (FMAX_BW[FMAX_KEY[hold.type]] ?? FMAX_BW.crimp) * W });
-    else out.push({ limb: n, p: P.toe[n], n: up, t1: side, mu: MU.foot });
-  }
-  return out;
-}
+const onTop = (o) => { o.traverse((m) => { m.renderOrder = 10; m.frustumCulled = false; if (m.material) { m.material.depthTest = false; m.material.transparent = true; } }); return o; };
 
 export class ForceView {
-  constructor(scene, charFile) {
-    this.body = BODIES[charFile] || null;
-    this.group = new THREE.Group();
-    this.group.visible = false;
-    scene.add(this.group);
-    this.status = this.body ? 'off' : 'no body data';
-    this.timer = 0;
+  constructor(scene) {
+    this.group = new THREE.Group(); this.group.visible = false; scene.add(this.group);
+    this.arrows = Object.fromEntries(LIMBS.map((n) => [n, onTop(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), undefined, 1, COLOR[n[1]]))]));
+    this.com = onTop(new THREE.Group().add(new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), new THREE.MeshBasicMaterial({ color: COLOR.com })),
+      new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, -2, 0)]), new THREE.LineBasicMaterial({ color: COLOR.com }))));
+    this.group.add(this.com, ...Object.values(this.arrows)); this.on = false; this.status = 'off'; this.rest = null; this.still = null;
   }
-  get on() { return this.group.visible; }
-  set on(v) { this.group.visible = !!v; if (!v) this.clear(); }
-  clear() { for (const o of [...this.group.children]) { this.group.remove(o); o.traverse?.((m) => { m.geometry?.dispose(); m.material?.dispose(); }); } }
-  // dt = seconds since the last call; recomputes about 5 times a second
-  update(c, dt) {
-    if (!this.on || !this.body || !c.anat || c.state !== 'climbing') return;
-    if ((this.timer -= dt) > 0) return;
-    this.timer = 0.2;
-    this.clear();
-    if (LIMBS.some((n) => c.limbs[n].move)) { this.status = 'a limb is moving'; return; }
-    const P = poseOfRig(c, this.body), C = contactsOfRig(c, this.body, P);
-    if (!C.length) { this.status = 'no contacts'; return; }
-    const res = statics(this.body, P, C, {});
-    const com = new THREE.Vector3(...res.com);
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff2020, depthTest: false }));
-    ball.position.copy(com); ball.renderOrder = 10; this.group.add(ball);
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([com, com.clone().add(new THREE.Vector3(0, -2, 0))]),
-      new THREE.LineBasicMaterial({ color: 0xff2020, depthTest: false }));
-    line.renderOrder = 10; this.group.add(line);
-    if (!res.ok) { this.status = `no equilibrium (${res.why})`; return; }
-    const parts = [];
-    for (const k of C) {
-      const f = new THREE.Vector3(...res.f[k.limb]), l = f.length() / res.W;
-      parts.push(`${k.limb} ${l.toFixed(2)}`);
-      if (l < 1e-3) continue;
-      const a = new THREE.ArrowHelper(f.clone().normalize(), new THREE.Vector3(...k.p), l, k.limb[1] === 'h' ? 0xff8800 : 0x10a010, 0.08 * Math.min(1, l + 0.3), 0.05);
-      a.line.material.depthTest = a.cone.material.depthTest = false; a.renderOrder = a.line.renderOrder = a.cone.renderOrder = 10;
-      this.group.add(a);
+  // The forces of the pose that is drawn now → { P, forces } or null
+  answer(c) {
+    if (c.move) return c.move.at || null; if (!c.rest) return null;
+    if (this.rest !== c.rest) { // (a new stance)
+      this.rest = c.rest; const S = { ...makeSituation(c.data, c.grips, c.rest.on, c.options()), wall: wall.shape };
+      this.still = makeProblem(S, 'rest', { passive: c.moves.passive }).eval(c.rest.v, { open: true });
     }
-    this.status = `|f|/W ${parts.join(' · ')}`;
+    return this.still;
+  }
+  // every frame, after the climber
+  update(c) {
+    this.group.visible = false; if (!this.on) { this.status = 'off'; return; }
+    const e = this.answer(c), q = e?.forces; if (!q?.F) { this.status = e ? 'no equilibrium' : 'no stance'; return; }
+    this.group.visible = true; this.com.position.set(...q.com); const parts = [];
+    for (const n of LIMBS) {
+      const a = this.arrows[n], f = q.F[n] ? new THREE.Vector3(...q.F[n]).divideScalar(q.W) : null, l = f ? f.length() : 0; a.visible = l > LEAST; if (f) parts.push(`${n} ${l.toFixed(2)}`); if (!a.visible) continue;
+      a.position.set(...(n[1] === 'h' ? e.P.grip[n] : e.P.toe[n])); a.setDirection(f.divideScalar(l)); a.setLength(l, Math.min(0.08, l * 0.4), 0.05);
+    }
+    this.status = parts.join(' · ');
   }
 }
