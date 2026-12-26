@@ -114,6 +114,7 @@ export function cmaRun(evaluate, v0, scale, rng, { sigma = 1.2, lambda = 12 } = 
 }
 
 // ---- small dense QP: min ½ dᵀBd + g·d with a·d ≥ b for each row (Goldfarb & Idnani 1983) → { d, u } (u = multipliers) or null ----
+// The table NᵀB⁻¹N of the active rows is kept: a row that joins adds one line and one column, one that leaves takes them away. Zeros in a row are skipped. The same sums in the same order as without that, so the same answer to the last bit
 export function solveQP(B, g, rows) {
   const n = g.length, L = B.map((r) => Float64Array.from(r));
   for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
@@ -126,32 +127,32 @@ export function solveQP(B, g, rows) {
     for (let i = n - 1; i >= 0; i--) { for (let k = i + 1; k < n; k++) z[i] -= L[k][i] * z[k]; z[i] /= L[i][i]; }
     return z;
   };
-  const dt = (a, b) => { let s = 0; for (let i = 0; i < n; i++) s += a[i] * b[i]; return s; };
-  const d = solve(g.map((x) => -x)), act = [], on = new Uint8Array(rows.length);
+  const at = rows.map(({ a }) => { const o = []; for (let i = 0; i < n; i++) if (a[i] !== 0) o.push(i); return Int32Array.from(o); }), along = (k, b) => { const a = rows[k].a, o = at[k]; let s = 0; for (let i = 0; i < o.length; i++) s += a[o[i]] * b[o[i]]; return s; }; // (along: dt(rows[k].a, b))
+  const d = solve(g.map((x) => -x)), act = [], on = new Uint8Array(rows.length); let M = new Float64Array(0);
   for (let outer = 0; outer < 200; outer++) {
     let ws = -1e-9, wi = -1;
-    for (let i = 0; i < rows.length; i++) if (!on[i]) { const s = dt(rows[i].a, d) - rows[i].b; if (s < ws) { ws = s; wi = i; } }
+    for (let i = 0; i < rows.length; i++) if (!on[i]) { const s = along(i, d) - rows[i].b; if (s < ws) { ws = s; wi = i; } }
     if (wi < 0) { const u = new Float64Array(rows.length); for (const A of act) u[A.i] = A.u; return { d, u }; }
-    const np = rows[wi].a, gn = solve(np), nn = dt(np, gn); let up = 0, added = false;
+    const np = rows[wi].a, gn = solve(np), nn = along(wi, gn), to = act.map((A) => along(A.i, gn)); let up = 0, added = false;
     for (let inner = 0; inner < 100 && !added; inner++) {
       const q = act.length, r = new Float64Array(q);
       if (q) { // (NᵀB⁻¹N) r = NᵀB⁻¹n by elimination with pivoting
-        const M = act.map((A) => [...act.map((A2) => dt(A.np, A2.gn)), dt(A.np, gn)]);
+        const w = q + 1; if (M.length < q * w) M = new Float64Array(2 * q * w); for (let k = 0; k < q; k++) { const m = act[k].m, o = k * w; for (let j = 0; j < q; j++) M[o + j] = m[j]; M[o + q] = to[k]; }
         for (let c = 0; c < q; c++) {
-          let p = c; for (let k = c + 1; k < q; k++) if (Math.abs(M[k][c]) > Math.abs(M[p][c])) p = k;
-          [M[c], M[p]] = [M[p], M[c]]; const pv = M[c][c] || 1e-300;
-          for (let k = c + 1; k < q; k++) { const f = M[k][c] / pv; if (f) for (let j = c; j <= q; j++) M[k][j] -= f * M[c][j]; }
+          let p = c; for (let k = c + 1; k < q; k++) if (Math.abs(M[k * w + c]) > Math.abs(M[p * w + c])) p = k;
+          const e = c * w; if (p !== c) for (let j = c, o = p * w; j <= q; j++) { const x = M[e + j]; M[e + j] = M[o + j]; M[o + j] = x; } const pv = M[e + c] || 1e-300;
+          for (let k = c + 1; k < q; k++) { const o = k * w, f = M[o + c] / pv; if (f) for (let j = c; j <= q; j++) M[o + j] -= f * M[e + j]; }
         }
-        for (let k = q - 1; k >= 0; k--) { let s = M[k][q]; for (let j = k + 1; j < q; j++) s -= M[k][j] * r[j]; r[k] = s / (M[k][k] || 1e-300); }
+        for (let k = q - 1; k >= 0; k--) { const o = k * w; let s = M[o + q]; for (let j = k + 1; j < q; j++) s -= M[o + j] * r[j]; r[k] = s / (M[o + k] || 1e-300); }
       }
       const z = gn.slice(); act.forEach((A, i) => { for (let k = 0; k < n; k++) z[k] -= r[i] * A.gn[k]; });
       let t1 = Infinity, kd = -1; for (let i = 0; i < q; i++) if (r[i] > 1e-11) { const t = act[i].u / r[i]; if (t < t1) { t1 = t; kd = i; } }
-      const zn = dt(z, np), full = zn > 1e-10 * nn, t2 = full ? (rows[wi].b - dt(np, d)) / zn : Infinity;
+      const zn = along(wi, z), full = zn > 1e-10 * nn, t2 = full ? (rows[wi].b - along(wi, d)) / zn : Infinity;
       if (!full && t1 === Infinity) return null; // rows contradict each other
       const t = Math.min(t1, t2);
       if (full) for (let k = 0; k < n; k++) d[k] += t * z[k];
       act.forEach((A, i) => { A.u -= t * r[i]; }); up += t;
-      if (t === t2) { act.push({ i: wi, np, gn, u: up }); on[wi] = 1; added = true; } else { on[act[kd].i] = 0; act.splice(kd, 1); }
+      if (t === t2) { act.forEach((A, k) => A.m.push(to[k])); const A = { i: wi, gn, u: up, m: null }; act.push(A); A.m = act.map((A2) => along(wi, A2.gn)); on[wi] = 1; added = true; } else { on[act[kd].i] = 0; act.splice(kd, 1); to.splice(kd, 1); for (const A of act) A.m.splice(kd, 1); }
     }
     if (!added) return null;
   }

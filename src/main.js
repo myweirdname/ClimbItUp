@@ -440,11 +440,15 @@ function bodyFrame() {
 // and report when a hand has the top hold of the problem.
 function hallFrame(dt) {
   if (auto && climber.ready !== false && !climber.thinking && !LIMBS.some((n) => climber.limbs[n].move)) {
-    if ((auto.t -= dt) <= 0) {
+    const q = auto.asked; // the move before: did it get there? Otherwise stop: the rest starts from where it would have ended
+    if (q && (climber.base?.on[q.n] ?? null) !== (q.hold?.id ?? null)) {
+      showMsg(`Beta stopped at move ${auto.i} of ${auto.beta.length}<small>${q.what}: did not get there. You can go on yourself, or ${againKey} to start over.</small>`);
+      clearTimeout(topMsgTimer); topMsgTimer = setTimeout(() => showMsg(''), 6000); auto = null;
+    } else if ((auto.t -= dt) <= 0) {
       if (auto.i >= auto.beta.length) auto = null;
       else {
         const [n, hold] = auto.beta[auto.i++];
-        const res = climber.startMove(n, hold);
+        const res = climber.startMove(n, hold); auto.asked = { n, hold, what: `${LIMB_NAMES[n]} ${hold ? '→ ' + hold.displayName.split('/')[1] : 'lets go'}` };
         toast(`Move ${auto.i}/${auto.beta.length}: ${n} ${hold ? '→ ' + hold.displayName.split('/')[1] : 'let go'}` +
           (res.ok ? '' : ` · REFUSED: ${res.reason}`));
         auto.t = 0.8;
