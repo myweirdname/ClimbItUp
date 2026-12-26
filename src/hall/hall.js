@@ -1,3 +1,4 @@
+import * as Same from '../sameMath.js';
 import * as THREE from 'three';
 import { holdGeometry } from '../holdShapes.js';
 import { HOLD_TYPES } from '../holds.js';
@@ -48,7 +49,7 @@ function layoutSections() {
       let y = 0, z = 0, v = 0;
       const pts = [[0, 0]];
       s.profileDef.forEach(([angleDeg, len], k) => {
-        const d = v3(0, Math.cos(angleDeg * DEG), Math.sin(angleDeg * DEG));
+        const d = v3(0, Same.cos(angleDeg * DEG), Same.sin(angleDeg * DEG));
         const N = v3().crossVectors(v3(1, 0, 0), d); // = (0, −dz, dy): out of the wall
         const P = faceFrame(v3(cx, y, z), N);
         P.V.copy(d); // (equal to faceFrame, but exactly the direction of the profile)
@@ -66,10 +67,10 @@ function layoutSections() {
       const half = (opening / 2) * DEG;
       // direction of face L from the left to the middle (the corner/arete), in the xz plane
       const inward = kindName === 'insideCorner';
-      const dx = Math.sin(half), dz = Math.cos(half);
+      const dx = Same.sin(half), dz = Same.cos(half);
       // inside corner: L goes back (−z) to the corner; arete: L comes forward (+z) to the edge
-      const dL = inward ? v3(dx, 0, -dz) : v3(Math.cos(half), 0, Math.sin(half));
-      const dR = inward ? v3(dx, 0, dz) : v3(Math.cos(half), 0, -Math.sin(half));
+      const dL = inward ? v3(dx, 0, -dz) : v3(Same.cos(half), 0, Same.sin(half));
+      const dR = inward ? v3(dx, 0, dz) : v3(Same.cos(half), 0, -Same.sin(half));
       const width = (dL.x + dR.x) * faceWidth;
       sec.faceWidth = width;
       sec.x0 = x;
@@ -295,7 +296,7 @@ export function createHall(scene) {
     mesh.position.copy(pos);
     mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(P.U, P.V, P.N));
     const holdTurn = opt.holdTurn ?? turn, grabAngle = opt.grabAngle ?? 0;
-    mesh.rotateZ(holdTurn + grabAngle);
+    { const h = (holdTurn + grabAngle) / 2; mesh.quaternion.multiply(new THREE.Quaternion(0, 0, Same.sin(h), Same.cos(h))); } // rotateZ, with sin and cos that are the same in every browser: the box of the hold (rig.js) follows from it
     mesh.castShadow = true;
     group.add(mesh);
     const hold = {

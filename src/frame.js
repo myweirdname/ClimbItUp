@@ -9,6 +9,7 @@
 //    in this frame the wall *is* "z = 0" again.
 // On the natural wall both are the world (ident): every conversion then takes the fast path (nothing to convert).
 // The stance frame is chosen at reset and then stays; there is no switch to another frame on the way (kink, roof).
+import * as Same from './sameMath.js';
 import * as THREE from 'three';
 import { wall, env } from './wallShape.js';
 
@@ -57,7 +58,7 @@ export const holdFrame = (hold) => (hold && hold.frame) || IDENT;
 // Hold frame on a panel: panel axes (U sideways, V up, N away from the wall) rotated by the grip direction `grabAngle` about N
 // (π = undercling). `holdTurn` (small rotation for looks, as on the natural wall) does NOT belong in the frame.
 export function panelHoldFrame(o, U, V, N, grabAngle = 0) {
-  const c = Math.cos(grabAngle), s = Math.sin(grabAngle);
+  const c = Same.cos(grabAngle), s = Same.sin(grabAngle);
   const side = U.clone().multiplyScalar(c).addScaledVector(V, s), up = V.clone().multiplyScalar(c).addScaledVector(U, -s);
   return new Frame(o, side, up, N);
 }
@@ -69,8 +70,8 @@ export function panelHoldFrame(o, U, V, N, grabAngle = 0) {
 // Vertical wall (natural wall, S2): pitch 0, hy 0, hz 1 exactly – nothing changes there.
 export function gravityIn(F, g = env.g) {
   const d = F.dirToLocal(g, new THREE.Vector3());
-  const hy = -d.z * d.y, hz = 1 - d.z * d.z, len = Math.hypot(-d.z * d.x, hy, hz);
-  return { pitch: Math.atan2(-d.z, -d.y), hy: hy / len, hz: hz / len };
+  const hy = -d.z * d.y, hz = 1 - d.z * d.z, len = Same.hypot(-d.z * d.x, hy, hz);
+  return { pitch: Same.atan2(-d.z, -d.y), hy: hy / len, hz: hz / len };
 }
 
 // Stance frame around the contact points `points` (world): n = wall normal at the wall point closest to their centre, u = sideways

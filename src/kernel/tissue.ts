@@ -1,7 +1,7 @@
 // What tendons, the ends of the ranges and the strength of a muscle are at given joint angles (degrees). The formulas of body/passive.js and body/strengthCurves.js (sources and signs: there), with their numbers (CB, BD).
 import { g, exp, pow, cos } from "./mem";
-import { cb, bd, CB, BD, D, AT_NORM, AT_RATIO, SILDER, SILDER_END, TRUNK, TRUNK_END, CUBIC, ELBOW_OWN, BACKS, CURVE, SPINE, STRONG } from "./data";
-export const HF = 0, HE = 1, HAB = 2, HAD = 3, HIR = 4, HER = 5, KNF = 6, KNE = 7, APL = 8, ADO = 9, TFL = 10, TEX = 11, TLA = 12, TRO = 13, SFL = 14, SEX = 15, SAB = 16, SAD = 17, SIR = 18, SER = 19, EFL = 20, EEX = 21; // strengths: hip flex ext abd add ir er · knee flex ext · ankle plantar dorsi · trunk flex ext lat rot · shoulder flex ext abd add ir er · elbow flex ext
+import { cb, bd, CB, BD, D, AT_NORM, AT_RATIO, KNEE, ANKLE, SILDER, SILDER_END, TRUNK, TRUNK_END, CUBIC, ELBOW_OWN, BACKS, CURVE, SPINE, STRONG } from "./data";
+export const HF = 0, HE = 1, HAB = 2, HAD = 3, HIR = 4, HER = 5, KNF = 6, KNE = 7, APL = 8, ADO = 9, TFL = 10, TEX = 11, TLA = 12, TRO = 13, SFL = 14, SEX = 15, SAB = 16, SAD = 17, SIR = 18, SER = 19, EFL = 20, EEX = 21, TURN = 82; // strengths: hip flex ext abd add ir er · knee flex ext · ankle plantar dorsi · trunk flex ext lat rot · shoulder flex ext abd add ir er · elbow flex ext · shin (TURN_STRONG)
 @inline export function strong(i: i32): f64 { return g(BD, STRONG + i); }
 @inline export function c01(t: f64): f64 { return Math.min(1, Math.max(0, t)); }
 @inline export function share(x: f64, p0: f64, p1: f64): f64 { return cb(AT_NORM) * pow(cb(AT_RATIO), (x - p0) / Math.max(1, p1 - p0)); } // genericShare
@@ -20,6 +20,14 @@ export function silderLeg(h: f64, k: f64, q: f64): void { // RF 0, HAM 1, GAS 2,
 export function silderWithin(h: f64, k: f64, q: f64): void { // every muscle group stretched no further than it was measured; ends: HAM RF GAS HF HE KF KE PF
   const ham = e12(sd(1, 0) * (upTo(h - k * ratio(1), end(0)) - sd(1, 2)) * D), rf = e12(sd(0, 0) * (upTo(k * ratio(0) - h, end(1)) + sd(0, 2)) * D), gas = e12(sd(2, 0) * (upTo(q * ratio(2) - k, end(2)) + sd(2, 2)) * D);
   const hf = e12(sd(3, 0) * (upTo(-h, end(3)) + sd(3, 2)) * D), he = e12(sd(4, 0) * (upTo(h, end(4)) - sd(4, 2)) * D), kf = e12(sd(5, 0) * (upTo(-k, end(5)) + sd(5, 2)) * D), ke = e12(sd(6, 0) * (upTo(k, end(6)) - sd(6, 2)) * D), pf = e12(sd(7, 0) * (upTo(q, end(7)) - sd(7, 2)) * D); put(hf, rf, he, ham, kf, gas, ke, pf);
+}
+// The foot turned against the plane of the knee (yaw: the shin turns in the knee, the foot under the ankle; + = inward), knee k degrees bent: what the tissue does on the foot, N m, + = outward.
+// Fitted to 3, 6, 9 N m at 17, 32, 44 degrees outward and 13, 24, 32 inward (Almquist et al. 2011, 30 to 90 degrees of flexion; 58 % of the range is outward: Almquist et al. 2013). The device read about twice the turn of the bones,
+// because hip, ankle and foot give along (Almquist et al. 2002; Shoemaker & Markolf 1982): so it is the turn of the foot, as here. A straighter knee turns less far: in proportion to the ends of the range [assumption].
+// Never more than what was measured (as silderWithin).
+const TWIST = 15.5, TWIST_OUT = 0.0104, TWIST_IN = 0.0143, TWIST_END_OUT = 44.0, TWIST_END_IN = 32.0;
+export function twist(yaw: f64, k: f64): f64 {
+  const inward = yaw > 0, most = cb(inward ? KNEE + 2 : KNEE + 4), y0 = cb(ANKLE + 6), x = Math.abs(yaw) * (most + y0) / (most * Math.min(1, Math.max(0, k) / 90) + y0), q = upTo(x, inward ? TWIST_END_IN : TWIST_END_OUT), m = TWIST * (e12((inward ? TWIST_IN : TWIST_OUT) * q) - 1); return inward ? m : -m;
 }
 const FLOOR = 0.05;
 export function legCurve(i: i32, deg: f64): f64 { // i: hip.flex hip.ext knee.flex knee.ext ankle.plantar ankle.dorsi

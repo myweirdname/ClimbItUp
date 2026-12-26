@@ -8,7 +8,7 @@ import { vec, none, val, vx, vy, vz, fixed, still, turning, spun, vdot, vcross, 
 import { rotate, norm, comb, hyp, nearest, nx, ny, ngap, cone, ball, deepest, deep, deepS, deepT } from "./geo";
 import * as W_ from "./wall"; import * as KF from "./poseForces"; import * as T from "./tissue"; import { strong, shareOf } from "./tissue";
 import { legSlopes, armSlopes, backSlopes, LEG_CURVE, LEG_WITHIN, LEG_COST, LEG_SHARE, LEG_TILT, LEG_N, LEG_LIM, ARM_CURVE, ARM_COST, ARM_SHARE, ARM_N, ARM_LIM, BACK_N, BACK_CURVE, BACK_WITHIN, BACK_COST } from "./angles";
-import * as M from "./data"; import { cb, bd, bdv, pb, pbv, lm, lmv, ps, psv, side, D, BSHAPE, BHULL, BSKIN, BLINK, BPOINT, BFRONT, OB, LIMB } from "./data";
+import { soleSpot, SOLE_ON } from "./pose"; import * as M from "./data"; import { cb, bd, bdv, pb, pbv, lm, lmv, ps, psv, side, D, BSHAPE, BHULL, BSKIN, BLINK, BPOINT, BFRONT, OB, LIMB } from "./data";
 
 // ---- limits by number (names in kernelData.js, same order) ----
 export const I_BACK = 52, I_NECK = 57, I_EQ = 61, I_MISS = 62, I_KNEE = 63, I_HIPJ = 65, I_ANKLE = 67, I_SHOE = 69, I_ELBOW = 71, I_SHOULDER = 73, I_HAND = 75, I_BELOW = 77, I_PAST = 79, I_FINGERS = 81, I_OWN = 83, I_SKIN = 112, I_PART = 176, I_COUNT = 280; // 0-11 lh, 12-23 rh, 24-36 lf, 37-49 rf, 50 51 heel
@@ -20,7 +20,7 @@ export const R_X = 0, R_ROOT = 3, R_END = 15, R_TIP = 27, R_LAG = 39, R_XY = 43,
 @inline function J(r: i32): usize { return JM + <usize>r * K1; }
 @inline function rootJ(n: i32): usize { return J(R_ROOT + 3 * n); } @inline function endJ(n: i32): usize { return J(R_END + 3 * n); } @inline function tipJ(n: i32): usize { return J(R_TIP + 3 * n); } @inline function midJ(n: i32): usize { return J(R_MID + 3 * n); } @inline function angJ(n: i32, i: i32): usize { return J(R_ANG + 9 * n + i); }
 const B3 = 8 * 24 * 3; // bytes kept for three rows
-const WP = memory.data(8 * 24 * 3 * 4), BJ = memory.data(8 * 24 * 3 * 5), RELJ = memory.data(8 * 24 * 3 * 4), DIRJ = memory.data(8 * 24 * 3 * 20), DIRV = memory.data(8 * 3 * 20), OWNJ = memory.data(8 * 24 * 2), HEELJ = memory.data(8 * 24 * 2), FRONTJ = memory.data(8 * 24 * 3 * 6), TERM = memory.data(8 * 24 * 32 * 4), HAS = memory.data(4 * 32 * 4), LV = memory.data(8 * 40 * 4), LA = memory.data(8 * 280), BV = memory.data(8 * 12), BA = memory.data(8 * 36), BACKJ = memory.data(8 * 24 * 12), OWNV = memory.data(16), HEELV = memory.data(16), LAGGED = memory.data(16);
+const WP = memory.data(8 * 24 * 3 * 4), BJ = memory.data(8 * 24 * 3 * 5), RELJ = memory.data(8 * 24 * 3 * 4), DIRJ = memory.data(8 * 24 * 3 * 24), DIRV = memory.data(8 * 3 * 24), OWNJ = memory.data(8 * 24 * 2), HEELJ = memory.data(8 * 24 * 2), FRONTJ = memory.data(8 * 24 * 3 * 6), TERM = memory.data(8 * 24 * 32 * 4), HAS = memory.data(4 * 32 * 4), LV = memory.data(8 * 40 * 4), LA = memory.data(8 * 280), BV = memory.data(8 * 12), BA = memory.data(8 * 36), BACKJ = memory.data(8 * 24 * 12), OWNV = memory.data(16), HEELV = memory.data(16), LAGGED = memory.data(16);
 const FW = memory.data(8 * 12), FTOE = memory.data(8 * 15), FAN = memory.data(8 * 15), AXES = memory.data(8 * 9 * 5), BAT = memory.data(8 * 3 * 5), Z = memory.data(8 * 24 * 3), Y = memory.data(8 * 24 * 3), X = memory.data(8 * 24 * 3), ZERO = memory.data(8 * 24), ONE = memory.data(8 * 24);
 const HEADJ = memory.data(8 * 24 * 3), HEADCOMJ = memory.data(8 * 24 * 3), NECKJ = memory.data(8 * 24 * 3), RAWJ = memory.data(8 * 24 * 3), WH = memory.data(8 * 24 * 3), PQJ = memory.data(8 * 24 * 2), NAJ = memory.data(8 * 24 * 3), NAV = memory.data(24), HEADCOM = memory.data(24), GAPJ = memory.data(8 * 24), DISC = memory.data(96), DISCJ = memory.data(8 * 24 * 12), LIMBOF = memory.data(8 * 4);
 const t0 = v3(memory.data(24)), t1 = v3(memory.data(24)), t2 = v3(memory.data(24)), t3 = v3(memory.data(24)), t4 = v3(memory.data(24)), t5 = v3(memory.data(24)), b3 = v3(memory.data(24)), pq = memory.data(16);
@@ -54,7 +54,7 @@ function swingAxes(r: usize, u: usize, f: usize, h: usize, sd: f64): void {
   sw0 = go(f0, dh, h, one); sw1 = go(a0, dh, h, one); sw2 = times(h, ir);
 }
 @inline function hinge(a: usize, b: usize, other: usize): usize { const c = vcross(a, b); return A.vlen(c) > 0.05 * A.vlen(a) * A.vlen(b) ? vnorm(c) : other; }
-const Q = memory.data(4 * 16); @inline function setQ(i: i32, p: usize): void { store<usize>(Q + (<usize>i << 2), p); } @inline function getQ(i: i32): usize { return load<usize>(Q + (<usize>i << 2)); } // angles 0-8, axes 9-13, own / heel 14, front 15
+const Q = memory.data(4 * 17); @inline function setQ(i: i32, p: usize): void { store<usize>(Q + (<usize>i << 2), p); } @inline function getQ(i: i32): usize { return load<usize>(Q + (<usize>i << 2)); } // angles 0-8, axes 9-13, own / heel 14, front 15, shin 16
 const AXX = v3(memory.data(24)), NIL = v3(memory.data(24)), tip3 = v3(memory.data(24));
 // how the hand turns with its number: about the edge
 @inline function edgeTurn(o: V3, up: V3, out: V3, lean: f64): void { o.set((out.y * up.z - out.z * up.y) * lean, (out.z * up.x - out.x * up.z) * lean, (out.x * up.y - out.y * up.x) * lean); }
@@ -83,7 +83,7 @@ function legOf(n: i32): void {
   const ref = perp(mix2(front, ck, d, sk), sh), med = times(vcross(sh, ref), -sd), x = vdot(t, ref), y = vdot(t, med), yaw = A.atan2(y, x), h2 = nmul(x, x), y2 = nmul(y, y), hy = vec(), hv = Math.sqrt(val(h2) + val(y2)), hm = Math.max(1e-12, hv); for (let q = 1; q < 10; q++) s(hy, q, (g(h2, q) + g(y2, q)) / 2 / hm); s(hy, 0, hv);
   const dorsi = A.atan2(hy, vdot(t, sh)), inv = A.vasin(vdot(fr, sh)); s(yaw, 0, val(yaw) - (bd(z + 1) + bd(z + 2))); s(dorsi, 0, val(dorsi) - bd(z + 3)); const tilt = ntimes(inv, sd);
   const kax = hinge(d, sh, bAxis), U = still(lmv(n, M.L_UP)), bk = times(t, -1), heel = A.atan2(vdot(bk, U), vdot(bk, vcross(fr, U)));
-  setQ(0, flex); setQ(1, abd); setQ(2, rot); setQ(3, kflex); setQ(4, yaw); setQ(5, dorsi); setQ(6, tilt); swingAxes(r, u, f, d, n === 3 ? 1 : -1); setQ(9, sw0); setQ(10, sw1); setQ(11, sw2); setQ(12, kax); setQ(13, hinge(t, sh, kax)); setQ(14, heel); setQ(15, front);
+  setQ(0, flex); setQ(1, abd); setQ(2, rot); setQ(3, kflex); setQ(4, yaw); setQ(5, dorsi); setQ(6, tilt); swingAxes(r, u, f, d, n === 3 ? 1 : -1); setQ(9, sw0); setQ(10, sw1); setQ(11, sw2); setQ(12, kax); setQ(13, hinge(t, sh, kax)); setQ(14, heel); setQ(15, front); setQ(16, times(sh, sd));
 }
 // ---- the foot on its hold ----
 let soleX = 0.0, soleY = 0.0;
@@ -95,19 +95,30 @@ function onSole(a: f64, b: f64, need: f64): void { // the point of the sole near
 let difX = 0.0, difY = 0.0; function diff(a1: f64, b1: f64, n1: f64, a2: f64, b2: f64, n2: f64): void { const e = 1e-6; onSole(a1, b1, n1); const x = soleX, y = soleY; onSole(a2, b2, n2); difX = (x - soleX) / (2 * e); difY = (y - soleY) / (2 * e); }
 // Axes w1, w2 (FW) about which foot n turns with its two numbers, and the slopes (3 × 5: turn, heel, place of the hold x, y, z) of the ball of the foot (FTOE) and of the ankle (FAN)
 const fdx = memory.data(40), fdy = memory.data(40), nu_ = v3(memory.data(24)), arm = v3(memory.data(24)), rel_ = v3(memory.data(24));
+function turnAxes(n: i32, L: usize, r: V3, w1: V3, w2: V3): void { // of a foot on the hold L (r = its right)
+  const sg = side(n), a_ = ps(turnOf(n)) * sg, cs = cos(a_), sn = sin(a_), cS = v3(L + (M.L_SIDE << 3)), cO = v3(L + (M.L_OUT << 3)), cU = v3(L + (M.L_UP << 3));
+  t0.set(cS.x * sn - cO.x * cs, cS.y * sn - cO.y * cs, cS.z * sn - cO.z * cs); cross(t1, t0, r); w1.set(t1.x * sg, t1.y * sg, t1.z * sg); const k_ = Math.sign(dot(t1, cU)), k = k_ != 0 && k_ == k_ ? k_ : 1; w2.set(r.x * k, r.y * k, r.z * k);
+}
+// How the place on the sole (x, y) that stands on the hold L (at p) follows the five → fdx, fdy; false = it stays
+function soleSlopes(n: i32, L: usize, p: V3, toe: V3, w1: V3, w2: V3): bool {
+  const F = M.O_FOOT + 12 * (n - 2), r = psv(F + 3), so = psv(F + 6), Au = psv(F + 9), m = -side(n), cO = v3(L + (M.L_OUT << 3)), room = g(L, M.L_ROOM), x = ps(M.O_ON + 2 * (n - 2)), y = ps(M.O_ON + 2 * (n - 2) + 1); if (!(room == room && bd(M.NPOINT) > 0 && (x != 0 || y != 0))) return false;
+  const a = -dot(so, cO), b = -dot(r, cO) * m, need = x * a + y * b, NF = <i32>bd(M.NFRONT); for (let i = 0; i < NF; i++) if (g(BFRONT, 2 * i) == x && g(BFRONT, 2 * i + 1) == y) return false; // (a corner)
+  let d = Infinity; const NP = <i32>bd(M.NPOINT); for (let i = 0; i < NP; i++) { const q = at(BPOINT, i), X_ = toe.x + so.x * q.x + r.x * m * q.y + Au.x * q.z, Y_ = toe.y + so.y * q.x + r.y * m * q.y + Au.y * q.z, Z_ = toe.z + so.z * q.x + r.z * m * q.y + Au.z * q.z, e = W_.wallDist(wall, NaN, X_, Y_, Z_, d); if (e < d) { d = e; arm.set(X_, Y_, Z_); } } // the point of the shoe that touches first
+  W_.wallNormal(wall, NaN, arm.x, arm.y, arm.z); nu_.copy(at(W_.ON, 0)); const e = 1e-6; diff(a, b, need + e, a, b, need - e); const dnx = difX, dny = difY; diff(a + e, b, need, a - e, b, need); const dax = difX, day = difY; diff(a, b + e, need, a, b - e, need); const dbx = difX, dby = difY;
+  const ns = dot(nu_, so), nr = dot(nu_, r), into = -(ns * dnx + nr * m * dny); sub(rel_, arm, p);
+  for (let j = 0; j < 5; j++) { let fixedPart: f64, a1 = 0.0, b1 = 0.0; if (j < 2) { const w = j === 0 ? w1 : w2; cross(t2, w, so); a1 = -dot(t2, cO); cross(t2, w, r); b1 = -dot(t2, cO) * m; cross(t2, w, rel_); fixedPart = dot(nu_, t2); } else fixedPart = g(changetype<usize>(nu_), j - 2);
+    const vX = dax * a1 + dbx * b1, vY = day * a1 + dby * b1, t = Math.abs(into) > 1e-9 ? -(fixedPart + -(ns * vX + nr * m * vY)) / into : 0; s(fdx, j, vX + dnx * t); s(fdy, j, vY + dny * t); }
+  return true;
+}
+const AX1 = v3(memory.data(24)), AX2 = v3(memory.data(24)), KEEP = memory.data(8 * 20), SUMX = memory.data(40), SUMY = memory.data(40);
 function footSlopes(n: i32, p: V3, toe: V3): void {
-  const sg = side(n), psi = ps(turnOf(n)), a_ = psi * sg, cs = cos(a_), sn = sin(a_), cS = lmv(n, M.L_SIDE), cO = lmv(n, M.L_OUT), cU = lmv(n, M.L_UP), F = M.O_FOOT + 12 * (n - 2), At = psv(F), r = psv(F + 3), so = psv(F + 6), Au = psv(F + 9), w1 = v3(FW + <usize>(48 * (n - 2))), w2 = v3(FW + <usize>(48 * (n - 2) + 24)), m = -sg, x = ps(M.O_ON + 2 * (n - 2)), y = ps(M.O_ON + 2 * (n - 2) + 1);
-  t0.set(cS.x * sn - cO.x * cs, cS.y * sn - cO.y * cs, cS.z * sn - cO.z * cs); cross(t1, t0, r); w1.set(t1.x * sg, t1.y * sg, t1.z * sg); const k_ = Math.sign(dot(t1, cU)), k = k_ != 0 && k_ == k_ ? k_ : 1; w2.set(r.x * k, r.y * k, r.z * k); let moves = false; const room = lm(n, M.L_ROOM);
-  if (room == room && bd(M.NPOINT) > 0 && (x != 0 || y != 0)) {
-    const a = -dot(so, cO), b = -dot(r, cO) * m, need = x * a + y * b, NF = <i32>bd(M.NFRONT); let corner = false; for (let i = 0; i < NF; i++) if (g(BFRONT, 2 * i) == x && g(BFRONT, 2 * i + 1) == y) corner = true;
-    if (!corner) {
-      let d = Infinity; const NP = <i32>bd(M.NPOINT); for (let i = 0; i < NP; i++) { const q = at(BPOINT, i), X_ = toe.x + so.x * q.x + r.x * m * q.y + Au.x * q.z, Y_ = toe.y + so.y * q.x + r.y * m * q.y + Au.y * q.z, Z_ = toe.z + so.z * q.x + r.z * m * q.y + Au.z * q.z, e = W_.wallDist(wall, NaN, X_, Y_, Z_, d); if (e < d) { d = e; arm.set(X_, Y_, Z_); } } // the point of the shoe that touches first
-      W_.wallNormal(wall, NaN, arm.x, arm.y, arm.z); nu_.copy(at(W_.ON, 0)); const e = 1e-6; diff(a, b, need + e, a, b, need - e); const dnx = difX, dny = difY; diff(a + e, b, need, a - e, b, need); const dax = difX, day = difY; diff(a, b + e, need, a, b - e, need); const dbx = difX, dby = difY;
-      const ns = dot(nu_, so), nr = dot(nu_, r), into = -(ns * dnx + nr * m * dny); sub(rel_, arm, p); moves = true;
-      for (let j = 0; j < 5; j++) { let fixedPart: f64, a1 = 0.0, b1 = 0.0; if (j < 2) { const w = j === 0 ? w1 : w2; cross(t2, w, so); a1 = -dot(t2, cO); cross(t2, w, r); b1 = -dot(t2, cO) * m; cross(t2, w, rel_); fixedPart = dot(nu_, t2); } else fixedPart = g(changetype<usize>(nu_), j - 2);
-        const vX = dax * a1 + dbx * b1, vY = day * a1 + dby * b1, t = Math.abs(into) > 1e-9 ? -(fixedPart + -(ns * vX + nr * m * vY)) / into : 0; s(fdx, j, vX + dnx * t); s(fdy, j, vY + dny * t); }
-    }
-  }
+  const L = M.PB + (<usize>(M.LIMB + 32 * n) << 3), F = M.O_FOOT + 12 * (n - 2), O = M.O_ON + 2 * (n - 2), At = psv(F), r = psv(F + 3), so = psv(F + 6), w1 = v3(FW + <usize>(48 * (n - 2))), w2 = v3(FW + <usize>(48 * (n - 2) + 24)), m = -side(n), x = ps(O), y = ps(O + 1), way = g(L, M.L_SOLE); let moves = false;
+  turnAxes(n, L, r, w1, w2);
+  if (way == way) { // in the air: the place on the sole follows the turn and the heel as on the two holds in SOLE_ON (pose.ts footOn), and not the way
+    moves = true; memory.fill(SUMX, 0, 40); memory.fill(SUMY, 0, 40); memory.copy(KEEP, M.PS + (<usize>F << 3), 96); v3(KEEP + 96).copy(psv(M.O_END + 3 * n)); v3(KEEP + 120).copy(psv(M.O_TIP + 3 * n));
+    for (let k = 0; k < 2; k++) { const H = SOLE_ON + (<usize>k << 8), q = k === 0 ? 1 - way : way; soleSpot(n, k); turnAxes(n, H, r, AX1, AX2); if (soleSlopes(n, H, v3(H + (M.L_P << 3)), psv(M.O_TIP + 3 * n), AX1, AX2)) for (let j = 0; j < 2; j++) { s(SUMX, j, g(SUMX, j) + q * g(fdx, j)); s(SUMY, j, g(SUMY, j) + q * g(fdy, j)); } }
+    memory.copy(fdx, SUMX, 40); memory.copy(fdy, SUMY, 40); memory.copy(M.PS + (<usize>F << 3), KEEP, 96); psv(M.O_END + 3 * n).copy(v3(KEEP + 96)); psv(M.O_TIP + 3 * n).copy(v3(KEEP + 120)); s(M.PS, O, x); s(M.PS, O + 1, y);
+  } else moves = soleSlopes(n, L, p, toe, w1, w2);
   const len = bd(M.FOOTLEN), back = t3, heel = t4; back.set(-so.x * x - r.x * m * y, -so.y * x - r.y * m * y, -so.z * x - r.z * m * y); heel.set(back.x - At.x * len, back.y - At.y * len, back.z - At.z * len);
   for (let j = 0; j < 5; j++) { const P = changetype<usize>(t2), Q_ = changetype<usize>(t5); if (j < 2) { const w = j === 0 ? w1 : w2; cross(t2, w, back); cross(t5, w, heel); } else { t2.set(0, 0, 0); t5.set(0, 0, 0); s(P, j - 2, 1); s(Q_, j - 2, 1); }
     for (let i = 0; i < 3; i++) { const move = moves ? -g(changetype<usize>(so), i) * g(fdx, j) - g(changetype<usize>(r), i) * m * g(fdy, j) : 0; s(FTOE, 5 * i + j, g(P, i) + move); s(FAN, 5 * i + j, g(Q_, i) + move); } }
@@ -205,7 +216,7 @@ function limbs(steady: bool, limitsToo: bool): void {
     if (hand) armOf(n); else legOf(n); const W = hand ? turnJ(3) : turnJ(0), sw = (hand ? 1.0 : -1.0) * side(n), s4 = swivel(n), s8 = hand ? (ps(M.O_HANDAX + 18 * n) != 0 && turnsAt >= 0 ? turnsAt + n : -1) : turnOf(n), s9 = hand ? -1 : heelOf(n), cnt = hand ? 9 : 7, N = hand ? ARM_N : LEG_N;
     const m = midJ(n); clear(m, K3); for (let c = 0; c < 3; c++) spread(bMid + <usize>(80 * c), m + <usize>c * K1, dw, W, s4, sw, s8, s9); addTo(m, R, 1, K3);
     for (let i = 0; i < cnt; i++) { const a = angJ(n, i); clear(a, K1); spread(getQ(i), a, dw, W, s4, sw, s8, s9); s(AV_, i, val(getQ(i))); }
-    const nd = hand ? 4 : 5; for (let i = 0; i < nd; i++) { const q = getQ(9 + i), o = DIRJ + <usize>(5 * n + i) * B3; at(DIRV, 5 * n + i).set(vx(q), vy(q), vz(q)); clear(o, K3); for (let c = 0; c < 3; c++) spread(q + <usize>(80 * c), o + <usize>c * K1, dw, W, s4, sw, s8, s9); }
+    const nd = hand ? 4 : 6; for (let i = 0; i < nd; i++) { const q = getQ(i === 5 ? 16 : 9 + i), o = DIRJ + <usize>(6 * n + i) * B3; at(DIRV, 6 * n + i).set(vx(q), vy(q), vz(q)); clear(o, K3); for (let c = 0; c < 3; c++) spread(q + <usize>(80 * c), o + <usize>c * K1, dw, W, s4, sw, s8, s9); }
     if (hand) { const o = OWNJ + <usize>n * K1; s(OWNV, n, val(getQ(14))); clear(o, K1); spread(getQ(14), o, dw, W, s4, sw, s8, s9); armSlopes(AV_, n, steady, LV + <usize>(320 * n), LA); }
     else { const o = HEELJ + <usize>(n - 2) * K1; s(HEELV, n - 2, val(getQ(14))); clear(o, K1); spread(getQ(14), o, dw, W, s4, sw, s8, s9); if (limitsToo) { const fr = getQ(15), ax = vcross(bH, fr); for (let i = 0; i < 3; i++) { const q = i === 0 ? bH : i === 1 ? fr : ax, p = FRONTJ + <usize>(3 * (n - 2) + i) * B3; clear(p, K3); for (let c = 0; c < 3; c++) spread(q + <usize>(80 * c), p + <usize>c * K1, dw, W, s4, sw, s8, s9); } } legSlopes(AV_, steady, LV + <usize>(320 * n), LA); }
     const lims = hand ? ARM_LIM : LEG_LIM, base = hand ? 12 * n : 24 + 13 * (n - 2); for (let k = 0; k < N; k++) { const on = k >= lims || (limitsToo && wants(base + k)); store<i32>(HAS + (<usize>(32 * n + k) << 2), on ? 1 : 0); if (!on) continue; const o = term(n, k); clear(o, K1); for (let i = 0; i < cnt; i++) { const f = g(LA, k * cnt + i); if (f != 0) addTo(o, angJ(n, i), f, K1); } } // (a limit that is far away: nobody asks for its slopes)
@@ -240,12 +251,12 @@ function forces(W: f64): void {
   const tf = strong(T.TFL), te = strong(T.TEX), tl = strong(T.TLA), tr = strong(T.TRO); spec(0, tf / W, te / W * g(BV, BACK_CURVE), -1, 0, 0, te / W, g(BV, BACK_WITHIN), 1); spec(1, tl / W, tl / W, -1, 0, -1, 0, g(BV, BACK_WITHIN + 1), 2); spec(2, tr / W, tr / W, -1, 0, -1, 0, g(BV, BACK_WITHIN + 2), 3);
   const sf = strong(T.SFL), se = strong(T.SEX), sa = strong(T.SAB), sd = strong(T.SAD), si = strong(T.SIR), sx = strong(T.SER), mn = (sf + se + sa + sd) / 4, ef = strong(T.EFL), ex = strong(T.EEX);
   for (let h = 0; h < 2; h++) { const o = g(OWNV, h), b = 5 + 4 * h, q = 3 + 4 * h, gg = 4 + 3 * h, i = 4 + 3 * h, G: f64 = gg; at_(b, psv(M.O_ROOT + 3 * h), rootJ(h)); at_(b + 1, psv(M.O_MID + 3 * h), midJ(h)); at_(b + 2, psv(M.O_END + 3 * h), endJ(h)); at_(b + 3, psv(M.O_TIP + 3 * h), tipJ(h)); share_(i, leva(7), leva(8) / 100); share_(i + 1, leva(9), leva(10) / 100); share_(i + 2, leva(11), cb(M.HAND_AT));
-    for (let k = 0; k < 4; k++) dir(q + k, at(DIRV, 5 * h + k), DIRJ + <usize>(5 * h + k) * B3); term_(gg, OWNJ + <usize>h * K1); term_(gg + 1, term(h, ARM_CURVE)); term_(gg + 2, term(h, ARM_CURVE + 1));
+    for (let k = 0; k < 4; k++) dir(q + k, at(DIRV, 6 * h + k), DIRJ + <usize>(6 * h + k) * B3); term_(gg, OWNJ + <usize>h * K1); term_(gg + 1, term(h, ARM_CURVE)); term_(gg + 2, term(h, ARM_CURVE + 1));
     spec(q, (mn + (sf - mn) * o) / W, (mn + (se - mn) * o) / W, G, (sf - mn) / W, G, (se - mn) / W, 0, -1); spec(q + 1, (mn + (sa - mn) * o) / W, (mn + (sd - mn) * o) / W, G, (sa - mn) / W, G, (sd - mn) / W, 0, -1); spec(q + 2, si / W, sx / W, -1, 0, -1, 0, 0, -1); spec(q + 3, ef / W * lv(h, ARM_CURVE), ex / W * lv(h, ARM_CURVE + 1), G + 1, ef / W, G + 2, ex / W, 0, -1); }
-  const c = LEG_CURVE, w = LEG_WITHIN; for (let h = 0; h < 2; h++) { const l = 2 + h, b = 13 + 4 * h, q = 11 + 5 * h, gg = 10 + 9 * h, i = 10 + 3 * h, G: f64 = gg; at_(b, psv(M.O_ROOT + 3 * l), rootJ(l)); at_(b + 1, psv(M.O_MID + 3 * l), midJ(l)); at_(b + 2, psv(M.O_END + 3 * l), endJ(l)); at_(b + 3, psv(M.O_TIP + 3 * l), tipJ(l)); share_(i, leva(12), leva(13) / 100); share_(i + 1, leva(14), leva(15) / 100); share_(i + 2, leva(16), cb(M.FOOT_AT));
-    for (let k = 0; k < 5; k++) dir(q + k, at(DIRV, 5 * l + k), DIRJ + <usize>(5 * l + k) * B3); for (let k = 0; k < 6; k++) term_(gg + k, term(l, c + k)); for (let k = 0; k < 3; k++) term_(gg + 6 + k, term(l, w + k));
+  const c = LEG_CURVE, w = LEG_WITHIN; for (let h = 0; h < 2; h++) { const l = 2 + h, b = 13 + 4 * h, q = 11 + 6 * h, gg = 10 + 10 * h, i = 10 + 3 * h, G: f64 = gg; at_(b, psv(M.O_ROOT + 3 * l), rootJ(l)); at_(b + 1, psv(M.O_MID + 3 * l), midJ(l)); at_(b + 2, psv(M.O_END + 3 * l), endJ(l)); at_(b + 3, psv(M.O_TIP + 3 * l), tipJ(l)); share_(i, leva(12), leva(13) / 100); share_(i + 1, leva(14), leva(15) / 100); share_(i + 2, leva(16), cb(M.FOOT_AT));
+    for (let k = 0; k < 6; k++) dir(q + k, at(DIRV, 6 * l + k), DIRJ + <usize>(6 * l + k) * B3); for (let k = 0; k < 6; k++) term_(gg + k, term(l, c + k)); for (let k = 0; k < 4; k++) term_(gg + 6 + k, term(l, w + k));
     const hf = strong(T.HF) / W, he = strong(T.HE) / W, kf = strong(T.KNF) / W, ke = strong(T.KNE) / W, ap = strong(T.APL) / W, ad = strong(T.ADO) / W; spec(q, hf * lv(l, c), he * lv(l, c + 1), G, hf, G + 1, he, lv(l, w), G + 6); spec(q + 1, strong(T.HAB) / W, strong(T.HAD) / W, -1, 0, -1, 0, 0, -1); spec(q + 2, strong(T.HIR) / W, strong(T.HER) / W, -1, 0, -1, 0, 0, -1);
-    spec(q + 3, kf * lv(l, c + 2), ke * lv(l, c + 3), G + 2, kf, G + 3, ke, lv(l, w + 1), G + 7); spec(q + 4, ap * lv(l, c + 4), ad * lv(l, c + 5), G + 4, ap, G + 5, ad, lv(l, w + 2), G + 8); }
+    spec(q + 3, kf * lv(l, c + 2), ke * lv(l, c + 3), G + 2, kf, G + 3, ke, lv(l, w + 1), G + 7); spec(q + 4, ap * lv(l, c + 4), ad * lv(l, c + 5), G + 4, ap, G + 5, ad, lv(l, w + 2), G + 8); const tu = strong(T.TURN) / W; spec(q + 5, tu, tu, -1, 0, -1, 0, lv(l, w + 3), G + 9); }
 }
 export function slopesA(steady: bool, limitsToo: bool, far: f64, n: i32, nf: i32, m: i32, hooks: i32, missed: i32, slack: f64, W: f64): i32 {
   setK(<i32>pb(M.N_)); least = far; turnsAt = <i32>pb(M.LEANAT); wall = <usize>pb(M.WALL); floor = pb(M.FLOOR); torso(); ends(); if (!place()) return 0; limbs(steady, limitsToo); backPart(steady); headPart(); forces(W); return KF.solve(K, n, nf, m, hooks, missed, slack, W);

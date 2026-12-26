@@ -1,15 +1,16 @@
-// Memory of the kernel: helpers to read and write lists of numbers, the standard functions of the browser, and a heap that only grows (walls).
-@external("m", "sin") export declare function sin(x: f64): f64;
-@external("m", "cos") export declare function cos(x: f64): f64;
-@external("m", "tan") export declare function tan(x: f64): f64;
-@external("m", "asin") export declare function asin(x: f64): f64;
-@external("m", "acos") export declare function acos(x: f64): f64;
-@external("m", "atan2") export declare function atan2(y: f64, x: f64): f64;
-@external("m", "exp") export declare function exp(x: f64): f64;
-@external("m", "log") export declare function log(x: f64): f64;
-@external("m", "pow") export declare function pow(x: f64, y: f64): f64;
-@external("m", "hypot") export declare function hypot3(x: f64, y: f64, z: f64): f64;
-@external("m", "hypot") export declare function hypot2(x: f64, y: f64): f64;
+// Memory of the kernel: helpers to read and write lists of numbers, a heap that only grows (walls), and the standard functions. Those are compiled in (AssemblyScript's NativeMath, from musl)
+// and not asked of the browser: every browser rounds the last digit of sin, exp, … in its own way, and a search that starts from another last digit may end in another pose. The rest of the code uses them too (sameMath.js).
+@inline export function sin(x: f64): f64 { return NativeMath.sin(x); }
+@inline export function cos(x: f64): f64 { return NativeMath.cos(x); }
+@inline export function tan(x: f64): f64 { return NativeMath.tan(x); }
+@inline export function asin(x: f64): f64 { return NativeMath.asin(x); }
+@inline export function acos(x: f64): f64 { return NativeMath.acos(x); }
+@inline export function atan2(y: f64, x: f64): f64 { return NativeMath.atan2(y, x); }
+@inline export function exp(x: f64): f64 { return NativeMath.exp(x); }
+@inline export function log(x: f64): f64 { return NativeMath.log(x); }
+@inline export function pow(x: f64, y: f64): f64 { return NativeMath.pow(x, y); }
+@inline export function hypot3(x: f64, y: f64, z: f64): f64 { return Math.sqrt(x * x + y * y + z * z); }
+@inline export function hypot2(x: f64, y: f64): f64 { return Math.sqrt(x * x + y * y); }
 
 // number i of the list at p
 @inline export function g(p: usize, i: i32): f64 { return load<f64>(p + (<usize>i << 3)); }

@@ -19,6 +19,7 @@
 //   shoulder: 'swing' (default) or 'ball' = the axes of statics.js and the prototype, only to compare with them
 //   curves:  strength of legs and elbow depends on the joint angle (strengthCurves.js)
 // Both need P.ang (joint angles as anatomy.js) and are off by default.
+import * as Same from '../sameMath.js';
 import { v3, add, sub, mul, dot, cross, len, norm, segmentsOf } from './mass.js';
 import { strengthOf, G } from './strength.js';
 import { K, LAYOUT as L, view, at } from '../kernel.js';
@@ -29,8 +30,8 @@ const MAX_N = 12; // at most 4 contacts = 12 force numbers
 const dotn = (a, b) => { let s = 0; for (let k = 0; k < a.length; k++) s += a[k] * b[k]; return s; };
 const addTo = (a, s, b) => { for (let k = 0; k < a.length; k++) a[k] += s * b[k]; };
 
-// ---- the rows of the kernel: 21 joint axes, then the toes that hook over an edge (contact.hook) ----
-const AXES = { trunk: ['flex', 'lat', 'rot'], shoulder: ['flex', 'abd', 'rot'], elbow: ['flex'], hip: ['flex', 'abd', 'rot'], knee: ['flex'], ankle: ['plantar'], toes: ['flex'] }, of = (joint, type) => AXES[type].map((axis) => ({ joint, axis }));
+// ---- the rows of the kernel: 23 joint axes, then the toes that hook over an edge (contact.hook) ----
+const AXES = { trunk: ['flex', 'lat', 'rot'], shoulder: ['flex', 'abd', 'rot'], elbow: ['flex'], hip: ['flex', 'abd', 'rot'], knee: ['flex'], ankle: ['plantar', 'turn'], toes: ['flex'] }, of = (joint, type) => AXES[type].map((axis) => ({ joint, axis }));
 export const ROWS = [...of('trunk', 'trunk'), ...['lh', 'rh'].flatMap((n) => ['shoulder', 'elbow'].flatMap((t) => of(`${n}.${t}`, t))), ...['lf', 'rf'].flatMap((n) => ['hip', 'knee', 'ankle'].flatMap((t) => of(`${n}.${t}`, t))), ...['lf', 'rf'].flatMap((n) => of(`${n}.toes`, 'toes'))];
 const NJ = ROWS.length - 2;
 
@@ -40,7 +41,7 @@ const NJ = ROWS.length - 2;
 // HOOK. Directions of force of a foot that stands on a hold and can also hook over its level edge (contact.hook.edge): the two friction pyramids about n and about the edge, and every sum of them
 // (the smallest cone around both). → its 6 sides v, a force f is allowed when f·v ≥ 0 for all; [] = no side left (only with the widened friction of `relax`).
 export function hookCone(n, t1, edge, mu) {
-  const c = Math.min(1, dot(n, edge)), w0 = sub(edge, mul(n, c)), s = len(w0), w = s > 1e-9 ? mul(w0, 1 / s) : cross(n, t1); if (Math.atan2(s, c) + 2 * Math.atan(mu) > Math.PI - 0.02) return [];
+  const c = Math.min(1, dot(n, edge)), w0 = sub(edge, mul(n, c)), s = len(w0), w = s > 1e-9 ? mul(w0, 1 / s) : cross(n, t1); if (Same.atan2(s, c) + 2 * Same.atan(mu) > Math.PI - 0.02) return [];
   const back = sub(mul(w, c), mul(n, s)), ray = (a, b, m) => add(a, mul(b, m)), rays = [ray(n, w, -mu), ray(n, t1, mu), ray(edge, t1, mu), ray(edge, back, mu), ray(edge, t1, -mu), ray(n, t1, -mu)], mid = add(n, edge);
   return rays.map((r, i) => { const v = cross(r, rays[(i + 1) % 6]); return dot(v, mid) < 0 ? mul(v, -1) : v; }).filter((v) => len(v) > 1e-9);
 }
@@ -92,7 +93,7 @@ export function geometryOf(contacts, fmax, W, relax) {
     }
   }
   const n = Zs.length, Z = new Float64Array(n * nf); Zs.forEach((z, i) => Z.set(z, i * nf));
-  const w = new Float64Array(nf); C.forEach((c, q) => { w.fill(c.hand && c.fmax ? (W / c.fref) ** 2 : FOOT_EPS, 3 * q, 3 * q + 3); });
+  const w = new Float64Array(nf); C.forEach((c, q) => { w.fill(c.hand && c.fmax ? Same.sq(W / c.fref) : FOOT_EPS, 3 * q, 3 * q + 3); });
   const H0 = new Float64Array(n * n), g3 = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
   for (let i = 0; i < n; i++) {
     for (let j = 0; j <= i; j++) { let s = 0; for (let k = 0; k < nf; k++) s += w[k] * Zs[i][k] * Zs[j][k]; H0[i * n + j] = H0[j * n + i] = s; }

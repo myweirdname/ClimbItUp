@@ -5,7 +5,7 @@ import { cb, SPINE, SHOULDER, ELBOW, FOREARM, WRIST, HIP, KNEE, ANKLE, TILT, SLR
 import * as T from "./tissue";
 import { strong, c01, share, shareOf, silderLeg, silderWithin, legCurve, backWithin, backBeyond } from "./tissue";
 
-export const LEG_CURVE = 13, LEG_WITHIN = 19, LEG_COST = 22, LEG_SHARE = 27, LEG_TILT = 29, LEG_N = 31, LEG_LIM = 13; // limits first (order: names in kernelData.js) · curve: hip flex, ext, knee flex, ext, ankle plantar, dorsi · within: hip, knee, ankle (N·m) · cost: hip flex, knee, ankle, hip abd, hip rot (÷ maximum) · shares of the foot turn · of its tilt
+export const LEG_CURVE = 13, LEG_WITHIN = 19, LEG_COST = 23, LEG_SHARE = 28, LEG_TILT = 30, LEG_N = 32, LEG_LIM = 13; // limits first (order: names in kernelData.js) · curve: hip flex, ext, knee flex, ext, ankle plantar, dorsi · within: hip, knee, ankle (N·m) · cost: hip flex, knee, ankle, hip abd, hip rot (÷ maximum) · shares of the foot turn · of its tilt
 export const ARM_CURVE = 12, ARM_COST = 14, ARM_SHARE = 15, ARM_N = 24, ARM_LIM = 12, BACK_N = 12, BACK_CURVE = 5, BACK_WITHIN = 6, BACK_COST = 9;
 const ACROSS = 1 - cos(30 * D), COS75 = cos(75 * D), SQUARE = sin(10 * D); // (where the angles start to count less: pathLimits.js)
 @inline function m2(p: i32, q: i32, t: f64, i: i32): f64 { const a = cb(p + i); return a + (cb(q + i) - a) * c01(t); }
@@ -41,10 +41,11 @@ function legTerms(a: usize, out: usize): bool {
   const f = g(q, 0), k = g(q, 3), d = g(q, 5); s(out, 13, legCurve(0, f)); s(out, 14, legCurve(1, f)); s(out, 15, legCurve(2, k)); s(out, 16, legCurve(3, k)); s(out, 17, legCurve(4, d)); s(out, 18, legCurve(5, d));
   silderWithin(f, k, d); const wh = T.hipM, wk = T.kneeM, wa = T.ankleM; silderLeg(f, k, d); s(out, 19, wh); s(out, 20, wk); s(out, 21, wa);
   legBounds(q, 1); const h1 = g(HI, 1), l1 = g(LO, 1), h2 = g(HI, 2), l2 = g(LO, 2); legBounds(q, 0);
-  s(out, 22, over(T.hipM - wh, strong(T.HF), strong(T.HE))); s(out, 23, over(T.kneeM - wk, strong(T.KNF), strong(T.KNE))); s(out, 24, over(T.ankleM - wa - shareOf(-d, ANKLE + 4) * strong(T.APL), strong(T.APL), strong(T.ADO)));
-  s(out, 25, over(-share(g(q, 1), g(HI, 1), h1) * strong(T.HAB) + share(-g(q, 1), g(LO, 1), l1) * strong(T.HAD), strong(T.HAB), strong(T.HAD))); s(out, 26, over(-share(g(q, 2), g(HI, 2), h2) * strong(T.HIR) + share(-g(q, 2), g(LO, 2), l2) * strong(T.HER), strong(T.HIR), strong(T.HER)));
-  const kk = Math.min(1, g(q, 3) / 90), y0 = cb(ANKLE + 6), y1 = cb(ANKLE + 7); s(out, 27, share(g(q, 4), cb(KNEE + 2) * kk + y0, cb(KNEE + 3) * kk + y1)); s(out, 28, share(-g(q, 4), cb(KNEE + 4) * kk + y0, cb(KNEE + 5) * kk + y1));
-  s(out, 29, shareOf(g(a, 6), TILT)); s(out, 30, shareOf(-g(a, 6), TILT + 2)); return broken;
+  s(out, 22, T.twist(g(q, 4), k));
+  s(out, 23, over(T.hipM - wh, strong(T.HF), strong(T.HE))); s(out, 24, over(T.kneeM - wk, strong(T.KNF), strong(T.KNE))); s(out, 25, over(T.ankleM - wa - shareOf(-d, ANKLE + 4) * strong(T.APL), strong(T.APL), strong(T.ADO)));
+  s(out, 26, over(-share(g(q, 1), g(HI, 1), h1) * strong(T.HAB) + share(-g(q, 1), g(LO, 1), l1) * strong(T.HAD), strong(T.HAB), strong(T.HAD))); s(out, 27, over(-share(g(q, 2), g(HI, 2), h2) * strong(T.HIR) + share(-g(q, 2), g(LO, 2), l2) * strong(T.HER), strong(T.HIR), strong(T.HER)));
+  const kk = Math.min(1, k / 90), y0 = cb(ANKLE + 6), y1 = cb(ANKLE + 7); s(out, 28, share(g(q, 4), cb(KNEE + 2) * kk + y0, cb(KNEE + 3) * kk + y1)); s(out, 29, share(-g(q, 4), cb(KNEE + 4) * kk + y0, cb(KNEE + 5) * kk + y1));
+  s(out, 30, shareOf(g(a, 6), TILT)); s(out, 31, shareOf(-g(a, 6), TILT + 2)); return broken;
 }
 @inline function keep(q: usize, i: i32, lo: f64, hi: f64, w: f64): void { const mid = (hi - lo) / 2; s(q, i, mid + w * (hold(g(q, i), lo, hi) - mid)); }
 let WR_ = 1.0, WF_ = 1.0, WD_ = 1.0; // how much the turn of the upper arm and the two angles of the wrist still count
@@ -80,7 +81,7 @@ function backTerms(a: usize, out: usize): bool {
 const H = 1e-4, A1 = memory.data(8 * 10), O1 = memory.data(8 * 40), O2 = memory.data(8 * 40);
 // groups of angles moved together (one digit per angle), and which angle an answer hangs on then
 const LEG_G = memory.data<i32>([1, 8, 2, 116]), ARM_G = memory.data<i32>([2, 125, 128, 256]), BACK_G = memory.data<i32>([1, 6]); // bits: [0] [3] [1] [2 4 5 6] · [1] [0 2 3 4 5 6] [7] [8] · [0] [1 2]
-const LEG_OF = memory.data<i8>([-1, -1, -1, -1, 2, 2, -1, 5, 5, 4, 4, 6, 6, -1, -1, -1, -1, 5, 5, -1, 5, 5, -1, 5, 5, -1, 2, 4, 4, 6, 6]);
+const LEG_OF = memory.data<i8>([-1, -1, -1, -1, 2, 2, -1, 5, 5, 4, 4, 6, 6, -1, -1, -1, -1, 5, 5, -1, 5, 5, 4, -1, 5, 5, -1, 2, 4, 4, 6, 6]);
 const ARM_OF = memory.data<i8>([3, 3, 0, 2, 4, 5, 5, 6, 6, 6, 6, 4, 4, 4, 3, 0, 2, 4, 5, 5, 6, 6, 6, 6]); // (the weight of the sideways angle of the wrist hangs on wflex too)
 const BACK_OF = memory.data<i8>([-1, -1, 1, 2, 2, -1, -1, 1, 2, -1, 1, 2]);
 @inline function ask(kind: i32, a: usize, out: usize): bool { return kind === 0 ? legTerms(a, out) : kind === 1 ? armTerms(a, out) : backTerms(a, out); }

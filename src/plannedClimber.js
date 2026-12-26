@@ -13,6 +13,7 @@
 //   While a start is being worked out (moves.first) noStart says so, and she steps onto the wall when it is there; choosing another problem stops it.
 // AHEAD    from the moment a move begins, likely next moves from the stance she is going to are computed in the background (freeMoves.js).
 // There is no stamina and no falling (yet): every pose is in balance (hard limit of the cost), what the strain on the hands does to the player comes later.
+import * as Same from './sameMath.js';
 import * as THREE from 'three';
 import { ClimberState } from './climberState.js';
 import { initCharacter, characterMethods } from './character.js';
@@ -118,7 +119,7 @@ export class PlannedClimber extends ClimberState {
   // projecting in turn; a ball = longest line from the hip bone to the wrist, or to the ball of the foot)
   lengthOk(from, n, id) {
     const key = `${from.key}#${n}#${id}`; let ok = this.reachable.get(key); if (ok !== undefined) return ok;
-    const { body, limbs, frame: F } = makeSituation(this.data, this.grips, { ...from.on, [n]: id }, this.options()), size = (v) => Math.hypot(...v), most = (q) => Math.max(size(q.l), size(q.r)), up = F.n;
+    const { body, limbs, frame: F } = makeSituation(this.data, this.grips, { ...from.on, [n]: id }, this.options()), { size } = Same, most = (q) => Math.max(size(q.l), size(q.r)), up = F.n;
     const balls = LIMBS.filter((q) => limbs[q]).map((q) => (isHand(q) ? { c: V(limbs[q].wrist), r: most(body.torso.sh) + body.arm[q][0] + body.arm[q][1] + 0.02 + wristPlay(limbs[q]) } : { c: V(limbs[q].p), r: most(body.torso.hip) + body.leg[q][0] + body.leg[q][1] + body.foot }));
     const p = balls.reduce((s, b) => s.add(b.c), new THREE.Vector3()).divideScalar(balls.length), N = V(up), d = N.dot(V(F.o)) + NEAR_WALL; ok = false;
     for (let k = 0; k < 400 && !ok; k++) { let gap = 0; for (const b of balls) { const l = p.distanceTo(b.c); if (l > b.r) { gap = Math.max(gap, l - b.r); p.lerpVectors(b.c, p.clone(), b.r / l); } } const s = N.dot(p) - d; if (s < 0) { gap = Math.max(gap, -s); p.addScaledVector(N, -s); } ok = gap < 1e-4; }

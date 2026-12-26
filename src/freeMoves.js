@@ -12,6 +12,7 @@
 // ORDER of one question: rules → the fast search for the whole move from the stance she is in (MoveRules.fast, fastMove.js): a few seconds, with fallbacks for hard moves that take up to minutes.
 // Always the same amount of work for the same question, and nothing is shown that is not finished. Another click or Escape stops it.
 // answer.steps: a foot comes off first → two movements, each { limb, from, to, keyR, keyG, path, frames, time, end }; answer.end = the rest stance after the last one.
+import * as Same from './sameMath.js';
 import { SavedMoves, moveName } from './plannedMoves.js';
 import { MoveRules, TEXT } from './moveRules.js';
 import { StanceService, wallData, defaultWorkers } from './stanceService.js';
@@ -95,7 +96,7 @@ export class FreeMoves extends SavedMoves {
       const here = grips[rest.on[n]]; if (!here) continue; let best = null;
       for (const g of Object.values(grips)) {
         if (this.groups[g.id] !== group || LIMBS.some((q) => rest.on[q] === g.id) || g.pos[1] < here.pos[1] + HIGHER) continue;
-        const d = Math.hypot(...g.pos.map((x, i) => x - here.pos[i])); if ((!best || d < best.d) && this.quick(rest.on, n, g.id).state !== 'no') best = { limb: n, hold: g.id, d };
+        const d = Same.size(g.pos.map((x, i) => x - here.pos[i])); if ((!best || d < best.d) && this.quick(rest.on, n, g.id).state !== 'no') best = { limb: n, hold: g.id, d };
       }
       if (best) out.push(best);
     }

@@ -7,6 +7,7 @@
 // divided by the top of the curve (1.296 / 1.279), held outside the measured range. The same for both sexes.
 // Bending the back backwards: Graves et al. 1990 (see BACK). Shoulder, the other trunk directions and hip ab/adduction/rotation have no curve (no source): factor 1.
 
+import * as Same from '../sameMath.js';
 const D = Math.PI / 180;
 
 // [C2, C3 (rad)] per direction, table 3
@@ -29,13 +30,13 @@ export const AT130 = 0.75;
 // left to pull with. Further needs a push from outside. No source gives the course before that: [assumption] as steep as the general end-of-range curve (passive.js), ×4 per 10°.
 // The share is an end-of-range cost (passive.js); the strength that is left falls from AT130 at 130° to nothing at 149° along the same curve.
 export const ELBOW_OWN = 149, ELBOW_STEP = 10;
-export const elbowShare = (deg) => Math.pow(4, (deg - ELBOW_OWN) / ELBOW_STEP);
+export const elbowShare = (deg) => Same.pow(4, (deg - ELBOW_OWN) / ELBOW_STEP);
 // Straightening the back: Graves et al. 1990 (Spine 15:289, 80 women, isometric, pelvis fixed): 237.3 N·m in full flexion, 134.6 in full extension, a straight line over 72° ("linear and descending
 // from flexion to extension"). The normal range in anatomy.js is 45° flexion + 25° extension = 70°, so their full extension = 25° hollow [assumption]. strength.js is taken as the upright value.
 // Held beyond 25° hollow. A round back gets no more than the upright value: the gain measured there (54 N·m) is less than what the stretched tissue gives (61 N·m at 31° in passive.js), which counts already.
 export const BACK = { flexed: 237.3, extended: 134.6, range: 72, end: 25 };
 const BACK_ROUND = 2; // degrees on both sides of upright and of the end without a kink, as ROUND in passive.js [assumption]
-const ramp = (x) => (x <= -BACK_ROUND ? 0 : x >= BACK_ROUND ? x : (x + BACK_ROUND) ** 2 / (4 * BACK_ROUND));
+const ramp = (x) => (x <= -BACK_ROUND ? 0 : x >= BACK_ROUND ? x : Same.sq(x + BACK_ROUND) / (4 * BACK_ROUND));
 export function backFactor(flex) { // flex: + = round, − = hollow (degrees)
   const slope = (BACK.flexed - BACK.extended) / BACK.range, upright = BACK.extended + slope * BACK.end;
   return 1 - slope / upright * (ramp(-flex) - ramp(-flex - BACK.end));
@@ -57,7 +58,7 @@ export function curveFactor(sex, key, deg) {
   }
   const c = q.c, th = Math.min(q.high, Math.max(q.low, deg * D));
   const x = c[0] * (th - c[1]);
-  return Math.abs(x) > Math.PI / 2 ? FLOOR : Math.max(FLOOR, Math.cos(x));
+  return Math.abs(x) > Math.PI / 2 ? FLOOR : Math.max(FLOOR, Same.cos(x));
 }
 
 // Angle of a joint in the pose angles of anatomy.js (ang = P.ang[n]: flex, kflex, dorsi, eflex in degrees)

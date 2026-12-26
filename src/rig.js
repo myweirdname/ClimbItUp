@@ -2,6 +2,7 @@
 // (wristTarget, footTargets), collisions (bodySegments, penetration), direction of the fingers on a hold.
 // Wall: wallShape.js (shape); hold: hold frame (frame.js, hold.frame – on the natural wall the world: wall = plane z = 0,
 // climber on the +z side, facing -z).
+import * as Same from './sameMath.js';
 import * as THREE from 'three';
 import { gripPoint, HOLD_RADIUS } from './holds.js';
 import { segDist, segT } from './util.js';
@@ -29,7 +30,7 @@ export const clavKid = (clav) => clav.children.filter((x) => x.isBone)
 // Rotation (world, about the clavicle root) of raiseClavicle: direction v (root → child bone; unit, or zero = does not rotate)
 // up by angle raise
 export function clavRaiseQ(v, raise, up, q = new THREE.Quaternion()) {
-  const to = v.clone().multiplyScalar(Math.cos(raise)).addScaledVector(up, Math.sin(raise)).normalize();
+  const to = v.clone().multiplyScalar(Same.cos(raise)).addScaledVector(up, Same.sin(raise)).normalize();
   return q.setFromUnitVectors(v, to);
 }
 // Clavicle: rotate up from the rest position `bind` by angle `raise` (rad), so that the shoulder goes along
@@ -158,13 +159,13 @@ export function footTargets(hold, side = 0, shared = false, foot = null) {
   if (F.ident) return r;
   const tilt = gravityIn(F).pitch; // hold frame x is horizontal (hall faceFrame), so gravity lies in its y–z plane
   if (tilt > 1e-9) {
-    const ball = r.ankle.clone().addScaledVector(_toeDir, foot ? foot.len : TOE_VEC.length());
-    for (const k of ['ankle', 'toe']) r[k].sub(ball).applyAxisAngle(_X, tilt).add(ball);
+    const ball = r.ankle.clone().addScaledVector(_toeDir, foot ? foot.len : TOE_VEC.length()), turn = new THREE.Quaternion(Same.sin(tilt / 2), 0, 0, Same.cos(tilt / 2)); // about the x axis (three.js would ask the browser for sin and cos)
+    for (const k of ['ankle', 'toe']) r[k].sub(ball).applyQuaternion(turn).add(ball);
   }
   for (const k of ['ankle', 'toe']) F.toWorld(r[k], r[k]);
   return r;
 }
-const _X = new THREE.Vector3(1, 0, 0), _toeDir = TOE_VEC.clone().normalize();
+const _toeDir = TOE_VEC.clone().normalize();
 
 // ---------- Skeleton ----------
 const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'];

@@ -35,6 +35,7 @@
 //
 // NO EQUILIBRIUM: graded, never flat (a flat penalty made the search get lost): friction cones widened step by step, 400 / 500 / 600 / 700, else
 //   1000. Broken limits: 10⁴ · (1 + Σ excess).
+import * as Same from './sameMath.js';
 import * as THREE from './three.js';
 import { LIM } from './anatomy.js';
 import { BODIES } from './bodies.js';
@@ -52,7 +53,7 @@ import { shoeOf, forBodyOf } from './bodyPlan.js';
 import { K, LAYOUT as L, view, at } from './kernel.js';
 
 export { strengthFor };
-export const COST_VERSION = 'step1-5.6'; // raise it when the cost of a given stance changes (stored with every saved stance)
+export const COST_VERSION = 'step1-5.7'; // raise it when the cost of a given stance changes (stored with every saved stance)
 const D = Math.PI / 180, LIMBS = ['lh', 'rh', 'lf', 'rf'];
 
 // ---- choices (all metres unless said otherwise; the same as the research prototype) ----
@@ -105,11 +106,11 @@ export const SCALE = [0.05, 0.06, 0.06, 15 * D, 6 * D, 8 * D, 8 * D, 6 * D, 8 * 
 
 // contact normal of a hand: along the panel, for a cut-in hold on an overhang turned into the wall by the angle of the overhang.
 // c.tilt (degrees) and c.fmax (body weights: the limit and the measure of the cost) override the hold type.
-export const overhangOf = (out) => Math.max(0, Math.asin(Math.max(-1, Math.min(1, -out[1])))); // radians the wall leans over at a hold
+export const overhangOf = (out) => Math.max(0, Same.asin(Math.max(-1, Math.min(1, -out[1])))); // radians the wall leans over at a hold
 export function holdNormal(c) {
   const over = overhangOf(c.out) / D;
   const t = (c.tilt ?? (INCUT[c.type] ? over : 0)) * D;
-  return add(mul(c.up, Math.cos(t)), mul(c.out, -Math.sin(t)));
+  return add(mul(c.up, Same.cos(t)), mul(c.out, -Same.sin(t)));
 }
 // THE FOOT ON A CUT-IN HOLD OF AN OVERHANG (c.hook). The edge of such a hold is level, so it can carry a foot straight up just like a hand (holdNormal). This comes ON TOP of what the foot could do
 // already (friction about c.up): both and every sum of the two (hookCone in body/flatStatics.js). Friction under the shoe holds what
@@ -209,7 +210,7 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
   const body = BODIES[S0.body.key], strength = strengthFor(body), shape = paddedWall(S.wall || wall.shape, S.floor);
   const load = LIMBS.filter((n) => S.limbs[n] && !S.limbs[n].loose && !(role !== 'rest' && n === S.next.n)), contacts = contactsOf(S, load, body, fmax);
   const wallOnly = S.wall || wall.shape, limbs = { ...S.limbs }; // (room in front of the wall for the shoe; the crash pad is a limit only)
-  for (const n of ['lf', 'rf']) if (limbs[n]) { const p = limbs[n].p; limbs[n] = { ...limbs[n], room: wallOnly.dist(VA.set(p[0], p[1], p[2])) }; }
+  const roomed = (c) => ({ ...c, room: wallOnly.dist(VA.set(c.p[0], c.p[1], c.p[2])), ...(c.sole ? { sole: { ...c.sole, on: c.sole.on.map(roomed) } } : {}) }); for (const n of ['lf', 'rf']) if (limbs[n]) limbs[n] = roomed(limbs[n]);
   S = { ...S, duo: S.duo ?? duoOf(S), limbs, wall: wallOnly, look: S.look !== undefined ? S.look : lookOf(S, load, role), carry: load.length === 1 || load.length === 2 ? load : null };
   const own = S.scale ? [] : handScale(S.limbs), steps = S.scale || (own.length ? [...SCALE, ...own] : SCALE), leanAt = S.leanAt ?? 17, turns = S.scale ? S.leanAt !== undefined : own.length > 0; // (turns: there are numbers for the angle of the hands)
   const legs = scale.legs ?? 1, assumed = scale.assumed ?? 1;

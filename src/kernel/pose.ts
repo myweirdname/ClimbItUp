@@ -118,6 +118,7 @@ function trunkAngles(o: i32, P: i32, C: i32): void { const Cu = psv(C + 3), f = 
 
 // ---- limbs ----
 export const SPOT = memory.data(8 * 32); // a hold that is no hold of the situation (footSpot)
+export const SOLE_ON = memory.data(8 * 64); // the two holds that the foot in the air goes from and to (stancePose.js SHOE IN THE AIR)
 const NOW = memory.data(8 * 32); // the hold where it is now: [.., place (8), sideways, up, out, wrist] as in the situation
 let part = 0.0, twoShort = 0.0; const OUT = v3(memory.data(24)), E_ = v3(memory.data(24)), BEND = v3(memory.data(24)), Q_ = v3(memory.data(24));
 function limbNow(L: usize, n: i32): bool { // → NOW; true = a hand that turns about its hold (part = how far)
@@ -154,16 +155,18 @@ function standsOn(n: i32, F: i32, p: V3, room: f64, cO: V3): void {
 // The last feet put down (a foot that stands stays the same along a path): [foot, turn, heel, wall, generation, its hold (15 numbers: place, axes, room …)] → axes (12), place on the sole (2), ankle, ball
 const FEET = 16, FOOT_N = 40, FOOTS = memory.data(8 * 40 * 16); let footNext = 0;
 function footOn(n: i32, L: usize): void {
-  limbNow(L, n); const psi = num(9 + n + 2), phi = num(11 + n + 2), p = V3at(NOW, M.L_P), a = V3at(NOW, M.L_SIDE), up = V3at(NOW, M.L_UP), out = V3at(NOW, M.L_OUT), room = g(NOW, M.L_ROOM), F = toe(n), wall = pb(M.BARE) != 0 ? pb(M.WALL) : -1, known = wall != 0; // (a wall that the page computes is asked every time)
+  const way = g(L, M.L_SOLE), air = way == way; let airX = 0.0, airY = 0.0; for (let k = 0; air && k < 2; k++) { const w = k === 0 ? 1 - way : way; soleSpot(n, k); airX += w * ps(M.O_ON + 2 * (n - 2)); airY += w * ps(M.O_ON + 2 * (n - 2) + 1); }
+  limbNow(L, n); const psi = num(9 + n + 2), phi = num(11 + n + 2), p = V3at(NOW, M.L_P), a = V3at(NOW, M.L_SIDE), up = V3at(NOW, M.L_UP), out = V3at(NOW, M.L_OUT), room = g(NOW, M.L_ROOM), F = toe(n), wall = pb(M.BARE) != 0 ? pb(M.WALL) : -1, known = wall != 0 && !air; // (a wall that the page computes is asked every time)
   for (let i = 0; known && i < FEET; i++) { const q = FOOTS + <usize>(8 * FOOT_N * i); if (g(q, 0) != <f64>n || g(q, 1) != psi || g(q, 2) != phi || g(q, 3) != wall || g(q, 4) != <f64>W_.generation || !(g(q, 5) == room || (room != room && g(q, 5) != g(q, 5)))) continue; let same = true; for (let k = 0; same && k < 12; k++) same = g(q, 6 + k) == g(NOW, M.L_P + k); if (!same) continue;
     memory.copy(PS + (<usize>F << 3), q + 144, 96); put(M.O_ON + 2 * (n - 2), g(q, 30)); put(M.O_ON + 2 * (n - 2) + 1, g(q, 31)); end(n).copy(v3(q + 256)); tip(n).copy(v3(q + 280)); return; }
   const sg = side(n), t = psi * sg, cs = cos(t), sn = sin(t), cp = cos(phi), sp = sin(phi), h = V(16), T = psv(F), R = psv(F + 3), len_ = bd(M.FOOTLEN); two(h, a, sn, out, -cs); two(R, a, cs, out, sn); two(T, h, cp, up, -sp); soleAxes(F);
   const x = -sn * cp, z = cs * cp, E = end(n), B = tip(n); E.set(p.x + (a.x * x + up.x * sp + out.x * z) * len_, p.y + (a.y * x + up.y * sp + out.y * z) * len_, p.z + (a.z * x + up.z * sp + out.z * z) * len_); B.copy(p); let ox = 0.0, oy = 0.0;
-  if (room == room && bd(M.NPOINT) > 0) { standsOn(n, F, p, room, out); ox = soleX; oy = soleY; const so = psv(F + 6), y = sg * oy, bx = R.x * y - so.x * ox, by = R.y * y - so.y * ox, bz = R.z * y - so.z * ox; B.set(B.x + bx, B.y + by, B.z + bz); E.set(E.x + bx, E.y + by, E.z + bz); } // the ball of the foot is not (always) on the contact point
+  if (room == room && bd(M.NPOINT) > 0) { if (air) { ox = airX; oy = airY; } else { standsOn(n, F, p, room, out); ox = soleX; oy = soleY; } const so = psv(F + 6), y = sg * oy, bx = R.x * y - so.x * ox, by = R.y * y - so.y * ox, bz = R.z * y - so.z * ox; B.set(B.x + bx, B.y + by, B.z + bz); E.set(E.x + bx, E.y + by, E.z + bz); } // the ball of the foot is not (always) on the contact point
   put(M.O_ON + 2 * (n - 2), ox); put(M.O_ON + 2 * (n - 2) + 1, oy); if (!known) return;
   const q = FOOTS + <usize>(8 * FOOT_N * footNext); footNext = (footNext + 1) % FEET; s(q, 0, <f64>n); s(q, 1, psi); s(q, 2, phi); s(q, 3, wall); s(q, 4, <f64>W_.generation); s(q, 5, room); memory.copy(q + 48, NOW + (M.L_P << 3), 96); memory.copy(q + 144, PS + (<usize>F << 3), 96); s(q, 30, ox); s(q, 31, oy); v3(q + 256).copy(E); v3(q + 280).copy(B);
 }
 export function footSpot(n: i32): void { footOn(n, SPOT); }
+export function soleSpot(n: i32, k: i32): void { footOn(n, SOLE_ON + (<usize>k << 8)); }
 function cutOff(n: i32): void { // a loose limb reaches no further than its own length: its end (and the tip beyond it) comes back along the line to shoulder / hip
   const w = V(17), e = end(n), t = tip(n); sub(w, e, sx(n)); const l = len(w), most = bd(2 * n) + bd(2 * n + 1) - EPS; if (l <= most) { put(M.O_LAG, 0); return; } const b = most / l - 1, x = w.x * b, y = w.y * b, z = w.z * b; e.set(e.x + x, e.y + y, e.z + z); t.set(t.x + x, t.y + y, t.z + z); put(M.O_LAG, l - most);
 }
@@ -272,7 +275,7 @@ export function masses(): void {
 }
 
 // ---- only one or two contacts carry: the hip bone moves until the centre of mass is above or below them (stancePose.js balanceOnOne, balanceOnTwo) ----
-const REACH = memory.data(8 * 16), BALLS = memory.data(8 * 16), DISCS = memory.data(8 * 12), BEST = memory.data(8 * 512), KEPT = memory.data(8 * 512), TWO = memory.data(8 * 512), XS = v3(memory.data(24)); let limbs = 0, away = 0.0, left = 0.0; // REACH: end - root, longest length
+const REACH = memory.data(8 * 16), BALLS = memory.data(8 * 16), DISCS = memory.data(8 * 12), BEST = memory.data(8 * 512), KEPT = memory.data(8 * 512), TWO = memory.data(8 * 512), XS = v3(memory.data(24)); let limbs = 0, away = 0.0, left = 0.0, lastT = 0.0; // REACH: end - root, longest length
 const ON_LINE = 1e-10, UNSETTLED = 1e-8, TURN_END = 1e-7; let holdHead = false, holdP = 0.0, holdQ = 0.0;
 let tAt = 0.0, tD = 0.0, tG = 0.0; const S_ = v3(memory.data(24)), E1 = v3(memory.data(24)), E2 = v3(memory.data<f64>([0, 1, 0])), PA = v3(memory.data(24));
 function atT(t: f64): void {
@@ -284,7 +287,7 @@ function onTwo(): bool {
   for (let i = 0; i < limbs; i++) { const q = REACH + <usize>(32 * i), o = BALLS + <usize>(32 * i); sub(c, v3(q), XS); s(o, 0, dot(c, E1)); s(o, 1, dot(c, E2)); s(o, 2, dot(c, S_)); s(o, 3, g(q, 3)); }
   atT(0); let pt = tAt, pg = tG; if (Math.abs(pg) < ON_LINE) { away = tD; left = Math.abs(pg); return true; } atT(-pg); let qt = tAt, qg = tG, qd = tD, half = 1.0; // the centre of mass moves nearly as far as the body: secant, and once the root is between two values regula falsi (Illinois)
   for (let i = 0; i < 40 && Math.abs(qg) >= ON_LINE; i++) { const gp = pg / half, step = qg == gp ? -qg : -qg * (qt - pt) / (qg - gp), across = pg * qg < 0; atT(qt + (across ? step : Math.max(-0.5, Math.min(0.5, step)))); if (tG * qg < 0 || !across) { pt = qt; pg = qg; half = 1; } else half *= 2; qt = tAt; qg = tG; qd = tD; }
-  away = qd; left = Math.abs(qg); return true;
+  away = qd; left = Math.abs(qg); lastT = qt; return true;
 }
 function onOne(): bool {
   const p = lmv(<i32>pb(M.CARRIES), M.L_P); let x = 0.0, z = 0.0, has = false; for (let i = 0; i < limbs; i++) { const q = v3(REACH + <usize>(32 * i)), o = BALLS + <usize>(32 * i); sub(v3(o), q, XS); s(o, 3, g(REACH, 4 * i + 3)); }
@@ -294,6 +297,16 @@ function onOne(): bool {
     if (!has || off < left) { has = true; left = off; away = hypot3(x, y, z); memory.copy(BEST, PS, PS_SIZE << 3); } if (off < ON_LINE) break; x -= dx; z -= dz;
   }
   memory.copy(PS, BEST, PS_SIZE << 3); return true;
+}
+// The steps of onTwo can stop beside a place where the body almost balances (a leg on its way that is just stretched: the knee, and with it the centre of mass, moves much faster than the hip bone).
+// Then: outward from there, both ways, until the centre of mass passes the plane, and in between by halves. Nothing found: everything stays as it was
+const STUCK = memory.data(8 * 512), FIRST_STEP = 1e-6, STEP_GROWS = 1.3, WIDEST = 0.05; // m; WIDEST: no further than this from the place that was found [assumption]
+function further(): void {
+  memory.copy(STUCK, PS, PS_SIZE << 3); const t0 = lastT, held = holdHead, p = holdP, q = holdQ; atT(t0); const g0 = tG; let l = t0, lg = g0, r = t0, rg = g0, d = FIRST_STEP;
+  if (Math.abs(g0) > ON_LINE) for (; d < WIDEST; d *= STEP_GROWS) { let a = 0.0, ag = 0.0, b = 0.0, hit = false;
+    atT(t0 + d); if (tG * rg < 0) { a = r; ag = rg; b = tAt; hit = true; } else { r = tAt; rg = tG; atT(t0 - d); if (tG * lg < 0) { a = l; ag = lg; b = tAt; hit = true; } else { l = tAt; lg = tG; } }
+    if (!hit) continue; for (let i = 0; i < 60; i++) { atT((a + b) / 2); if (Math.abs(tG) < ON_LINE) break; if (tG * ag < 0) b = tAt; else { a = tAt; ag = tG; } } if (Math.abs(tG) < UNSETTLED) { put(M.O_SHIFT, tD); put(M.O_OFF, Math.abs(tG)); holdHead = held; holdP = p; holdQ = q; return; } break; }
+  memory.copy(PS, STUCK, PS_SIZE << 3);
 }
 @inline function balance(): bool { return pb(M.CARRIES + 1) < 0 ? onOne() : onTwo(); }
 // Where two turns of the head are equally good the steps to the balance never settle: the answer lies in between (stancePose.js betweenTurns). In: PS = what was found; out: PS
@@ -313,7 +326,7 @@ export function pose(held: bool): void {
     const q = REACH + <usize>(32 * limbs), R = bd(2 * n) + bd(2 * n + 1) - EPS; sub(v3(q), end(n), at(T_ROOT, n)); s(q, 3, R); sub(c, v3(q), F); const dd = v2 - dot(c, nn), w = R * R - dd * dd; s(DISCS, 3 * limbs, dot(c, u)); s(DISCS, 3 * limbs + 1, dot(c, v)); s(DISCS, 3 * limbs + 2, w > 0 ? Math.sqrt(w) : -Math.sqrt(-w)); limbs++; }
   keepEnds();
   if (pb(M.CARRY) != 0) { XS.set(F.x + u.x * v0 + v.x * v1 + nn.x * v2, F.y + u.y * v0 + v.y * v1 + nn.y * v2, F.z + u.z * v0 + v.z * v1 + nn.z * v2); holdHead = held; holdP = heldP; holdQ = heldQ;
-    if (balance()) { if (!held && left > UNSETTLED && bd(M.HASNECK) != 0) betweenTurns(); else { put(M.O_SHIFT, away); put(M.O_OFF, left); } holdHead = false; sub(c, psv(M.O_X), F); put(M.O_XY, dot(c, u)); put(M.O_XY + 1, dot(c, v)); return; } holdHead = false; }
+    if (balance()) { if (!held && left > UNSETTLED && bd(M.HASNECK) != 0) betweenTurns(); else { put(M.O_SHIFT, away); put(M.O_OFF, left); } if (ps(M.O_OFF) > UNSETTLED && pb(M.CARRIES + 1) >= 0) { holdHead = held; holdP = heldP; holdQ = heldQ; further(); } holdHead = false; sub(c, psv(M.O_X), F); put(M.O_XY, dot(c, u)); put(M.O_XY + 1, dot(c, v)); return; } holdHead = false; }
   nearest(v0, v1, DISCS, limbs); const x = nx, y = ny, gap = ngap; bodyOn(F.x + u.x * x + v.x * y + nn.x * v2, F.y + u.y * x + v.y * y + nn.y * v2, F.z + u.z * x + v.z * y + nn.z * v2, held, heldP, heldQ);
   put(M.O_MISS, ps(M.O_MISS) + gap); put(M.O_OFF, 0); put(M.O_SHIFT, hypot2(x - v0, y - v1)); put(M.O_XY, x); put(M.O_XY + 1, y);
 }

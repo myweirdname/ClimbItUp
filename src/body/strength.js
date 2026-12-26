@@ -45,6 +45,10 @@ const HIP_MALE = 1.29 / 1.13;
 const TRUNK = { ext: 0.12, flex: 0.078, lat: 0.065, rot: 0.047 }; // women × W·h; men / TRUNK_FEMALE
 const TRUNK_FEMALE = 0.85;
 
+// Turning the shin and the foot against the knee, N m: 20.5 (SD 4.7) ft lb = 27.8 inward at 60 degrees/s, knee at 90 degrees, 30 people (Armour et al. 2004), held still x F_ISO. Outward the same, and not scaled to the body [assumption]:
+// women and men did not differ (Torry et al. 2004), inward is the stronger way (Shoemaker & Markolf 1982).
+const TURN = 27.8 * F_ISO;
+
 // Body data (bodies.js: mass kg, height m, sex 'female' | 'male'; a child uses the female columns – ASSUMPTION).
 const sexOf = (b) => (b.sex === 'male' ? 'male' : 'female');
 
@@ -64,7 +68,7 @@ export function strengthOf(body, scale = {}) {
     hip: { flex: l(L.hipFlex), ext: l(L.hipExt), abd: HIP_PER_KG.abd * hipK, add: HIP_PER_KG.add * hipK,
       ir: HIP_PER_KG.ir * hipK, er: HIP_PER_KG.er * hipK },
     knee: { flex: l(L.kneeFlex), ext: l(L.kneeExt) },
-    ankle: { plantar: l(L.plantar), dorsi: l(L.dorsi) },
+    ankle: { plantar: l(L.plantar), dorsi: l(L.dorsi), turn: TURN * s.leg },
     trunk: { flex: tr(TRUNK.flex), ext: tr(TRUNK.ext), lat: tr(TRUNK.lat), rot: tr(TRUNK.rot) },
   };
 }

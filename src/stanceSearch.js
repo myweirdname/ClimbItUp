@@ -34,6 +34,7 @@
 //   edge: true = it lies against the `gap` border, so there is no real separate valley on that side.
 // blocked = names of what stands in the way when no allowed stance was found ('equilibrium' or limit names).
 
+import * as Same from './sameMath.js';
 import { signedReach } from './pathLimits.js';
 import { REACH_EPS } from './stancePose.js';
 const MARGIN = 2e-4; // SQP stays this far inside each limit (0.2 mm or 0.02°), so that rounding never breaks one [assumption]
@@ -46,7 +47,7 @@ export function makeRng(seed) { // mulberry32
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return (((t ^ (t >>> 14)) >>> 0) + .5) / 4294967296;
   };
-  return { u, g: () => Math.sqrt(-2 * Math.log(u())) * Math.cos(2 * Math.PI * u()) };
+  return { u, g: () => Math.sqrt(-2 * Same.log(u())) * Same.cos(2 * Math.PI * u()) };
 }
 const shuffle = (n, rng) => {
   const a = Array.from({ length: n }, (_, i) => i);
@@ -72,10 +73,10 @@ export function spreadStarts(problem, count, rng) {
 
 // ---- CMA-ES that can be continued ----
 export function cmaRun(evaluate, v0, scale, rng, { sigma = 1.2, lambda = 12 } = {}) {
-  const n = v0.length, mu = lambda >> 1, w = Array.from({ length: mu }, (_, i) => Math.log((lambda + 1) / 2) - Math.log(i + 1));
+  const n = v0.length, mu = lambda >> 1, w = Array.from({ length: mu }, (_, i) => Same.log((lambda + 1) / 2) - Same.log(i + 1));
   const sw = w.reduce((a, b) => a + b); for (let i = 0; i < mu; i++) w[i] /= sw;
   const me = 1 / w.reduce((a, b) => a + b * b, 0), cc = (4 + me / n) / (n + 4 + 2 * me / n), cs = (me + 2) / (n + me + 5);
-  const c1 = 2 / ((n + 1.3) ** 2 + me), cm = Math.min(1 - c1, 2 * (me - 2 + 1 / me) / ((n + 2) ** 2 + me));
+  const c1 = 2 / (Same.sq(n + 1.3) + me), cm = Math.min(1 - c1, 2 * (me - 2 + 1 / me) / (Same.sq(n + 2) + me));
   const ds = 1 + 2 * Math.max(0, Math.sqrt((me - 1) / (n + 1)) - 1) + cs, chi = Math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n));
   const m = v0.map((x, i) => x / scale[i]), ps = new Float64Array(n), pc = new Float64Array(n);
   let C = m.map((_, i) => Float64Array.from(m, (_x, j) => +(i === j))), step = sigma, gen = 0;
@@ -103,10 +104,10 @@ export function cmaRun(evaluate, v0, scale, rng, { sigma = 1.2, lambda = 12 } = 
         m[j] += step * yw[j]; ps[j] = (1 - cs) * ps[j] + Math.sqrt(cs * (2 - cs) * me) * zw; pl += ps[j] * ps[j];
       }
       pl = Math.sqrt(pl);
-      const hs = pl / Math.sqrt(1 - (1 - cs) ** (2 * gen)) < (1.4 + 2 / (n + 1)) * chi ? 1 : 0;
+      const hs = pl / Math.sqrt(1 - Same.pow(1 - cs, 2 * gen)) < (1.4 + 2 / (n + 1)) * chi ? 1 : 0;
       for (let j = 0; j < n; j++) pc[j] = (1 - cc) * pc[j] + hs * Math.sqrt(cc * (2 - cc) * me) * yw[j];
       C = C.map((r, i) => r.map((q, j) => { let s = (1 - c1 - cm) * q + c1 * pc[i] * pc[j]; for (let k = 0; k < mu; k++) s += cm * w[k] * pop[k].y[i] * pop[k].y[j]; return s; }));
-      step *= Math.exp(Math.min(1, (cs / ds) * (pl / chi - 1))); if (step < 3e-3) run.done = true;
+      step *= Same.exp(Math.min(1, (cs / ds) * (pl / chi - 1))); if (step < 3e-3) run.done = true;
     }
     return run.best;
   }
@@ -192,7 +193,7 @@ export function sqpExact(problem, v0, { iters = 60, trust = 1.5, tol = 1e-4, wal
   for (let it = 0; it < iters && D > 1e-4; it++) {
     COUNT.steps++; const unit = Math.max(1e-3, c.f), { U, nu } = G, B = Array.from({ length: n }, () => new Float64Array(n)), g = Float64Array.from(G.gf, (q) => q / unit); // (in units of the cost itself, so that one setting fits every wall)
     for (let i = 0; i < n; i++) { for (let j = 0; j <= i; j++) { let s = 0; for (let k = 0, o = 0; k < nu; k++, o += n) s += U[o + i] * U[o + j]; B[i][j] = B[j][i] = 2 * s / unit; } B[i][i] += 1e-3; }
-    const s = step(c.g, B, g); if (!s) { if (COUNT.log) console.log(it, 'no step', c.f, c.bad, [...G.J].map(([k, a]) => k + ' ' + c.g.get(k)?.toFixed(3) + ' ' + Math.hypot(...a).toExponential(1)).join(', ')); break; }
+    const s = step(c.g, B, g); if (!s) { if (COUNT.log) console.log(it, 'no step', c.f, c.bad, [...G.J].map(([k, a]) => k + ' ' + c.g.get(k)?.toFixed(3) + ' ' + Same.size(a).toExponential(1)).join(', ')); break; }
     const move = (d) => { const y = x.map((q, i) => q + d[i]), q = at(y); return { d, y, q, m: q.f / unit + rho * q.bad }; }, m0 = c.f / unit + rho * c.bad; let r = move(s.d);
     if (!(r.m < m0 - 1e-9) && Number.isFinite(r.q.f) && r.q.bad > c.bad) { // limits are curved: once more with their value at the new point
       const lim = new Map(); for (const [k, a] of G.J) { let y = r.q.g.has(k) ? r.q.g.get(k) : c.g.get(k); for (let i = 0; i < n; i++) y -= a[i] * s.d[i]; lim.set(k, y); } const s2 = step(lim, B, g); if (s2) { const r2 = move(s2.d); if (r2.m < r.m) r = r2; }
@@ -288,7 +289,7 @@ export function workOut(problem, seed, k) { // start number k, down to the botto
   return r.ok ? { ok: true, cost: r.cost, v: r.v, evals } : { ok: false, cost: run.best.cost, v: run.best.v, evals };
 }
 export function jumpFrom(problem, seed, k, from, wall = null) { // jump number k from the stance `from` (numbers) → { ok, cost, v, evals }
-  const rng = rngOf(seed, 3e6 + k), d = from.map((_, i) => problem.scale[i] * Math.max(-SET.far, Math.min(SET.far, SET.step * Math.tan(Math.PI * (rng.u() - .5))))); let evals = 0;
+  const rng = rngOf(seed, 3e6 + k), d = from.map((_, i) => problem.scale[i] * Math.max(-SET.far, Math.min(SET.far, SET.step * Same.tan(Math.PI * (rng.u() - .5))))); let evals = 0;
   for (const t of [1, .6, .35, .2]) { // back towards the stance until there is equilibrium: from there SQP can work
     const v = from.map((x, i) => x + t * d[i]); evals++; if (!Number.isFinite(problem.eval(v, { open: true, light: true }).cost)) continue;
     const r = sqp(problem, v, { wall }); return { ok: r.ok, cost: r.cost, v: r.v, evals: evals + r.evals };
@@ -301,7 +302,7 @@ const byCost = (a, b) => a.cost - b.cost;
 function distinct(problem, list, count) { // the first ones (list = cheapest first) that differ: more than ROUND.apart typical steps from each other, and in cost. Equal cost = the
   // same stance: some numbers do nothing (the swivel of an arm in the air), and jumping from four copies of one stance is a waste
   const t = turnOf(problem), full = 2 * Math.PI, out = [];
-  const far = (a, b) => Math.hypot(...a.v.map((x, i) => { let d = x - b.v[i]; if (i === t) d -= full * Math.round(d / full); return d / problem.scale[i]; })) > ROUND.apart;
+  const far = (a, b) => Same.size(a.v.map((x, i) => { let d = x - b.v[i]; if (i === t) d -= full * Math.round(d / full); return d / problem.scale[i]; })) > ROUND.apart;
   for (const r of list) if (out.length < count && out.every((q) => far(q, r) && r.cost > q.cost * (1 + ROUND.copy))) out.push(r);
   return out;
 }

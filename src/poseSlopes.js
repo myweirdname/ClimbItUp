@@ -18,6 +18,7 @@
 //   fist       of a hand in the air: the largest depth of its points, as the other distances · hooking foot: the bent toes are one more joint per foot, that depends on the forces alone
 // Not known here (→ null): a limb without a hold or on its way to hanging free, two contacts that carry (stancePose.js balanceOnTwo), passive other than 'measured'.
 // The computation itself runs in the kernel (kernel/slopes.ts, WebAssembly): here the question goes in and the answer comes out.
+import * as Same from './sameMath.js';
 import { cross, dot } from './body/mass.js';
 import { K as KN, LAYOUT as A, view, at } from './kernel.js';
 import { useProblem, usePose, useContacts, LIMBS, HOLD } from './kernelData.js';
@@ -36,7 +37,7 @@ function deepest(A, B) {
   offer(0, pointAt(A[0], A[1], A[2], B, v, lb, kb)); if (la > 1e-6) offer(1, pointAt(A[3], A[4], A[5], B, v, lb, kb)); if (lb > 1e-6) offer(pointAt(B[3], B[4], B[5], A, u, la, ka), 1); offer(pointAt(B[0], B[1], B[2], A, u, la, ka), 0); return best;
 }
 export function depthSlope(A, B, s, t, out = new Float64Array(A.a.length / 3)) { // slope of the depth of two such cones at the places s, t
-  const p = [0, 1, 2].map((i) => A.c[i] + (A.c[i + 3] - A.c[i]) * s - B.c[i] - (B.c[i + 3] - B.c[i]) * t), l = Math.hypot(...p) || 1e-12, n = p.map((x) => -x / l); addAlong(out, A.a, n, 1 - s); if (s) addAlong(out, A.b, n, s); if (B.a) addAlong(out, B.a, n, -(1 - t)); if (B.b && t) addAlong(out, B.b, n, -t); return out;
+  const p = [0, 1, 2].map((i) => A.c[i] + (A.c[i + 3] - A.c[i]) * s - B.c[i] - (B.c[i + 3] - B.c[i]) * t), l = Same.size(p) || 1e-12, n = p.map((x) => -x / l); addAlong(out, A.a, n, 1 - s); if (s) addAlong(out, A.b, n, s); if (B.a) addAlong(out, B.a, n, -(1 - t)); if (B.b && t) addAlong(out, B.b, n, -t); return out;
 }
 
 // Places J: a copy of the memory, unpacked where somebody asks. Lists of 3 × K, per limb

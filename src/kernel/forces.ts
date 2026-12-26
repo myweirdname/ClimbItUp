@@ -5,7 +5,7 @@
 // The contacts (flatStatics.js geometryOf) lie where poseForces.ts has them; the page puts them there.
 import { g, s, V3, v3, at, dot, cross, sub, acos, atan2, hypot3, tan, cos } from "./mem"; import { norm, comb } from "./geo"; import * as M from "./data"; import { cb, bd, bdv, pb, ps, psv, side, D, PS } from "./data";
 import { ZZ, HH, IQ, EU, EX, EZ, FX, FZ, GX, GZ, OO, CP, CH, PL, HO, YY as YS, Y2, OC } from "./poseForces"; import * as T from "./tissue"; import { strong, share, shareOf } from "./tissue"; import { LO, HI, legBounds, rotHi, rotLo, behindHi, crossHi, steadyLeg, steadyArm, hold } from "./angles"; import { SEG_M, SEG_C, COM, masses, massAll, setMass } from "./pose";
-const NR = 23, NJ = 21, MN = 12, INSIDE = 1e-3, SLACK_PRICE = 1000.0, MOST_SIGNS = 40; // rows: 21 joint axes and the bent toes of both feet · most force numbers (4 contacts) · INSIDE, SLACK_PRICE: flatStatics.js
+const NR = 25, NJ = 23, MN = 12, INSIDE = 1e-3, SLACK_PRICE = 1000.0, MOST_SIGNS = 40; // rows: 23 joint axes and the bent toes of both feet · most force numbers (4 contacts) · INSIDE, SLACK_PRICE: flatStatics.js
 export const CF = memory.data(8 * 512), F_N = 0, F_NF = 1, F_M = 2, F_NC = 3, F_HOOKS = 4, F_MUST = 5, F_NEVER = 6, F_LIMB = 8, F_FU = 12, F_GU = 24, F_MUSTS = 36, F_NEVERS = 60; // the rest of the contacts: how many unknowns, force numbers, limits, contacts · limb of each · f0, g0 = fu + dx·FX + dz·FZ · rows [3] that must be 0, that may not be above 0
 export const WAY = memory.data(8 * 16), W_CARRY = 0, W_LEGS = 1, W_ASSUMED = 2, W_PART = 3, W_COSTS = 5, W_PART2 = 6, W_ASSUMED2 = 7; // which tendons carry (CARRY 0/1; how much of the measured ones and of the assumed ones; part of the curves 0 all, 1 within, 2 beyond the measured range) and which cost (COSTS 0/1/2 = as a cost, with a hollow back by the general curve)
 export const RES = memory.data(8 * 32), R_COST = 0, R_EFFORT = 1, R_JOINTS = 2, R_HANDS = 3, R_ENDS = 4, R_STRETCH = 5, R_NECK = 6, R_SHIFT = 7, R_SLACK = 8, R_MISSED = 9, R_UNBALANCE = 10, R_COUNT = 11, R_WEAK = 12, R_DISCOMFORT = 13, R_W = 14, R_NECKMOMENT = 15, R_NECKENDS = 16, R_NM = 17, R_NU = 20, R_NSHARE = 23, R_NPM = 24; // NM: moment of the neck flex, lat, rot · NU: the same as a part of what it can
@@ -13,7 +13,7 @@ export const RA = memory.data(8 * NR * MN), RB = memory.data(8 * NR), M0 = memor
 const DIR = memory.data(24 * 3), G0 = memory.data(8 * MN), E0 = memory.data(8 * 64); @inline function V(i: i32): V3 { return v3(WV + <usize>(24 * i)); } const WV = memory.data(24 * 24); let NA = NJ, n = 0, nf = 0, W = 0.0;
 @inline function G(i: i32): f64 { return load<f64>(<usize>i << 3); } @inline function P(i: i32): usize { return <usize>i << 3; } @inline function cf(i: i32): f64 { return g(CF, i); } @inline function V_len(a: V3): f64 { return Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
 // strength of every row for a load ≥ 0, < 0
-const POS = memory.data<i32>([10, 12, 13, 14, 16, 18, 20, 14, 16, 18, 20, 0, 2, 4, 6, 8, 0, 2, 4, 6, 8]), NEG = memory.data<i32>([11, 12, 13, 15, 17, 19, 21, 15, 17, 19, 21, 1, 3, 5, 7, 9, 1, 3, 5, 7, 9]);
+const POS = memory.data<i32>([10, 12, 13, 14, 16, 18, 20, 14, 16, 18, 20, 0, 2, 4, 6, 8, 82, 0, 2, 4, 6, 8, 82]), NEG = memory.data<i32>([11, 12, 13, 15, 17, 19, 21, 15, 17, 19, 21, 1, 3, 5, 7, 9, 82, 1, 3, 5, 7, 9, 82]);
 
 // ---- directions of the axes ----
 @inline function put(i: i32, a: V3): void { at(DIR, i).copy(a); }
@@ -53,8 +53,8 @@ function jointRows(curves: bool, ball: bool): void {
     sub(b, R, E); hinge(at(DIR, 0), a, b, psv(M.O_AXIS + 3 * i)); chain(row + 3, 1, E, q + 1, q + 2, 1 << i); if (curves && hasAng(i)) scale(row + 3, T.elbowFlexCurve(g(an(i), 4)), T.elbowExtCurve(g(an(i), 4)));
   }
   for (let i = 2; i < 4; i++) {
-    const H = psv(M.O_ROOT + 3 * i), K = psv(M.O_MID + 3 * i), A = psv(M.O_END + 3 * i), row = 11 + 5 * (i - 2), q = 10 + 3 * (i - 2), kax = V(12), t = V(13); sub(a, K, H); sub(b, A, K); norm(h, a); swingAxes(M.O_PELVIS, h, side(i)); chain(row, 3, H, q, q + 2, 1 << i); hinge(kax, a, b, psv(M.O_AXIS + 3 * i)); put(0, kax); chain(row + 3, 1, K, q + 1, q + 2, 1 << i);
-    sub(t, psv(M.O_TIP + 3 * i), A); hinge(at(DIR, 0), t, b, kax); chain(row + 4, 1, A, q + 2, q + 2, 1 << i);
+    const H = psv(M.O_ROOT + 3 * i), K = psv(M.O_MID + 3 * i), A = psv(M.O_END + 3 * i), row = 11 + 6 * (i - 2), q = 10 + 3 * (i - 2), kax = V(12), t = V(13); sub(a, K, H); sub(b, A, K); norm(h, a); swingAxes(M.O_PELVIS, h, side(i)); chain(row, 3, H, q, q + 2, 1 << i); hinge(kax, a, b, psv(M.O_AXIS + 3 * i)); put(0, kax); chain(row + 3, 1, K, q + 1, q + 2, 1 << i);
+    sub(t, psv(M.O_TIP + 3 * i), A); hinge(at(DIR, 0), t, b, kax); chain(row + 4, 1, A, q + 2, q + 2, 1 << i); norm(t, b); times(at(DIR, 0), t, side(i)); chain(row + 5, 1, A, q + 2, q + 2, 1 << i); // (the last: the foot turned about the shin, + = outward)
     if (NA > NJ) { const r = NJ + i - 2, A = RA + <usize>(8 * r * n), o = HO + 8 * (i - 2), c = <i32>G(o); let y = 0.0; for (let k = 0; k < n; k++) s(A, k, 0); if (c >= 0) { s(M0, r, G(o + 6)); for (let e = 0; e < 3; e++) { const f = G(o + 1) * G(o + 2 + e), j = 3 * c + e; y += f * g(F0, j); for (let k = 0; k < n; k++) s(A, k, g(A, k) + f * G(ZZ + k * nf + j)); } } s(RB, r, y); } // toes that hook over an edge (a foot that does not: a row of zeros)
     if (curves && hasAng(i)) { const z = an(i), f = g(z, 0), kf = g(z, 3), d = g(z, 5); scale(row, T.legCurve(0, f), T.legCurve(1, f)); scale(row + 3, T.legCurve(2, kf), T.legCurve(3, kf)); scale(row + 4, T.legCurve(4, d), T.legCurve(5, d)); }
   }
@@ -74,10 +74,11 @@ function back(d: i32, x: f64): f64 { if (d === 1 && (part === 2 || asCost)) retu
 export function passive(legs: f64, assumed: f64, which: i32, costs: bool, known: bool): void {
   ls = legs; gs = assumed; part = which; asCost = costs; nPM = 0; if (!known) { nShare = 0; ends = 0; }
   for (let i = 2; i < 4; i++) if (hasAng(i)) {
-    const a = an(i), h = g(a, 0), k = g(a, 3), d = g(a, 5), r = 11 + 5 * (i - 2), Q = LEGS + <usize>(24 * (i - 2)); if (part === 1 || (part === 2 && !known)) { T.silderWithin(h, k, d); s(Q, 0, T.hipM); s(Q, 1, T.kneeM); s(Q, 2, T.ankleM); } if (part !== 1) T.silderLeg(h, k, d);
+    const a = an(i), h = g(a, 0), k = g(a, 3), d = g(a, 5), r = 11 + 6 * (i - 2), Q = LEGS + <usize>(24 * (i - 2)); if (part === 1 || (part === 2 && !known)) { T.silderWithin(h, k, d); s(Q, 0, T.hipM); s(Q, 1, T.kneeM); s(Q, 2, T.ankleM); } if (part !== 1) T.silderLeg(h, k, d);
     let x = T.hipM, y = T.kneeM, z = T.ankleM; if (part === 2) { x -= g(Q, 0); y -= g(Q, 1); z -= g(Q, 2); } legBounds(a, 0); memory.copy(H1, HI, 64); memory.copy(L1, LO, 64); legBounds(a, 1);
     give(r, ls * x, strong(T.HF), strong(T.HE)); give(r + 3, ls * y, strong(T.KNF), strong(T.KNE)); give(r + 4, ls * z - gs * shareOf(-d, M.ANKLE + 4) * strong(T.APL), strong(T.APL), strong(T.ADO));
-    pair(r + 1, g(a, 1), g(H1, 1), g(HI, 1), g(L1, 1), g(LO, 1), strong(T.HAB), strong(T.HAD)); pair(r + 2, g(a, 2), g(H1, 2), g(HI, 2), g(L1, 2), g(LO, 2), strong(T.HIR), strong(T.HER)); if (known) continue;
+    pair(r + 1, g(a, 1), g(H1, 1), g(HI, 1), g(L1, 1), g(LO, 1), strong(T.HAB), strong(T.HAD)); pair(r + 2, g(a, 2), g(H1, 2), g(HI, 2), g(L1, 2), g(LO, 2), strong(T.HIR), strong(T.HER));
+    if (part !== 2) give(r + 5, ls * T.twist(g(a, 4), k), strong(T.TURN), strong(T.TURN)); if (known) continue; // (no moment beyond the measured turn: the end of the range costs below)
     const kk = Math.min(1, k / 90), y0 = cb(M.ANKLE + 6), y1 = cb(M.ANKLE + 7); off(share(g(a, 4), cb(M.KNEE + 2) * kk + y0, cb(M.KNEE + 3) * kk + y1)); off(share(-g(a, 4), cb(M.KNEE + 4) * kk + y0, cb(M.KNEE + 5) * kk + y1)); // (the shin only turns with a bent knee)
   }
   for (let i = 0; i < 2; i++) if (hasAng(i)) {
@@ -140,7 +141,7 @@ function minimise(N: i32, H: usize, c: usize, m: i32, C: usize, e: usize): bool 
   return found;
 }
 // How much every limit has to give way: the smallest slack (body weights, at a high price) with c·y + slack ≥ e + room. near = the division it has to stay closest to; 0 = the one with the least cost → YN, slack or NaN
-const SH = memory.data(8 * 13 * 13), SR = memory.data(8 * 13), SC = memory.data(8 * 68 * 13), SE = memory.data(8 * 68), YN = memory.data(8 * 13);
+const SH = memory.data(8 * 13 * 13), SR = memory.data(8 * 13), SC = memory.data(8 * 76 * 13), SE = memory.data(8 * 76), YN = memory.data(8 * 13);
 function loosen(near: usize, dx: f64, dz: f64, room: f64): f64 {
   const m = <i32>cf(F_M), N = n + 1; memory.fill(SH, 0, <usize>(8 * N * N)); for (let i = 0; i < n; i++) { for (let j = 0; j < n; j++) s(SH, i * N + j, near ? (i === j ? 1.0 : 0.0) : G(HH + i * n + j)); s(SR, i, near ? -g(near, i) : cf(F_GU + i) + dx * G(GX + i) + dz * G(GZ + i)); } s(SH, n * N + n, 1); s(SR, n, SLACK_PRICE);
   for (let i = 0; i < m; i++) { for (let k = 0; k < n; k++) s(SC, i * N + k, G(IQ + i * n + k)); s(SC, i * N + n, 1); s(SE, i, G(EU + i) + dx * G(EX + i) + dz * G(EZ + i) + room); } for (let k = 0; k < n; k++) s(SC, m * N + k, 0); s(SC, m * N + n, 1); s(SE, m, 0);

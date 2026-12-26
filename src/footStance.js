@@ -10,6 +10,7 @@
 //
 // PLAY = 20°: from the climbing expert's report ("a loaded foot does not turn more than ± 20° unless the hips turn with it") [assumption: judgement, no measurement found].
 // "The move asks for more" = with this play there is no allowed stance or path; then the next one of PLAYS. No weight: the smallest play with which the move can be done.
+import * as Same from './sameMath.js';
 import { dot } from './body/mass.js';
 
 const D = Math.PI / 180, SIDES = { lf: -1, rf: 1 }, TURN = { lf: 13, rf: 14 };
@@ -17,4 +18,4 @@ export const PLAYS = [20 * D, 40 * D, 60 * D, 90 * D, Infinity]; // [the steps a
 export function standOf(S, v, limb, play = PLAYS[0]) {
   const out = {}; if (play < Infinity) for (const n of ['lf', 'rf']) if (n !== limb && S.limbs[n] && !S.limbs[n].loose) out[n] = { at: v[TURN[n]], play }; return out;
 }
-export const turnOf = (P, n, c) => { const r = P.footAx[n].r; return SIDES[n] * Math.atan2(dot(r, c.out), dot(r, c.side)); };
+export const turnOf = (P, n, c) => { const r = P.footAx[n].r; return SIDES[n] * Same.atan2(dot(r, c.out), dot(r, c.side)); };

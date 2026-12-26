@@ -44,6 +44,11 @@
 //   the foot, on the inner edge, the outer edge or the tip (Richardson 2001), on tiny holds with the tip (Noé 2006); the pressure is highest under the ball at the big toe
 //   (climbers, Int J Environ Res Public Health 2022). That they stand as near to the ball as fits is an [assumption].
 //
+// SHOE IN THE AIR (limbs.lf.sole = { on: [hold, hold], way: 0..1 }, movePath.js limbAt). In the air the sole stands on nothing. That rule used there as well made the foot slide up to 5 cm over its own sole in a
+//   few frames when it passed close to a volume: the point runs along the edge of the sole (vol-1, the ankle 1.6 m/s faster in one frame). So there the place on the sole goes evenly from that on the hold it
+//   comes from to that on the hold it goes to, both for the turn and the heel of now: it leaves and arrives as it stands. Staying out of the wall on the way is left to the limits and the path.
+//   (Tried: over the ball of the foot halfway. The shoe then comes nearer to the wall than the arc of the way lifts it, so the path has to swing out further.)
+//
 // HAND. On a cut-in hold of an overhang (limbs.lh.lean, situation.js) the hand turns about the edge its fingers hang over: one more number per hand, 0 = flat along the wall … 1 = straight up (the hand
 //   turned by the whole lean). Where: S.leanAt (left, right behind it), by default right after the 17; without such a hold there are no such numbers. The wrist goes along, so the number decides
 //   how far she reaches, how the arm is loaded and how far the wrist bends (its end of range costs, armAngles). No rule for what it should be: climbers on a cut-in edge of a wall that leans over 20° keep
@@ -52,6 +57,7 @@
 // The torso is the one of stance.js bodyAt (bend divided over the spine bones), the limbs those of anatomy.js solveArm / solveLeg, the angles those
 // of anatomy.js angles(); here without three.js. tools/stanceCostTest.js checks that all of them give the same numbers. body.torso.seg = null = one
 // hinge at the lumbar joint: the research prototype, kept only for the comparison with it.
+import * as Same from './sameMath.js';
 import { add, sub, mul, dot, HEAD_UP } from './body/mass.js';
 import { wall } from './wallShape.js';
 import { K } from './kernel.js';
@@ -69,7 +75,7 @@ const SWIVEL = { lf: 11, rf: 12 }, FOOT_TURN = { lf: 13, rf: 14 }, HEEL = { lf: 
 
 // ---- small helpers ----
 export const rotate = (v, k, a) => { // v about the unit axis k (Rodrigues)
-  const c = Math.cos(a), s = Math.sin(a), d = dot(k, v) * (1 - c);
+  const c = Same.cos(a), s = Same.sin(a), d = dot(k, v) * (1 - c);
   return [v[0] * c + (k[1] * v[2] - k[2] * v[1]) * s + k[0] * d, v[1] * c + (k[2] * v[0] - k[0] * v[2]) * s + k[1] * d,
     v[2] * c + (k[0] * v[1] - k[1] * v[0]) * s + k[2] * d];
 };

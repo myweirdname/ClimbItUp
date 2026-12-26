@@ -1,4 +1,5 @@
 // The natural wall as scenery: the rock, the pad, the boulders, and a way to put holds on it (fixedWall.js). Knows no rules and no body.
+import * as Same from './sameMath.js';
 import * as THREE from 'three';
 import { HOLD_TYPES, TOP_Y } from './holds.js';
 import { holdGeometry } from './holdShapes.js';
@@ -35,9 +36,9 @@ export function rockScene(scene, rand) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const n =
-      Math.sin(x * 2.1 + phases[0]) * Math.sin(y * 1.7 + phases[1]) * 0.5 +
-      Math.sin(x * 5.3 + y * 3.1 + phases[2]) * 0.3 +
-      Math.sin(x * 11.0 + phases[3]) * Math.sin(y * 9.0 + phases[4]) * 0.2;
+      Same.sin(x * 2.1 + phases[0]) * Same.sin(y * 1.7 + phases[1]) * 0.5 +
+      Same.sin(x * 5.3 + y * 3.1 + phases[2]) * 0.3 +
+      Same.sin(x * 11.0 + phases[3]) * Same.sin(y * 9.0 + phases[4]) * 0.2;
     pos.setZ(i, -0.03 + n * 0.03);
     const c = base.clone().offsetHSL(0, 0, n * 0.08 + (rand() - 0.5) * 0.03);
     colors.push(c.r, c.g, c.b);
@@ -115,10 +116,10 @@ export function rockScene(scene, rand) {
     const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.6, transparent: true });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, depth / 2);
-    if (type !== 'top') mesh.rotation.z = rot ?? (rand() - 0.5) * 0.5;
+    const z = type === 'top' ? 0 : rot ?? (rand() - 0.5) * 0.5; mesh.quaternion.set(0, 0, Same.sin(z / 2), Same.cos(z / 2)); // rotation.z = z, with sin and cos that are the same in every browser: the box of the hold (rig.js) follows from it
     mesh.castShadow = true;
     group.add(mesh);
-    const hold = { id: holds.length, type, pos: mesh.position.clone(), mesh, grip: HOLD_TYPES[type].grip, route: routeIndex };
+    const hold = { id: holds.length, type, pos: mesh.position.clone(), mesh, grip: HOLD_TYPES[type].grip, route: routeIndex, rot: z };
     mesh.userData.hold = hold;
     holds.push(hold);
     return hold;

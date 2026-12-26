@@ -5,6 +5,7 @@
 //   useContacts(q), useWay(w)  what the forces of a problem need · useParts, useNeck  a body that no kernel made (tests, a body in motion)
 //   usePose(P, v)  a pose that was made by stancePose.js (nothing to do when it is still there) · useNumbers(v) only its numbers · takePose(ctx, v) → the pose as an object
 // LIMITS: the names of all limits with their number in the kernel (kernel/slopes.ts)
+import * as Same from './sameMath.js';
 import { LIM } from './anatomy.js';
 import { DE_LEVA, HEAD_UP, HAND_AT, FOOT_AT, lumbarFraction, lerp, cross, mul } from './body/mass.js';
 import { SILDER, SILDER_END, TRUNK, TRUNK_END, AT_NORM, AT_EXTREME, ELBOW_END } from './body/passive.js';
@@ -42,7 +43,7 @@ let bodyNow = null, strengthNow = null, sexNow = null, listsNow = null; const sh
 // what the muscles and the neck can give, by angle: of the body of a stance, or of any other one (then the skeleton that is in the kernel is written again when it is needed)
 function useStrength(body, S) {
   const sex = isMale(body) ? 'male' : 'female'; if (strengthNow === S && sexNow === sex) return; strengthNow = S; sexNow = sex; bodyNow = null; const F = view(), o = at(K.BD), put = (i, list) => F.set(list, o + i), N = NECK_MAX[sex];
-  const { hip: h, knee: k, ankle: a, trunk: b, shoulder: s, elbow: e } = S; put(L.STRONG, [h.flex, h.ext, h.abd, h.add, h.ir, h.er, k.flex, k.ext, a.plantar, a.dorsi, b.flex, b.ext, b.lat, b.rot, s.flex, s.ext, s.abd, s.add, s.ir, s.er, e.flex, e.ext]); put(L.NECKMAX, [N.ext, N.flex, N.lat, N.rot]);
+  const { hip: h, knee: k, ankle: a, trunk: b, shoulder: s, elbow: e } = S; put(L.STRONG, [h.flex, h.ext, h.abd, h.add, h.ir, h.er, k.flex, k.ext, a.plantar, a.dorsi, b.flex, b.ext, b.lat, b.rot, s.flex, s.ext, s.abd, s.add, s.ir, s.er, e.flex, e.ext]); put(L.NECKMAX, [N.ext, N.flex, N.lat, N.rot]); put(L.TURN_STRONG, [a.turn]);
   put(L.CURVE, ['hip.flex', 'hip.ext', 'knee.flex', 'knee.ext', 'ankle.plantar', 'ankle.dorsi'].flatMap((key) => { const q = curveOf(body.sex, key); return [...q.c, q.low, q.high]; }));
 }
 // bones: skeleton as in a situation (only lengths and torso are enough for a pose; without zero, rest and thick its angles and limits mean nothing) · body: masses, sex (bodies.js) · shoe { front, points, pitch } or null · hull, plan: skin and its links (bodyPlan.js)
@@ -53,7 +54,7 @@ export function useBody({ bones: B, body, strength: S, shoe, hull, plan }) {
   if (t) put(L.THICK, [...t.upperArm, ...t.forearm, ...t.thigh, ...t.shin, t.torso, t.chest, t.head]); 
   put(L.LEVA, [...M.head, ...M.upt, ...M.mpt, ...M.lpt, ...M.upperArm, ...M.forearm, ...M.hand, ...M.thigh, ...M.shank, ...M.foot, M.trunkLen.upt / (M.trunkLen.upt + M.trunkLen.mpt), lumbarFraction(body.sex), isMale(body) ? 0.0694 : 0.0668]);
   const shape = shapeOf(B).flatMap(([i, x, y, z, r]) => (x ? [-1, 1] : [0]).map((s) => [i, s * x, y, z, r, s])), balls = hull ? hull.balls : [];
-  put(L.NSHAPE, [room(shape.length, 16, 'balls'), room(balls.length, 40, 'balls of the skin'), room(plan ? plan.balls.length : 0, 64, 'balls'), room(plan ? plan.links.length : 0, 94, 'links')]); put(L.KNEES, plan?.knee ? [plan.knee.lf, plan.knee.rf] : [-1, -1]); put(L.NPOINT, [room(shoe ? shoe.points.length : 0, 256, 'points of the shoe'), room(shoe ? shoe.front.length : 0, 32, 'points of the sole')]); if (shoe) put(L.PITCH, [Math.cos(shoe.pitch * D), Math.sin(shoe.pitch * D)]);
+  put(L.NSHAPE, [room(shape.length, 16, 'balls'), room(balls.length, 40, 'balls of the skin'), room(plan ? plan.balls.length : 0, 64, 'balls'), room(plan ? plan.links.length : 0, 94, 'links')]); put(L.KNEES, plan?.knee ? [plan.knee.lf, plan.knee.rf] : [-1, -1]); put(L.NPOINT, [room(shoe ? shoe.points.length : 0, 256, 'points of the shoe'), room(shoe ? shoe.front.length : 0, 32, 'points of the sole')]); if (shoe) put(L.PITCH, [Same.cos(shoe.pitch * D), Same.sin(shoe.pitch * D)]);
   listsNow = { shoe: !!shoe, balls: shape.map(([bone, , , , r, side]) => ({ bone, side, r })), skin: balls.map((q) => ({ side: q.side, limb: q.limb, r: q.r })) };
   F.set(shape.flat(), at(K.BSHAPE)); balls.forEach((q, i) => { room(q.bones.length, 2, 'bones of a ball'); F.set([q.r, q.limb ? LIMBS.indexOf(q.limb) : -1, q.share, ...(q.leg || [0, 0, 0]), q.bones.length, ...q.bones.flatMap(([k, p, s]) => [k, ...p, s])], at(K.BHULL) + 18 * i); });
   if (plan && plan.balls.length) { F.set(plan.balls.flatMap((q) => [q.list === 'hull' ? 1 : 0, q.i]), at(K.BSKIN)); F.set(plan.links.flatMap((q) => [q.a, q.b]), at(K.BLINK)); } if (shoe) { F.set(shoe.points.flatMap((q) => q.slice(0, 3)), at(K.BPOINT)); F.set(shoe.front.flatMap((q) => q.slice(0, 2)), at(K.BFRONT)); }
@@ -62,7 +63,7 @@ export function useBody({ bones: B, body, strength: S, shoe, hull, plan }) {
 // ---- the problem ----
 let problemNow = null, holdsNow = null;
 const NOWHERE = [0, 0, 0], ANY = [NaN, NaN], put3 = (F, q, p) => { F[q] = p[0]; F[q + 1] = p[1]; F[q + 2] = p[2]; };
-function limbRow(F, q, c) { const nudge = c.nudge || ANY; F[q] = 1; F[q + 1] = c.loose ? 1 : 0; F[q + 2] = c.free ?? NaN; F[q + 3] = c.room ?? NaN; F[q + 4] = c.lean ?? NaN; F[q + 5] = nudge[0]; F[q + 6] = nudge[1]; F[q + 7] = c.spare || 0; put3(F, q + 8, c.p); put3(F, q + 11, c.side); put3(F, q + 14, c.up); put3(F, q + 17, c.out); put3(F, q + 20, c.wrist || NOWHERE); }
+function limbRow(F, q, c) { const nudge = c.nudge || ANY; F[q] = 1; F[q + 1] = c.loose ? 1 : 0; F[q + 2] = c.free ?? NaN; F[q + 3] = c.room ?? NaN; F[q + 4] = c.lean ?? NaN; F[q + 5] = nudge[0]; F[q + 6] = nudge[1]; F[q + 7] = c.spare || 0; F[q + 23] = c.sole ? c.sole.way : NaN; if (c.sole) c.sole.on.forEach((h, i) => limbRow(F, at(K.SOLE_ON) + 32 * i, h)); put3(F, q + 8, c.p); put3(F, q + 11, c.side); put3(F, q + 14, c.up); put3(F, q + 17, c.out); put3(F, q + 20, c.wrist || NOWHERE); }
 export const useSpot = (c) => limbRow(view(), at(K.SPOT), c); // a hold that is no hold of the situation
 // situation S (stanceCost.js makeProblem), shape = the wall with its crash pad
 export function useProblem(ctx) {

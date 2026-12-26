@@ -25,6 +25,7 @@
 // (made when a question first falls in it) it is worked out once which blocks and faces can be the nearest for ANY point in
 // it (a distance never changes more than the point moves). The lists depend only on the cube, never on earlier questions,
 // and what is left out is more than SAFE further away: the answer is the same to the last bit as without them.
+import * as Same from '../sameMath.js';
 import * as THREE from '../three.js';
 import { kernelShape } from '../kernelWall.js';
 
@@ -114,12 +115,12 @@ export function hallBlocks(secs, volFaces, volPanels, height) {
   for (const s of secs) {
     if (s.profilePts) {
       // profile in (z, y); inward normal of segment A → B: (−dy, dz)/len (the climber is at +z / below a roof)
-      const inward = (A, B) => { const dz = B[0] - A[0], dy = B[1] - A[1], l = Math.hypot(dz, dy); return [-dy / l, dz / l]; };
+      const inward = (A, B) => { const dz = B[0] - A[0], dy = B[1] - A[1], l = Same.hypot(dz, dy); return [-dy / l, dz / l]; };
       const toWorld = ([z, y], x) => new THREE.Vector3(x, y, z);
       blocks.push(...bandBlocks(s.id, s.profilePts, toWorld, [-1, 0], s.x0, s.x0 + s.faceWidth, inward));
     } else {
       // top view (x, z), faces from left to right; the climber is at +z: inward normal of A → B = (dz, −dx)/len
-      const inward = (A, B) => { const dx = B[0] - A[0], dz = B[1] - A[1], l = Math.hypot(dx, dz); return [dz / l, -dx / l]; };
+      const inward = (A, B) => { const dx = B[0] - A[0], dz = B[1] - A[1], l = Same.hypot(dx, dz); return [dz / l, -dx / l]; };
       const toWorld = ([x, z], y) => new THREE.Vector3(x, y, z);
       blocks.push(...bandBlocks(s.id, s.topPts, toWorld, [0, -1], 0, height, inward));
     }
@@ -133,7 +134,7 @@ export function hallBlocks(secs, volFaces, volPanels, height) {
       if (Math.abs(q.clone().sub(P.o).dot(P.N)) < 1e-9 && !on.some((r) => r.distanceToSquared(q) < 1e-18)) on.push(q);
     }
     const c = on.reduce((s, q) => s.add(q), new THREE.Vector3()).multiplyScalar(1 / on.length);
-    on.sort((a, b) => Math.atan2(a.clone().sub(c).dot(P.V), a.clone().sub(c).dot(P.U)) - Math.atan2(b.clone().sub(c).dot(P.V), b.clone().sub(c).dot(P.U)));
+    on.sort((a, b) => Same.atan2(a.clone().sub(c).dot(P.V), a.clone().sub(c).dot(P.U)) - Same.atan2(b.clone().sub(c).dot(P.V), b.clone().sub(c).dot(P.U)));
     polys.push({ pts: on, real: false }); // (lies on the panel: not a surface of its own)
     blocks.push(makeBlock(id, polys));
   }

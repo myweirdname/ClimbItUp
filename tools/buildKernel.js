@@ -6,7 +6,7 @@ const here = (p) => fileURLToPath(new URL(p, import.meta.url)), folder = here('.
 export function sourceHash() { const h = createHash('sha256'); for (const f of readdirSync(folder).filter((f) => f.endsWith('.ts')).sort()) h.update(f + '\n' + readFileSync(join(folder, f), 'utf8').replace(/\r\n/g, '\n')); return h.digest('hex'); }
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const asc = process.env.ASC; if (!asc) { console.error('ASC = path of asc.js (AssemblyScript) is missing'); process.exit(1); }
-  const dir = mkdtempSync(join(tmpdir(), 'kernel-')), build = (name, extra) => { const out = join(dir, name + '.wasm'); execFileSync(process.execPath, [asc, join(folder, 'kernel.ts'), '-o', out, '-O3', '--noAssert', '--runtime', 'stub', '--use', 'abort=', '--memoryBase', '131072', '--initialMemory', '16', ...(process.env.NAMES ? ['--debug'] : []), ...extra], { stdio: 'inherit' }); return readFileSync(out).toString('base64'); };
+  const dir = mkdtempSync(join(tmpdir(), 'kernel-')), build = (name, extra) => { const out = join(dir, name + '.wasm'); execFileSync(process.execPath, [asc, join(folder, 'kernel.ts'), '-o', out, '-O3', '--noAssert', '--runtime', 'stub', '--use', 'abort=', '--memoryBase', '131072', '--initialMemory', '32', ...(process.env.NAMES ? ['--debug'] : []), ...extra], { stdio: 'inherit' }); return readFileSync(out).toString('base64'); };
   const plain = build('plain', []), vectors = build('vectors', ['--enable', 'simd']); rmSync(dir, { recursive: true });
   const layout = Object.fromEntries(['data.ts', 'slopes.ts', 'limits.ts', 'poseForces.ts', 'forces.ts'].flatMap((f) => [...readFileSync(join(folder, f), 'utf8').matchAll(/^export const (.*?);/gm)].flatMap((m) => m[1].split(', ').map((q) => /^(\w+) = (-?\d+)$/.exec(q)).filter(Boolean).map((q) => [q[1], +q[2]])))); // places of the lists, in numbers
   writeFileSync(here('../src/kernel.js'), `// Made by tools/buildKernel.js from src/kernel/*.ts: do not change by hand. The pose calculation as WebAssembly.
@@ -17,7 +17,7 @@ const PLAIN = '${plain}';
 const VECTORS = '${vectors}';
 const bytes = (code) => Uint8Array.from(atob(code), (c) => c.charCodeAt(0));
 export const far = { dist: null, depth: null }; // a wall that is not in the kernel (kernelWall.js placed)
-export async function load(vectors = true) { let b = vectors ? bytes(VECTORS) : null; if (!b || !WebAssembly.validate(b)) b = bytes(PLAIN); const { instance } = await WebAssembly.instantiate(b, { m: Math, w: { dist: (...q) => far.dist(...q), depth: (...q) => far.depth(...q) } }), out = {}; for (const [k, x] of Object.entries(instance.exports)) out[k] = x instanceof WebAssembly.Global ? x.value : x; return out; }
+export async function load(vectors = true) { let b = vectors ? bytes(VECTORS) : null; if (!b || !WebAssembly.validate(b)) b = bytes(PLAIN); const { instance } = await WebAssembly.instantiate(b, { w: { dist: (...q) => far.dist(...q), depth: (...q) => far.depth(...q) } }), out = {}; for (const [k, x] of Object.entries(instance.exports)) out[k] = x instanceof WebAssembly.Global ? x.value : x; return out; }
 export const K = await load();
 export const at = (p) => p >>> 3;
 export let F = new Float64Array(K.memory.buffer);

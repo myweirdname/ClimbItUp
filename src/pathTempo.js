@@ -10,6 +10,7 @@
 //        minimum over s(t) and T of   ∫ ( effort(s, ṡ, s̈) + TAU² · |rate of change of the part that comes from moving|² + PRICE ) dt
 //   A muscle does not give its force at once (TAU): that makes the start and the end soft. The speed limits for elbows, knees, back and turning are those of movePath.js RATE; for the hip bone see
 //   PACE: 0.35 m/s was measured at the moment a hand lets go (Low 2005), and as a limit it made the body slide at that one speed.
+import * as Same from './sameMath.js';
 import { evalFrame, stepTime, turnOf, HEAD_RATE, RATE, LIMBS } from './movePath.js';
 import { massPose } from './stancePose.js';
 import { segmentsOf } from './body/mass.js';
@@ -36,7 +37,7 @@ export function* loadsOf(move, list, rates = PACE) {
   // centres of mass at even times (borders fall between), then their first and second derivative along the path
   const even = []; let j = 0; for (let i = 0; i <= n; i++) { const t = Math.min(T, i * dt); while (j < list.length - 2 && list[j + 1].t <= t) j++; const a = list[j], b = list[j + 1], k = b.t > a.t ? Math.min(1, (t - a.t) / (b.t - a.t)) : 1; even.push(segs[j].map((c, s) => c.map((x, d) => x + (segs[j + 1][s][d] - x) * k))); }
   const get = (i, s, d) => (i < 0 ? 2 * even[0][s][d] - even[-i][s][d] : i > n ? 2 * even[n][s][d] - even[2 * n - i][s][d] : even[i][s][d]);
-  const W = 2, D1 = even.map((c, i) => c.map((q, s) => q.map((_, d) => (get(i + W, s, d) - get(i - W, s, d)) / (2 * W * dt)))), D2 = even.map((c, i) => c.map((q, s) => q.map((x, d) => (get(i + W, s, d) - 2 * x + get(i - W, s, d)) / (W * dt) ** 2)));
+  const W = 2, D1 = even.map((c, i) => c.map((q, s) => q.map((_, d) => (get(i + W, s, d) - get(i - W, s, d)) / (2 * W * dt)))), D2 = even.map((c, i) => c.map((q, s) => q.map((x, d) => (get(i + W, s, d) - 2 * x + get(i - W, s, d)) / Same.sq(W * dt))));
   const C = list.map((f) => { const x = Math.min(n - 1e-9, f.t / dt), a = Math.floor(x), k = x - a; return [D1, D2].map((D) => D[a].map((q, s) => q.map((y, d) => y + (D[a + 1][s][d] - y) * k))); });
   const more = yield ['moving', list.map(({ phase, u, v }, i) => ({ phase, u, v, u0: got[i].u0, c1: C[i][0], c2: C[i][1] }))];
   return { loads: { T, frames: list.map((f, i) => { const u0 = got[i].u0, [ua, ub] = more[i], zero = () => new Array(u0?.length || 0).fill(0); return { t: f.t, phase: f.phase, u0: u0 || [], ua: ua || zero(), ub: ub || zero() }; }) }, caps: capsOf(move, list.map((f, i) => ({ ...f, ...got[i].e })), rates) };
@@ -62,7 +63,7 @@ export function tempo(move, list, { loads, caps, price = PRICE, tau = TAU, knots
     const { ua, ub, u0, ud } = R; let J = price * N * h;
     for (let i = 0; i <= N; i++) {
       const s0 = i ? s[i - 1] : s[0], s1 = i < N ? s[i + 1] : s[N], v = (s1 - s0) / (2 * h), a = (s1 - 2 * s[i] + s0) / (h * h), o = i * M, p = o - M; find(s[i]); const n = mix(U0, u0, o), c = Math.min(caps[fa], caps[fb]), w = (i && i < N ? 1 : 0.5) * h; mix(UA, ua, o); mix(UB, ub, o); for (let m = 0; m < n; m++) ud[o + m] = ua[o + m] * a + ub[o + m] * v * v;
-      let e = 0, r = 0; const like = !i || R.n[i - 1] === n; for (let m = 0; m < n; m++) { e += (u0[o + m] + ud[o + m]) ** 2; if (like) { const d = ud[o + m] - (i ? ud[p + m] : 0); r += d * d; } } if (i === N) for (let m = 0; m < n; m++) r += ud[o + m] * ud[o + m];
+      let e = 0, r = 0; const like = !i || R.n[i - 1] === n; for (let m = 0; m < n; m++) { e += Same.sq(u0[o + m] + ud[o + m]); if (like) { const d = ud[o + m] - (i ? ud[p + m] : 0); r += d * d; } } if (i === N) for (let m = 0; m < n; m++) r += ud[o + m] * ud[o + m];
       const over = Math.max(0, v / c - 1), under = Math.max(0, -v); J += w * e + tau * tau / h * r + w * wall * (over * over + under * under); R.n[i] = n; R.v[i] = v; R.w[i] = w; R.c[i] = c; R.over[i] = over; R.under[i] = under;
     } R.J = J; return R;
   };

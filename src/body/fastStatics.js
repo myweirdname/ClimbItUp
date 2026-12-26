@@ -14,6 +14,7 @@
 //   shoulder: 'swing' (default) or 'ball' = the axes of statics.js and the prototype, only to compare with them (see shoulderAxes)
 //   curves:  strength of legs and elbow depends on the joint angle (strengthCurves.js)
 // Both need P.ang (joint angles as anatomy.js) and are off by default.
+import * as Same from '../sameMath.js';
 import { solveForces as solveFlat, hookCone } from './flatStatics.js';
 import { v3, add, sub, mul, dot, cross, len, norm, segmentsOf } from './mass.js';
 import { strengthOf, G } from './strength.js';
@@ -54,7 +55,7 @@ function swingAxes(frame, h, side) {
 // last UP degrees, so that it does not matter which axes they are [assumption]. They differ little (56–70 N·m). → [axes, share of the own strength 0..1]
 const UP = 20 * Math.PI / 180;
 export function shoulderAxes(frame, h, side) {
-  const c = dot(h, norm(v3(frame.u))), x = Math.min(1, Math.acos(Math.max(-1, Math.min(1, c))) / UP);
+  const c = dot(h, norm(v3(frame.u))), x = Math.min(1, Same.acos(Math.max(-1, Math.min(1, c))) / UP);
   return [(c > 1 - 2e-6 ? ballAxes : swingAxes)(frame, h, side), x * x * (3 - 2 * x)]; // (within 0.1° of straight up the carrying is not exact any more: any two axes across the arm will do)
 }
 function hingeAxis(dProx, dDist, fallback) {
@@ -68,7 +69,7 @@ const AXES = {
   hip: [['flex', 'flex', 'ext'], ['abd', 'abd', 'add'], ['rot', 'ir', 'er']],
   elbow: [['flex', 'flex', 'ext']],
   knee: [['flex', 'flex', 'ext']],
-  ankle: [['plantar', 'plantar', 'dorsi']],
+  ankle: [['plantar', 'plantar', 'dorsi'], ['turn', 'turn', 'turn']], // (turn: of the foot about the shin, + = outward)
 };
 
 const CURVED = Object.fromEntries(['hip', 'knee', 'ankle', 'elbow'].map((t) => [t, AXES[t].map(([, p, n]) => [`${t}.${p}`, `${t}.${n}`])]));
@@ -121,7 +122,7 @@ function jointRows(body, P, seg, C, strength, curves, shoulder, only = null, pul
     joint('hip', `${n}.hip`, hp, segs, [n], swingAxes(pel, norm(sub(kn, hp)), n === 'rf' ? 1 : -1));
     const kax = hingeAxis(sub(kn, hp), sub(an, kn), P.knAxis?.[n] ? v3(P.knAxis[n]) : kneeFallback);
     joint('knee', `${n}.knee`, kn, segs.slice(1), [n], [kax]);
-    joint('ankle', `${n}.ankle`, an, segs.slice(2), [n], [hingeAxis(sub(toe, an), sub(an, kn), kax)]);
+    joint('ankle', `${n}.ankle`, an, segs.slice(2), [n], [hingeAxis(sub(toe, an), sub(an, kn), kax), mul(norm(sub(an, kn)), n === 'rf' ? 1 : -1)]);
   }
   if (!only && C.some((c) => c.hook)) for (const n of ['lf', 'rf']) { // toes that hook (contact.hook); they only pull. One row for each foot, at the end, as in flatStatics.js; zeros for a foot that does not hook
     const q = C.findIndex((c) => c.limb === n && c.hook), a = new Float64Array(nf), { pull, arm, max } = q >= 0 ? C[q].hook : { pull: [0, 0, 0], arm: 0, max: W }; if (q >= 0) for (let k = 0; k < 3; k++) a[3 * q + k] = arm * pull[k];
@@ -315,7 +316,7 @@ export function forceSystem(body, contacts) {
   const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, hand, fmax: hand ? c.fmax ?? null : null, fref: hand ? c.fref ?? c.fmax ?? null : null }; });
   const o = C[0].p, at = (x, z) => eliminate(C, [o[0] + x, o[1], o[2] + z]), e = at(0, 0), ex = at(1, 0), ez = at(0, 1); if (!e || !ex || !ez) return null; // (contacts on one line: no fixed system)
   const nf = 3 * C.length, n = e.Z.length, w = new Float64Array(nf), H0 = [], part = [e.f0, ex.f0.map((x, k) => x - e.f0[k]), ez.f0.map((x, k) => x - e.f0[k])];
-  for (let q = 0; q < C.length; q++) w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = C[q].hand && C[q].fmax ? (W / C[q].fref) ** 2 : FOOT_EPS;
+  for (let q = 0; q < C.length; q++) w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = C[q].hand && C[q].fmax ? Same.sq(W / C[q].fref) : FOOT_EPS;
   for (let i = 0; i < n; i++) H0.push(e.Z.map((z) => { let s = 0; for (let k = 0; k < nf; k++) s += w[k] * e.Z[i][k] * z[k]; return s; }));
   return { C, W, Z: e.Z, part, o, w, H0, n, nf };
 }
@@ -393,7 +394,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
 
   const w = new Float64Array(nf);
   for (let q = 0; q < C.length; q++) {
-    const k = C[q].hand && C[q].fmax ? (W / C[q].fref) ** 2 : FOOT_EPS;
+    const k = C[q].hand && C[q].fmax ? Same.sq(W / C[q].fref) : FOOT_EPS;
     w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = k;
   }
   const H0 = [], g0 = new Array(n).fill(0);
@@ -414,7 +415,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
   const f = Float64Array.from(f0);
   if (light) { // the search only needs the cost
     Z.forEach((z, i) => addTo(f, y[i], z)); let j = 0, h = 0;
-    for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) h += (f[3 * q] * f[3 * q] + f[3 * q + 1] * f[3 * q + 1] + f[3 * q + 2] * f[3 * q + 2]) * (W / C[q].fref) ** 2;
+    for (let q = 0; q < C.length; q++) if (C[q].hand && C[q].fmax) h += (f[3 * q] * f[3 * q] + f[3 * q + 1] * f[3 * q + 1] + f[3 * q + 2] * f[3 * q + 2]) * Same.sq(W / C[q].fref);
     for (const r of rows) { const t = dotn(r.a, f) + r.b, u = t >= 0 ? t / r.m0 : t / r.m1; j += u * u; }
     const out = { ok: true, effort: j + h, joints: j, hands: h, discomfort: pas ? pas.discomfort : 0 };
     if (elastic) { // the cost as a sum of squares, and what is missing for equilibrium (≤ 0 = balanced with room to spare, in body weights)
@@ -431,7 +432,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     const fi = [f[3 * q], f[3 * q + 1], f[3 * q + 2]];
     F[c.limb] = mul(fi, W);
     share[c.hand ? 'hands' : 'feet'] += fi[1];
-    if (c.hand && c.fmax) handCost += dot(fi, fi) * (W / c.fref) ** 2;
+    if (c.hand && c.fmax) handCost += dot(fi, fi) * Same.sq(W / c.fref);
   });
   const tau = {}, util = {};
   let jointCost = 0;

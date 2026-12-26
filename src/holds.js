@@ -1,3 +1,4 @@
+import * as Same from './sameMath.js';
 import * as THREE from 'three';
 import { holdFrame } from './frame.js';
 
@@ -41,12 +42,12 @@ export function gripWorld(hold, hand) {
 // Matching (two hands or feet on one hold): each its own half, a quarter of the width of the hold next to the
 // centre (at least 4.5 cm) – like sideX in rig.js with the bounding box of the (tilted) hold. Width from the shape
 // in holdShapes.js: jug/sloper = flattened sphere (half axes a × b), edge/crimp/top = bar (w × h). rot = rotation of the hold about
-// its normal (holdRot: natural wall mesh.rotation.z, hall hold.rot = holdTurn).
-export const holdRot = (hold) => hold.rot ?? hold.mesh?.rotation.z ?? 0;
+// its normal (holdRot).
+export const holdRot = (hold) => hold.rot ?? 0;
 const SHAPE = { jug: [0.09375, 0.0525, 1], sloper: [0.12, 0.055, 1], edge: [0.08, 0.0175, 0], crimp: [0.045, 0.011, 0], top: [0.25, 0.04, 0] };
 export function shareOffset(type, rot = 0) {
-  const [a, b, round] = SHAPE[type] || SHAPE.edge, c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
-  const half = round ? Math.sqrt((a * c) ** 2 + (b * s) ** 2) : a * c + b * s;
+  const [a, b, round] = SHAPE[type] || SHAPE.edge, c = Math.abs(Same.cos(rot)), s = Math.abs(Same.sin(rot));
+  const half = round ? Math.sqrt(Same.sq(a * c) + Same.sq(b * s)) : a * c + b * s;
   return Math.max(half / 2, 0.045);
 }
 

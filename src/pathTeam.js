@@ -1,5 +1,6 @@
 // Speed trial: MADE by tools/makeTeam.py from pathSQP.js, do not edit. refinePath with the poses and slopes of one path divided over all workers:
 //   makeTeam({ looks(list), slopes(list) }) → async refinePath; list = [{ phase, u, v }] → results of lookAt / slopesAt in the same order (doLooks, doSlopes: in a worker)
+import * as Same from './sameMath.js';
 import { lookAt, slopesAt, sizeOf } from './pathSQP.js';
 import { problemAt, extraLimits, extraSlopes, stepTime, curve, frames, placeOn, LOOK_TIME, spansOf, RATE, REACH_TIME, SPREAD, LIMBS, flexOf, sameBody, touches, LEAN_AT } from './movePath.js';
 import { rotate, REACH_EPS } from './stancePose.js';
@@ -38,7 +39,7 @@ function layout(move, m, win = null, pieces = 0) {
   return { n, list, lo, hi, mid };
 }
 const at = (C, f) => { const v = new Array(N).fill(0); for (const [k, x] of f.w) for (let i = 0; i < N; i++) v[i] += x * C[k][i]; return v; };
-const turnBetween = (A, B) => { let tr = 0; for (const k of ['r', 'u', 'f']) tr += dot(A[k], B[k]); return Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / D; };
+const turnBetween = (A, B) => { let tr = 0; for (const k of ['r', 'u', 'f']) tr += dot(A[k], B[k]); return Same.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / D; };
 function pelvisOf(move, v) { // axes of the pelvis alone (as torsoOf in stancePose.js)
   const F = move.before.frame; let r = F.u, u = F.v, f = [-F.n[0], -F.n[1], -F.n[2]]; const turn = (k, a) => { r = rotate(r, k, a); u = rotate(u, k, a); f = rotate(f, k, a); };
   turn(u, v[3]); turn(f, v[4]); turn(r, v[5]); return { r, u, f };
@@ -49,7 +50,7 @@ function pathLimits(move, f, P, out) {
   if (out.has('miss')) { const S = problemAt(move, f.phase, f.u).situation, far = S.carry ? (P.miss > 1e-5 ? P.miss : -0.01) : signedReach(P, S, REACH_EPS); out.set('miss', P.miss > 1e-5 ? Math.max(far, 1e-6) : Math.min(far, 0)); } // (in metres like the others, and also how much room is left)
   sameBody(move, f.phase, f.u, P, out); if (f.phase !== 1) return; if (move.extra) for (const [k, x] of extraLimits(move, 1, P)) out.set(k, x);
   // over the whole reach, not only at its ends: a hand or foot that waits for the body does so on a straight arm or leg, and the elbow or knee snaps straight (170° → 180° in 4 ms)
-  if (move.how === 'hold' || touches(move, f.u)) { const L = move.limb, [a, b, l] = move.kind === 'h' ? [P.sh[L], P.wr[L], move.before.body.arm[L]] : [P.hip[L], P.an[L], move.before.body.leg[L]]; out.set('limb on its hold', P.lag > 0 ? P.lag : Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) - l[0] - l[1] + 1e-6); }
+  if (move.how === 'hold' || touches(move, f.u)) { const L = move.limb, [a, b, l] = move.kind === 'h' ? [P.sh[L], P.wr[L], move.before.body.arm[L]] : [P.hip[L], P.an[L], move.before.body.leg[L]]; out.set('limb on its hold', P.lag > 0 ? P.lag : Same.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) - l[0] - l[1] + 1e-6); }
 }
 // One pose of the path → { cost, u, limits, P, w, over: the limit that is broken most (≤ 0 = none), top: its name }
 function lookAt_(move, f, v) { const r = problemAt(move, f.phase, f.u).eval(v, { open: true, light: true, elastic: true }); return finish(move, f, v, r); }
@@ -96,7 +97,7 @@ const refinePath = (move, C0, options) => { N = move.n; SC = move.scale; return 
 async function refine(move, C0, { m = 5, iterations = 60, box = 1, tol = 1e-3, rho = 100, check = 0, log = null, extra = [], reuse = 2, tried = null, stop = null, win = null, floor = 0 } = {}) { // floor: keep at least this far (m) from every limit, also from one that an end pose almost touches
   const { n, list, lo, hi } = layout(move, m, win, C0.length - 2), nv = N * (hi - lo + 1), count = list.length, T = { eval: 0, slope: 0, build: 0, qp: 0 }; let evals = 0, slopes = 0, C = C0.map((c) => Array.from(c));
   const clock = async (k, f) => { const t = performance.now(), r = await f(); T[k] += performance.now() - t; return r; };
-  const step = (a, b) => { let t = 0; for (let i = 0; i < N; i++) t += ((a.w[i] - b.w[i]) / SC[i]) ** 2; return Math.sqrt(t / 17); };
+  const step = (a, b) => { let t = 0; for (let i = 0; i < N; i++) t += Same.sq((a.w[i] - b.w[i]) / SC[i]); return Math.sqrt(t / 17); };
   const watch = extra.slice(); // poses between the ones that count: only their limits (see `check`)
   const total = (E) => { let J = 0, bad = 0, worst = -1, top = ''; for (let i = 0; i < E.length; i++) { const e = E[i]; if (i && i !== count - 1) bad += Math.max(0, nearOf(e)); if (e.over > worst) { worst = e.over; top = `${i} ${e.top}`; } if (i && i < count) J += (e.t = stepTime(E[i - 1], e, list[i].air)) * (Number.isFinite(e.cost) ? e.cost : 1e3) + SPREAD * step(E[i - 1], e); } return { J, bad, worst, top }; };
   const all = (Q, ends) => clock('eval', async () => { const ask = [], out = [...list, ...watch].map((f, i) => { if (ends && !f.moves.length) return ends[i]; evals++; ask.push([i, { phase: f.phase, u: f.u, v: at(Q, f) }]); return null; }), r = await team.looks(ask.map(([, q]) => q)); ask.forEach(([i], k) => { out[i] = r[k]; }); return out; });
@@ -174,16 +175,16 @@ function model(move, F, count, E, G, bad, nv, D0, rho) {
     const nz = []; for (const [k, sg] of [[i, 1], [i - 1, -1]]) if (G[k]) for (const [o] of F[k].moves) if (slot[o] < 0) { for (let j = 0; j < N; j++) { slot[o + j] = nz.length; nz.push(o + j); } }
     const z = nz.length, dw = Array.from({ length: N }, () => new Float64Array(z)), pull = (k, a, out, sg) => { for (const [o, x] of F[k].moves) { const c = slot[o]; for (let j = 0; j < N; j++) out[c + j] += sg * x * a[j]; } };
     for (const [k, sg] of [[i, 1], [i - 1, -1]]) if (G[k]) for (const [o, x] of F[k].moves) { const c = slot[o], W = G[k].w; for (let j = 0; j < N; j++) { dw[0][c + j] += sg * x * W[j][0]; dw[1][c + j] += sg * x * W[j][1]; if (W[j].length > 2) dw[2][c + j] += sg * x * W[j][2]; if (j > (W[j].length > 2 ? 2 : 1)) dw[j][c + j] += sg * x * SC[j]; } }
-    const df = e.w.map((x, j) => x - p.w[j]), along = new Float64Array(z); let l2 = 0; for (let j = 0; j < N; j++) l2 += (df[j] / SC[j]) ** 2; const len = Math.sqrt(l2) + 1e-3;
+    const df = e.w.map((x, j) => x - p.w[j]), along = new Float64Array(z); let l2 = 0; for (let j = 0; j < N; j++) l2 += Same.sq(df[j] / SC[j]); const len = Math.sqrt(l2) + 1e-3;
     for (let k = 0; k < z; k++) { let x = 0; for (let j = 0; j < N; j++) x += df[j] / SC[j] / len * dw[j][k] / SC[j]; along[k] = x; g[nz[k]] += k0 * x; }
-    const deep = e.deep || p.deep; for (let a = 0; a < z; a++) { const r = B[nz[a]], ja = a % N; for (let b = 0; b < z; b++) { let x = dw[0][a] * dw[0][b] / SC[0] ** 2 + dw[1][a] * dw[1][b] / SC[1] ** 2; if (deep) x += dw[2][a] * dw[2][b] / SC[2] ** 2; if (ja > (deep ? 2 : 1) && ja === b % N) x += dw[ja][a] * dw[ja][b] / SC[ja] ** 2; r[nz[b]] += k0 / len * (x - along[a] * along[b]); } }
+    const deep = e.deep || p.deep; for (let a = 0; a < z; a++) { const r = B[nz[a]], ja = a % N; for (let b = 0; b < z; b++) { let x = dw[0][a] * dw[0][b] / Same.sq(SC[0]) + dw[1][a] * dw[1][b] / Same.sq(SC[1]); if (deep) x += dw[2][a] * dw[2][b] / Same.sq(SC[2]); if (ja > (deep ? 2 : 1) && ja === b % N) x += dw[ja][a] * dw[ja][b] / Same.sq(SC[ja]); r[nz[b]] += k0 / len * (x - along[a] * along[b]); } }
     // t ≥ every speed limit (those that can matter within the box)
     const limit = (value, o, name, f = 1) => { let reach = 0; for (let k = 0; k < z; k++) reach += Math.abs(o[k]); if (value + reach * Math.abs(f) * D0 < 0.3 * t0) return; const id = [], a = []; for (let k = 0; k < z; k++) if (o[k]) { id.push(nz[k]); a.push(-f * o[k]); } id.push(q); a.push(1); rows.push({ i: id, a, b: value - t0, key: i + name }); };
     rows.push({ i: [q], a: [1], b: F[i].air * REACH_TIME - t0, key: i + 'air' });
     for (let j = 6; j < N; j++) { if (j >= (e.leg ? LEAN_AT : 17) && j < LEAN_AT) continue; const rate = (j < 9 ? RATE.back : RATE.limb) * D / (j < LEAN_AT ? 1 : move.lean); // (from LEAN_AT on: the angles of the hands, as a part of the largest turn)
       limit(df[j] / rate, dw[j], '+' + j, 1 / rate); limit(-df[j] / rate, dw[j], '-' + j, -1 / rate); }
     for (const n of LIMBS) { const x = (flexOf(e.P, n) - flexOf(p.P, n)) / RATE.limb, o = new Float64Array(z); if (S) pull(i, S.fl[n], o, 1); if (R) pull(i - 1, R.fl[n], o, -1); limit(x, o, 'flex' + n, 1 / RATE.limb); limit(-x, o, 'back' + n, -1 / RATE.limb); }
-    const hip = Math.hypot(df[0], df[1], df[2]); if (hip > 1e-9) { const o = new Float64Array(z); for (let k = 0; k < z; k++) o[k] = (df[0] * dw[0][k] + df[1] * dw[1][k] + df[2] * dw[2][k]) / hip / RATE.hip; limit(hip / RATE.hip, o, 'hip'); }
+    const hip = Same.hypot(df[0], df[1], df[2]); if (hip > 1e-9) { const o = new Float64Array(z); for (let k = 0; k < z; k++) o[k] = (df[0] * dw[0][k] + df[1] * dw[1][k] + df[2] * dw[2][k]) / hip / RATE.hip; limit(hip / RATE.hip, o, 'hip'); }
     const tn = turnBetween(p.P.pelvis, e.P.pelvis); if (tn > 1e-6) { const o = new Float64Array(z), a = new Float64Array(N); for (const [k, x, y] of [[i, e, p], [i - 1, p, e]]) if (G[k]) { for (let j = 3; j < 6; j++) { const v = x.w.slice(); v[j] += 1e-5; a[j] = (turnBetween(pelvisOf(move, v), y.P.pelvis) - tn) / 1e-5 * SC[j] / RATE.turn; } pull(k, a, o, 1); } limit(tn / RATE.turn, o, 'turn'); }
     for (const k of nz) slot[k] = -1;
   });

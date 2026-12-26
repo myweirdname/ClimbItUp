@@ -4,5 +4,16 @@ export { ON, wallsClear, wallRoom, wallAdd, wallDist, wallNormal, wallSeg, wallD
 export { CB, BD, BSHAPE, BHULL, BSKIN, BLINK, BPOINT, BFRONT, PB, OB, PS } from "./data";
 export { limits, LIM_ID, LIM_X, BAD } from "./limits";
 export { slopesA, slopesB, WANT, HOLDS, LIST, LROW, JM, UOUT, QOUT, GOUT, FLOUT } from "./slopes";
-export { pose, turnLimb, footSpot, fillAims, angles, forgetPose, SPOT, DIRS, MEMO } from "./pose";
+export { pose, turnLimb, footSpot, fillAims, angles, forgetPose, SPOT, SOLE_ON, DIRS, MEMO } from "./pose";
 export { loads, evaluate, others, relaxed, given, silder, passive, neckOnly, looser, CF, WAY, RES, RA, RB, M0, M1, TT, F0, U, PM, SHARES } from "./forces"; import { COM } from "./pose"; export { SEG_M, SEG_C } from "./pose"; export const COM_AT = changetype<usize>(COM);
+// The standard functions for the rest of the code (sameMath.js)
+export function mathSin(x: f64): f64 { return NativeMath.sin(x); }
+export function mathCos(x: f64): f64 { return NativeMath.cos(x); }
+export function mathTan(x: f64): f64 { return NativeMath.tan(x); }
+export function mathAsin(x: f64): f64 { return NativeMath.asin(x); }
+export function mathAcos(x: f64): f64 { return NativeMath.acos(x); }
+export function mathAtan(x: f64): f64 { return NativeMath.atan(x); }
+export function mathAtan2(y: f64, x: f64): f64 { return NativeMath.atan2(y, x); }
+export function mathExp(x: f64): f64 { return NativeMath.exp(x); }
+export function mathLog(x: f64): f64 { return NativeMath.log(x); }
+export function mathPow(x: f64, y: f64): f64 { return NativeMath.pow(x, y); }

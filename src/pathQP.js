@@ -1,6 +1,7 @@
 // The quadratic problem of a path (pathSQP.js): min ½xᵀBx + g·x with row·x ≥ b, one limit at a time (Goldfarb & Idnani 1983, dense B, sparse rows { i, a, b }) → { x, u, active, rounds } or null.
 // first (optional) = Uint8Array: rows that were active in a similar problem; the way starts there (the answer is the same, the way shorter)
 // The same numbers in the same order as the plain version it replaces, so the same answer to the last bit, with less work: vectors for the long loops (vectorKernel.js), and no look at a limit that cannot have been reached yet.
+import * as Same from './sameMath.js';
 import { kernel } from './vectorKernel.js';
 
 export function solveSparseQP(B, g, rows, first = null, nv = g.length) { // nv: the first nv unknowns belong together (control points), every later one is on its own; only used to skip work
@@ -25,7 +26,7 @@ export function solveSparseQP(B, g, rows, first = null, nv = g.length) { // nv: 
   const remove = (drop) => {
     on[act[drop].k] = 0; act.splice(drop, 1); const q = act.length; for (let i = 0; i <= q; i++) R.copyWithin(i * n + drop, i * n + drop + 1, i * n + q + 1); // (every line one column shorter)
     for (let c = drop; c < q; c++) {
-      const rc = c * n, rd = rc + n, a = R[rc + c], b = R[rd + c], h = Math.hypot(a, b) || 1e-300, cs = a / h, sn = b / h, o = c * wide; K.turn(o, o + wide, wide, cs, sn);
+      const rc = c * n, rd = rc + n, a = R[rc + c], b = R[rd + c], h = Same.hypot(a, b) || 1e-300, cs = a / h, sn = b / h, o = c * wide; K.turn(o, o + wide, wide, cs, sn);
       for (let k = c; k < q; k++) { const e = R[rc + k], y = R[rd + k]; R[rc + k] = cs * e + sn * y; R[rd + k] = cs * y - sn * e; }
     }
   };

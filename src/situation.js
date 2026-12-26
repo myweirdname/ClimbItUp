@@ -15,6 +15,7 @@
 //
 // STANCE FRAME: given by the caller and part of the key. In the game it is chosen at reset from the START holds and then stays (frame.js), and a
 // move needs one frame for all its stances, so it is not derived from the current holds: frameOfStart().
+import * as Same from './sameMath.js';
 import { wristTarget, footTargets } from './rig.js';
 import { gripWorld, HOLD_RADIUS } from './holds.js';
 import { IDENT, standFrame } from './frame.js';
@@ -39,17 +40,20 @@ const PAD = 0.25; //  thickness of the body, radius of the largest hold and the 
 
 // ---- from the game (main thread) ----
 
+// Measured on the model and the meshes with three.js, that uses the functions of the browser: another browser gives other last digits (1e-16 m, 1e-12°), and with them another answer of the search. To the nanometre
+// (as in the keys below) all browsers have the same body and the same holds. tools/sameMathTest.js explains the rest.
+const tidy = (x) => (typeof x === 'number' ? Math.round(x * 1e9) / 1e9 + 0 : Array.isArray(x) ? x.map(tidy) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, tidy(y)])) : x);
+
 // The body as plain data. c = a climber with a loaded character (character.js).
 export function bodyData(c) {
   const M = c.torsoModel, local = (v) => [v.dot(M.r0), v.dot(M.u0), v.dot(M.f0)];
   const chest = M.seg.reduce((s, q) => s.add(q), M.seg[0].clone().set(0, 0, 0)), up = (o) => local(o.clone().add(chest));
-  return {
+  return { ...tidy({
     key: c.body.key, sex: c.body.sex,
     torso: { hip: { l: local(M.hip.lf), r: local(M.hip.rf) }, sh: { l: up(M.sh.lh), r: up(M.sh.rh) }, chest: local(chest), neck: up(M.neck), head: up(M.head), seg: M.seg.map(local) },
     arm: { lh: c.seg.lh.slice(), rh: c.seg.rh.slice() }, leg: { lf: c.seg.lf.slice(), rf: c.seg.rf.slice() },
-    foot: c.footSize.len, zero: c.anat.zero, rest: Object.fromEntries(['lh', 'rh'].map((n) => [n, arr(c.anat.rest[n])])), thick: c.thick,
-    shape: SHAPE[c.body.key] || null,
-  };
+    zero: c.anat.zero, rest: Object.fromEntries(['lh', 'rh'].map((n) => [n, arr(c.anat.rest[n])])), thick: c.thick,
+  }), foot: Math.round(c.footSize.len * 1e12) / 1e12, shape: SHAPE[c.body.key] || null }; // (the foot finer: half its length is part of the places in gripsOf, and half a nanometre would be rounded up in one browser and down in another)
 }
 
 // Everything a limb on a hold needs, per hold. Variants: '0' = alone on the hold, '-1' / '1' = left / right half (two hands or two feet on it).
@@ -64,7 +68,7 @@ export function gripsOf(holds, foot) {
       hand: variants((side, shared) => arr(wristTarget(hold, side, shared))),
       foot: variants((side, shared) => {
         const t = footTargets(hold, side, shared, size);
-        return { ankle: arr(t.ankle), ball: arr(t.toe.clone().sub(t.ankle).setLength(foot).add(t.ankle)) };
+        return tidy({ ankle: arr(t.ankle), ball: arr(t.toe.clone().sub(t.ankle).setLength(foot).add(t.ankle)) });
       }),
     }];
   }));
@@ -99,7 +103,7 @@ function nextOf(grips, on, next) {
 }
 
 export function reachOf(body) {
-  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), t = body.torso;
+  const d = (a, b) => Same.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), t = body.torso;
   const arm = Math.max(...Object.values(body.arm).map(([a, b]) => a + b)) + HAND, leg = Math.max(...Object.values(body.leg).map(([a, b]) => a + b)) + body.foot;
   const diag = Math.max(...[t.sh.l, t.sh.r].flatMap((s) => [t.hip.l, t.hip.r].map((h) => d(s, h))));
   return 2 * Math.max(arm, leg) + diag + PAD;
@@ -109,7 +113,7 @@ export function reachOf(body) {
 function obstaclesOf(body, grips, on, limbs, moving) {
   const R = reachOf(body), at = LIMBS.filter((n) => limbs[n] && n !== moving).map((n) => limbs[n].p);
   return Object.values(grips)
-    .filter((g) => at.every((p) => (g.pos[0] - p[0]) ** 2 + (g.pos[1] - p[1]) ** 2 + (g.pos[2] - p[2]) ** 2 < R * R))
+    .filter((g) => at.every((p) => Same.sq(g.pos[0] - p[0]) + Same.sq(g.pos[1] - p[1]) + Same.sq(g.pos[2] - p[2]) < R * R))
     .sort((a, b) => a.pos[0] - b.pos[0] || a.pos[1] - b.pos[1] || a.pos[2] - b.pos[2])
     .map((g) => ({ p: g.pos.slice(), r: g.r, own: LIMBS.filter((n) => limbs[n] && on[n] === g.id) }));
 }

@@ -18,6 +18,7 @@
 //
 // Place in the chain: the yardstick for joints – stanceCost.js, pathLimits.js and body/passive.js take their limits from it, poseRig.js sets the bones with it,
 // tools/plannedTest.js and tools/regress.js check the drawn body with violations().
+import * as Same from './sameMath.js';
 import * as THREE from './three.js';
 import { SIDE } from './util.js';
 
@@ -67,13 +68,13 @@ export const LIM = {
   },
   knee: {
     flex: [135, 155],   // AAOS 135; extreme ESTIMATE: CDC mean 138–142, deep squatting/kneeling needs ~150–155
-    ir: [25, 35], er: [45, 60], // shin rotation (see sources at the top); extreme ESTIMATE (+~30%)
+    ir: [13, 25], er: [27, 40], // shin rotation, knee bent 90° or more. By themselves 40° in all, two thirds outward (85 women, Mossberg & Smith 1983) [divided: derived]; pushed 56–76° in all (Almquist 2011, 2013) [derived]
     hinge: [25, 35],    // sideways bending: in reality ~0–5°, the rest is measurement error of the model (formerly HINGE_MAX)
   },
   ankle: {
     dorsiBent: [20, 39], dorsiStraight: [4, 25], // Baumbach 2014: unloaded (norm) / loaded (extreme)
     plantar: [50, 65],  // AAOS 50; extreme ESTIMATE (CDC mean for women 62)
-    yaw: [15, 25],      // foot in/out under the ankle: ESTIMATE
+    yaw: [8, 15],       // foot in/out under the ankle [assumption]
   },
   shoulder: {
     // rotation (swing-twist from the T-pose = clinical with the arm 90° out) as a function of arm height:
@@ -172,9 +173,9 @@ export function beyond(part, a) {
 const excess = (x, lo, hi) => (x > hi ? x - hi : x < lo ? lo - x : 0);
 const wq = (b) => b.getWorldQuaternion(new THREE.Quaternion());
 const wpos = (b) => b.getWorldPosition(new THREE.Vector3());
-const atan2D = (y, x) => Math.atan2(y, x) * D;
-const asinD = (x) => Math.asin(Math.max(-1, Math.min(1, x))) * D;
-const acosD = (x) => Math.acos(Math.max(-1, Math.min(1, x))) * D;
+const atan2D = (y, x) => Same.atan2(y, x) * D;
+const asinD = (x) => Same.asin(Math.max(-1, Math.min(1, x))) * D;
+const acosD = (x) => Same.acos(Math.max(-1, Math.min(1, x))) * D;
 const _q = new THREE.Quaternion();
 // carry v along with the smallest rotation that brings direction a onto direction b
 export const carry = (v, a, b) => v.clone().applyQuaternion(_q.setFromUnitVectors(a, b));
@@ -302,7 +303,7 @@ export class Anatomy {
       o.kflex = acosD(d.dot(sd));
       o.khinge = o.kflex > 20 ? acosD(perp(sd, d).dot(at.clone().negate())) : 0;
       const kr = o.kflex / D;
-      const refS = perp(at.clone().multiplyScalar(Math.cos(kr)).addScaledVector(d, Math.sin(kr)), sd);
+      const refS = perp(at.clone().multiplyScalar(Same.cos(kr)).addScaledVector(d, Same.sin(kr)), sd);
       const medS = perp(th.r.clone().multiplyScalar(-s), sd);
       const as = perp(sh.f, sd);
       o.krot = this.twist(as, refS, medS); // + = internal rotation of the shin
@@ -340,15 +341,15 @@ export class Anatomy {
     o.ehinge = o.eflex > 20 ? acosD(perp(a, h).dot(ab)) : 0;
     // Forearm: the thumb reference turns with the flexion of the elbow (hinge)
     const fr = o.eflex / D;
-    const thumbRef = perp(ab.clone().multiplyScalar(Math.cos(fr)).addScaledVector(h, -Math.sin(fr)), a);
+    const thumbRef = perp(ab.clone().multiplyScalar(Same.cos(fr)).addScaledVector(h, -Same.sin(fr)), a);
     const palmRef = new THREE.Vector3().crossVectors(a, thumbRef).multiplyScalar(-s);
     // thumb side perpendicular to the fingers; the "forearm rotation" is the direction in the plane (thumb side, fingers) that
     // is perpendicular to the forearm (exactly the reverse order of handWithin: first rotate, then wrist)
     const T0 = perp(thumb, fingers), th = T0.clone().multiplyScalar(fingers.dot(a)).addScaledVector(fingers, -T0.dot(a)).normalize();
     o.pro = this.twist(th, thumbRef, palmRef);
     const p = o.pro / D;
-    const thumbRot = thumbRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(palmRef, Math.sin(p));
-    const palmRot = palmRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(thumbRef, -Math.sin(p));
+    const thumbRot = thumbRef.clone().multiplyScalar(Same.cos(p)).addScaledVector(palmRef, Same.sin(p));
+    const palmRot = palmRef.clone().multiplyScalar(Same.cos(p)).addScaledVector(thumbRef, -Same.sin(p));
     o.wflex = atan2D(fingers.dot(palmRot), fingers.dot(a));  // + = palm side (flexion)
     o.wdev = atan2D(fingers.dot(thumbRot), fingers.dot(a));  // + = thumb side (radial)
     return o;
@@ -375,8 +376,8 @@ export class Anatomy {
     const R = this.range('arm', {}); // forearm/wrist: not coupled
     const pro = cont(this.twist(th, thumbRef, palmRef), z.pro + R.pro[0], z.pro + R.pro[1], pv.pro != null ? pv.pro + z.pro : null);
     const p = pro / D;
-    const thumbRot = thumbRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(palmRef, Math.sin(p));
-    const palmRot = palmRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(thumbRef, -Math.sin(p));
+    const thumbRot = thumbRef.clone().multiplyScalar(Same.cos(p)).addScaledVector(palmRef, Same.sin(p));
+    const palmRot = palmRef.clone().multiplyScalar(Same.cos(p)).addScaledVector(thumbRef, -Same.sin(p));
     const fa = F.dot(a);
     const wflex = cont(atan2D(F.dot(palmRot), fa), z.wflex + R.wflex[0], z.wflex + R.wflex[1], pv.wflex != null ? pv.wflex + z.wflex : null);
     const wdev = cont(atan2D(F.dot(thumbRot), fa), z.wdev + R.wdev[0], z.wdev + R.wdev[1], pv.wdev != null ? pv.wdev + z.wdev : null);
@@ -387,9 +388,9 @@ export class Anatomy {
   // Also used to go from one hold to the other in joint space while reaching (step 5).
   handFrom(a, thumbRef, palmRef, z, pro, wflex, wdev) {
     const p = (pro + z.pro) / D;
-    const thumbRot = thumbRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(palmRef, Math.sin(p));
-    const palmRot = palmRef.clone().multiplyScalar(Math.cos(p)).addScaledVector(thumbRef, -Math.sin(p));
-    const fingers = a.clone().addScaledVector(palmRot, Math.tan((wflex + z.wflex) / D)).addScaledVector(thumbRot, Math.tan((wdev + z.wdev) / D)).normalize();
+    const thumbRot = thumbRef.clone().multiplyScalar(Same.cos(p)).addScaledVector(palmRef, Same.sin(p));
+    const palmRot = palmRef.clone().multiplyScalar(Same.cos(p)).addScaledVector(thumbRef, -Same.sin(p));
+    const fingers = a.clone().addScaledVector(palmRot, Same.tan((wflex + z.wflex) / D)).addScaledVector(thumbRot, Same.tan((wdev + z.wdev) / D)).normalize();
     return { pro, wflex, wdev, fingers, thumb: perp(thumbRot, fingers) };
   }
 

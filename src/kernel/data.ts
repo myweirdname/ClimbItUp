@@ -11,7 +11,7 @@ export const CORE = 186, DENT = 196, DUO = 202, FIST = 214, FREE_FOOT = 250; // 
 
 // ---- the body (BD) and its lists ----
 export const BD = memory.data(8 * 176);
-export const LEN = 0, FOOTLEN = 8, MALE = 9, MASS = 10, REST = 11, ZERO = 17, SEG = 33, TSH = 42, THIP = 48, THEAD = 54, TNECK = 57, TCHEST = 60, TL0 = 63, THICK = 66, STRONG = 78, NECKMAX = 100, CURVE = 104, LEVA = 128, HEADPART = 147, NSHAPE = 148, NHULL = 149, NSKIN = 150, NLINK = 151, KNEES = 152, NPOINT = 154, NFRONT = 155, HASNECK = 156, PITCH = 157, NSEG = 159;
+export const LEN = 0, FOOTLEN = 8, MALE = 9, MASS = 10, REST = 11, ZERO = 17, SEG = 33, TSH = 42, THIP = 48, THEAD = 54, TNECK = 57, TCHEST = 60, TL0 = 63, THICK = 66, STRONG = 78, NECKMAX = 100, CURVE = 104, LEVA = 128, HEADPART = 147, NSHAPE = 148, NHULL = 149, NSKIN = 150, NLINK = 151, KNEES = 152, NPOINT = 154, NFRONT = 155, HASNECK = 156, PITCH = 157, NSEG = 159, TURN_STRONG = 160;
 export const BSHAPE = memory.data(8 * 6 * 16), BHULL = memory.data(8 * 18 * 48), BSKIN = memory.data(8 * 2 * 64), BLINK = memory.data(8 * 2 * 96), BPOINT = memory.data(8 * 3 * 256), BFRONT = memory.data(8 * 2 * 32);
 @inline export function bd(i: i32): f64 { return g(BD, i); }
 @inline export function bdv(i: i32): V3 { return v3(BD + (<usize>i << 3)); }
@@ -19,7 +19,7 @@ export const BSHAPE = memory.data(8 * 6 * 16), BHULL = memory.data(8 * 18 * 48),
 // ---- the problem (PB): one situation with its frame, holds, typical steps ----
 export const PB = memory.data(8 * 224);
 export const N_ = 0, LEANAT = 1, HASNECKCOST = 2, FLOOR = 3, WALL = 4, LOOK = 6, LOOKTO = 10, MIX = 14, HOOKED = 15, DUOS = 17, FO = 20, FU = 23, FV = 26, FN = 29, SCALE = 32, LIMB = 56, SLOTS = 184, WEIGHT = 190, NOB = 191, STAND = 192, CARRY = 198, NEXT = 199, HASDEPTH = 203, BARE = 204, LEANV = 205, CARRIES = 206; // STAND: per foot [stands, turn, play] · NEXT: limb, place · BARE: the feet look for room at the wall itself · LEANV: place of the turn of the hands in the numbers · CARRIES: the one or two limbs that carry (CARRY = 1)
-export const L_ON = 0, L_LOOSE = 1, L_FREE = 2, L_ROOM = 3, L_LEAN = 4, L_NK = 5, L_NI = 6, L_SPARE = 7, L_P = 8, L_SIDE = 11, L_UP = 14, L_OUT = 17, L_WRIST = 20; // per limb (32 numbers); NaN = not there
+export const L_ON = 0, L_LOOSE = 1, L_FREE = 2, L_ROOM = 3, L_LEAN = 4, L_NK = 5, L_NI = 6, L_SPARE = 7, L_P = 8, L_SIDE = 11, L_UP = 14, L_OUT = 17, L_WRIST = 20, L_SOLE = 23; // per limb (32 numbers); NaN = not there · SOLE: a foot in the air, how far it is from the first hold in SOLE_ON to the second (0..1)
 export const OB = memory.data(8 * 6 * 4096); // holds against which the body is checked: place, radius, whose (bits)
 @inline export function pb(i: i32): f64 { return g(PB, i); }
 @inline export function pbv(i: i32): V3 { return v3(PB + (<usize>i << 3)); }

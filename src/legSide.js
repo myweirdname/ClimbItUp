@@ -7,11 +7,12 @@
 // integral of the two chains, as Ho & Komura use it for limbs that are tangled ("Character motion synthesis by topology coordinates", Computer Graphics Forum 28, 2009). It changes gradually while the
 // legs move round each other, and jumps by a whole turn at the moment that one goes through the other. So on the straight way between two poses a step of more than HALF a turn means:
 // through the leg (fastMove.js crosses). The difference of the two windings alone does not tell. Straight pieces: the solid angle in closed form (Klenin & Langowski 2000, Biopolymers 54, method 1a).
+import * as Same from './sameMath.js';
 import { sub, dot } from './body/mass.js';
 
 export const HALF = 0.5;
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((x) => x / l); };
-const asin = (x) => Math.asin(Math.max(-1, Math.min(1, x)));
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = (a) => { const l = Same.size(a) || 1; return a.map((x) => x / l); };
+const asin = (x) => Same.asin(Math.max(-1, Math.min(1, x)));
 function pieces(a, b, c, d) {
   const ac = sub(c, a), ad = sub(d, a), bc = sub(c, b), bd = sub(d, b), n = [cross(ac, ad), cross(ad, bd), cross(bd, bc), cross(bc, ac)].map(unit);
   return (asin(dot(n[0], n[1])) + asin(dot(n[1], n[2])) + asin(dot(n[2], n[3])) + asin(dot(n[3], n[0]))) / (4 * Math.PI) * Math.sign(dot(cross(sub(d, c), sub(b, a)), ac));

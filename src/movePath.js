@@ -19,6 +19,7 @@
 //   holds). 'on' / 'off': the numbers of the free leg (FREE LEG in stancePose.js), next to those of the foot on its hold: in the air the leg turns from the one to the other.
 // ITS OWN HOLDS: a foot may never be deeper in the hold it leaves or goes to than when it stands on it (OWN_PLAY more): so it comes from above or from outside. (A hand closes round its hold.)
 // EXTRA LIMIT (only here, not in the stance cost): the loose hand / foot against other holds. The body against itself is in the stance cost (selfLimits in stancePose.js).
+import * as Same from './sameMath.js';
 import { deepest, depthSlope, DEEP, addAlong } from './poseSlopes.js';
 import { makeProblem, SCALE, handScale, fistDepth, duoOf } from './stanceCost.js';
 import { depthOf, cone, footAt, legSlots, HAND_AT } from './stancePose.js';
@@ -50,7 +51,7 @@ const smooth = (x) => x * x * x * (10 - 15 * x + 6 * x * x); // minimum jerk (Fl
 export const OPENED = 0.2;     // part of the reach after which the hand is open: about 0.1 s of 0.47 s [assumption]
 export const CLOSING = 2 / 3;  // part of the reach from which it closes again (Jeannerod 1984) [assumption, see poseRig.js]
 export const openAt = (u) => (u <= 0 || u >= 1 ? 0 : u < OPENED ? smooth(u / OPENED) : u > CLOSING ? smooth((1 - u) / (1 - CLOSING)) : 1); // how open the hand is, 0 = as on its hold
-export const progress = (u) => smooth(Math.pow(Math.max(0, Math.min(1, u)), PEAK));
+export const progress = (u) => smooth(Same.pow(Math.max(0, Math.min(1, u)), PEAK));
 const mean = (a) => mul(a.reduce(add), 1 / a.length);
 const handsOf = (S) => ['lh', 'rh'].filter((n) => S.limbs[n]).map((n) => S.limbs[n].p);
 
@@ -79,7 +80,7 @@ export function limbAt(move, u) {
   // Without it only a swing of 7-8 cm outward kept the fist out of the wall in the last tenth of the reach, for less than 1.5 mm: no hand came on a crimp.
   const wait = kind === 'h' ? openAt(u) * (move.spare[0] * (1 - w) + move.spare[1] * w) : 0;
   const lift = mul(out, 4 * w * (1 - w) * ARC[kind] + wait), at = (k) => add(lerp(a[k], b[k], w), lift);
-  return { type: w < 0.5 ? a.type : b.type, p: at('p'), ...(kind === 'h' ? { wrist: at('wrist') } : {}), side, up, out, ...lean, ...(kind === 'h' ? { spare: (1 - openAt(u)) * move.spare[u < (OPENED + CLOSING) / 2 ? 0 : 1] } : {}), loose: true, nudge: [4 * w * (1 - w), 17] };
+  return { type: w < 0.5 ? a.type : b.type, p: at('p'), ...(kind === 'h' ? { wrist: at('wrist') } : {}), side, up, out, ...lean, ...(kind === 'h' ? { spare: (1 - openAt(u)) * move.spare[u < (OPENED + CLOSING) / 2 ? 0 : 1] } : {}), loose: true, nudge: [4 * w * (1 - w), 17], ...(kind === 'f' ? { sole: { on: [a, b], way: w } } : {}) };
 }
 // The problem (stanceCost.js) at a place of the path. The head turns from the hands to the goal before letting go, and back after grabbing
 export function problemAt(move, phase, u) {
@@ -168,7 +169,7 @@ export function fitStance(pb, v) {
 
 // ---- time ----
 export const LIMBS = ['lh', 'rh', 'lf', 'rf'], flexOf = (P, n) => (n[1] === 'h' ? P.ang[n]?.eflex : P.ang[n]?.kflex) ?? 0; // degrees
-export const turnOf = (A, B) => { let tr = 0; for (const k of ['r', 'u', 'f']) tr += dot(A[k], B[k]); return Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / D; };
+export const turnOf = (A, B) => { let tr = 0; for (const k of ['r', 'u', 'f']) tr += dot(A[k], B[k]); return Same.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / D; };
 export function stepTime(p, q, air = 0, rate = RATE) { // seconds from pose p to pose q; air = part of the reach between them
   let limb = 0, back = 0; for (let i = 6; i < 9; i++) back = Math.max(back, Math.abs(p.w[i] - q.w[i]) / D); for (let i = 9; i < (p.leg ? LEAN_AT : 17); i++) limb = Math.max(limb, Math.abs(p.w[i] - q.w[i]) / D);
   if (p.lean) for (let i = LEAN_AT; i < LEAN_AT + 2; i++) limb = Math.max(limb, Math.abs(p.w[i] - q.w[i]) * p.lean / D); // (the hands on their holds)
@@ -178,7 +179,7 @@ export function stepTime(p, q, air = 0, rate = RATE) { // seconds from pose p to
 
 // ---- the curve ----
 export const nearTurns = (a, b) => b.map((x, i) => (i === 3 || (i >= 9 && i <= 14) ? x - TAU * Math.round((x - a[i]) / TAU) : x)); // the same yaw of the pelvis / swivel / foot turn, at most half a turn from a
-const stepOf = (a, b, scale = SCALE) => { let t = 0; for (let i = 0; i < scale.length; i++) t += ((a[i] - b[i]) / scale[i]) ** 2; return Math.sqrt(t / 17); };
+const stepOf = (a, b, scale = SCALE) => { let t = 0; for (let i = 0; i < scale.length; i++) t += Same.sq((a[i] - b[i]) / scale[i]); return Math.sqrt(t / 17); };
 // The four stances (17 numbers) with the numbers of the path. What does nothing in a phase (the foot on the hold while the leg hangs free, and the other way round) stays as it is next to it
 export function widen(move, S) {
   if (S.A.length === move.n) return S; const W = spread(move, S);
@@ -319,7 +320,7 @@ const U_STEP = 0.15, U_GRID = 200; // part of the reach that counts as one typic
 export function connect(move, phase, from, to, { seed = 1, tries = 20000, reach = 0.35, fine = 0.05 } = {}) {
   const air = phase === 1, N = move.n, W = move.scale, rng = makeRng(seed), pb = problemAt(move, phase, 0.5), why = new Map(); to = nearTurns(from, to);
   if (air) { from = [...from, 0]; to = [...to, 1]; }
-  const stepOf = (a, b) => { let t = air ? ((a[N] - b[N]) / U_STEP) ** 2 : 0; for (let i = 0; i < N; i++) t += ((a[i] - b[i]) / W[i]) ** 2; return Math.sqrt(t / 17); };
+  const stepOf = (a, b) => { let t = air ? Same.sq((a[N] - b[N]) / U_STEP) : 0; for (let i = 0; i < N; i++) t += Same.sq((a[i] - b[i]) / W[i]); return Math.sqrt(t / 17); };
   const fits = (q) => { const v = q.slice(0, N), e = evalFrame(move, phase, air ? Math.round(Math.max(0, Math.min(1, q[N])) * U_GRID) / U_GRID : 0.5, v); if (e.cost < 300) return true; let k = 'equilibrium', x = 0; for (const [q, y] of e.limits) if (y > x) { x = y; k = q; } why.set(k, (why.get(k) || 0) + 1); return false; };
   const mix = (p, q, t) => p.map((x, i) => x + (q[i] - x) * t);
   const free = (p, q) => { const n = Math.max(1, Math.ceil(stepOf(p, q) / fine)); for (let k = 1; k <= n; k++) if (!fits(mix(p, q, k / n))) return false; return true; };
@@ -354,8 +355,8 @@ export function timed(E, room = null) { // the same for frames that are evaluate
   const need = [0]; for (let i = 1; i < n; i++) need.push(E[i].phase === 1 && E[i - 1].phase !== 1 || E[i].phase === 2 && E[i - 1].phase === 1 ? 0 : Math.max(stepTime(E[i - 1], E[i], E[i].phase === 1 ? (E.uneven ? E[i].u - E[i - 1].u : 1 / air) : paceOf(room, E[i - 1], E[i])), turnOf(E[i - 1].P.skull, E[i].P.skull) / HEAD_RATE)); // (the turn of the head only here, not in the search: the body may stand almost still while the eyes go to the next hold)
   // rate r = part of the full speed: r² changes by at most 2 · Δτ / RUN_UP over a piece that lasts Δτ at full speed
   const r = new Array(n).fill(1); r[0] = r[n - 1] = 0;
-  for (let i = 1; i < n; i++) r[i] = Math.min(r[i], Math.sqrt(r[i - 1] ** 2 + 2 * need[i] / RUN_UP));
-  for (let i = n - 2; i >= 0; i--) r[i] = Math.min(r[i], Math.sqrt(r[i + 1] ** 2 + 2 * need[i + 1] / RUN_UP));
+  for (let i = 1; i < n; i++) r[i] = Math.min(r[i], Math.sqrt(Same.sq(r[i - 1]) + 2 * need[i] / RUN_UP));
+  for (let i = n - 2; i >= 0; i--) r[i] = Math.min(r[i], Math.sqrt(Same.sq(r[i + 1]) + 2 * need[i + 1] / RUN_UP));
   let t = 0; E[0].t = 0; for (let i = 1; i < n; i++) E[i].t = t += need[i] ? 2 * need[i] / (r[i] + r[i - 1]) : 0;
   return E;
 }

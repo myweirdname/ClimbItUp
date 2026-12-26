@@ -15,11 +15,13 @@
 // 'fast': job = { kind, limb, before, after, A, passive } → { ok, why, blocked, C, spans, more, S: { A, R, G, B }, frames, time, … }: a whole move from the stance A she is in (fastMove.js).
 //   lead: its plan computes much itself, so it runs in a worker of its own (planWorker.js)
 // 'path': job = { kind, limb, before, after, A, R, G, B, passive } → what pathPlanner.js gives. before / after = situations R and G of moveSituations (situation.js)
+import * as Same from './sameMath.js';
 import { makeProblem, COST_VERSION } from './stanceCost.js';
 import * as Search from './stanceSearch.js';
 import { makeMove } from './movePath.js';
 import * as Paths from './pathPlanner.js';
 import { fastMove, doTask as fastTask } from './fastMove.js';
+import { guessStances, NET_MARK } from './poseNet.js';
 
 // The search is only known through its task list: searchPlan(problem, { seed }) is a generator that yields lists of tasks and returns the result of search();
 // searchTask(problem, t) does one of them. A version of stanceSearch.js without a task list also works: then one whole search is one task.
@@ -42,7 +44,7 @@ async function searchOnce(pb, seed, run) {
 const summary = (pb, r) => ({ ok: r.ok, cost: r.cost, v: Array.from(r.v), blocked: r.blocked, evals: r.evals, trust: r.trust ?? null, runs: r.runs.map(({ ok, cost, v, root }) => ({ ok: !!ok, cost, v: Array.from(v), root })), all: !r.ok ? [] : different(pb, [r, ...(r.second ? [r.second] : []), ...r.runs.filter((q) => q.ok)]) });
 function different(pb, list, within = NEAR) { // cheapest first, each really different from the ones before it
   const s = list.slice().sort((a, b) => a.cost - b.cost), out = [];
-  for (const q of s) { if (q.cost > s[0].cost * (1 + within)) break; if (out.every((p) => Math.hypot(...p.v.map((x, i) => (x - q.v[i]) / pb.scale[i])) > APART)) out.push({ v: Array.from(q.v), cost: q.cost }); }
+  for (const q of s) { if (q.cost > s[0].cost * (1 + within)) break; if (out.every((p) => Same.size(p.v.map((x, i) => (x - q.v[i]) / pb.scale[i])) > APART)) out.push({ v: Array.from(q.v), cost: q.cost }); }
   return out;
 }
 
@@ -101,14 +103,26 @@ const first = {
     return { ok: seen[k].ok && seen[k].can, v: list[k].v, cost: list[k].cost, can: seen[k].can, blocked: [], tooWeak: seen[k].tooWeak, ...base };
   },
 };
+async function fastOnce(job, move, run, note, hints) {
+  const r = await fastMove(move, Array.from(job.A), run, { log: (stage) => note({ stage }), hints }), { level, mark } = r; if (!r.ok) return { ok: false, why: r.why, blocked: [...new Set((r.blocked || []).flatMap(([, list]) => list || []))], level, mark };
+  const { C, spans, S, J, canB, costB, bestB, weak, seconds } = r, t = await Paths.finish(move, { C, spans }, run, { seen: r.seen, jump: true });
+  return { ok: !t.wrong, why: t.wrong ? 'path' : null, C, spans, more: t.more, S, J, frames: Paths.FRAMES, time: t.time, wrong: t.wrong, worst: t.worst, jump: t.jump, jumpAt: t.jumpAt, level, mark, canB, costB, bestB, weak, seconds };
+}
+const ONCE = new Set(['down', 'jump', 'start', 'warm', 'sided', 'crosses', 'guess', 'more', 'full']); // (the large tasks; the answer of a task only depends on the task)
+function remember(run) { // the same run, but a task that was asked before is not computed again
+  const known = new Map(), key = (t) => (ONCE.has(t.do) ? JSON.stringify(t) : null);
+  return Object.assign(async (list) => {
+    const keys = list.map(key), old = keys.map((k) => known.has(k)), fresh = list.filter((_, i) => !old[i]), out = fresh.length ? await run(fresh) : []; let n = 0;
+    return keys.map((k, i) => { if (old[i]) return structuredClone(known.get(k)); const r = out[n++]; if (k) known.set(k, structuredClone(r)); return r; });
+  }, { workers: run.workers });
+}
 const fast = {
-  version: `${COST_VERSION}+fast-7`, lead: true,
+  version: `${COST_VERSION}+fast-8${NET_MARK}`, lead: true,
   open: path.open,
   task: (move, t) => (t.do === 'finish' ? Paths.task(move, t) : fastTask(move, t)),
-  async plan(job, move, run, note = () => {}) {
-    const r = await fastMove(move, Array.from(job.A), run, { log: (stage) => note({ stage }) }), { level, mark } = r; if (!r.ok) return { ok: false, why: r.why, blocked: [...new Set((r.blocked || []).flatMap(([, list]) => list || []))], level, mark };
-    const { C, spans, S, J, canB, costB, bestB, weak, seconds } = r, t = await Paths.finish(move, { C, spans }, run, { seen: r.seen, jump: true });
-    return { ok: !t.wrong, why: t.wrong ? 'path' : null, C, spans, more: t.more, S, J, frames: Paths.FRAMES, time: t.time, wrong: t.wrong, worst: t.worst, jump: t.jump, jumpAt: t.jumpAt, level, mark, canB, costB, bestB, weak, seconds };
+  async plan(job, move, run, note = () => {}) { // (a guess of the net never costs a move: what fails with the guesses is worked out again without them, and that answer counts)
+    const hints = guessStances(move, job.A); if (!hints.length) return fastOnce(job, move, run, note, []);
+    const twice = remember(run), a = await fastOnce(job, move, twice, note, hints); return a.ok || a.why === 'length' ? a : fastOnce(job, move, twice, note, []);
   },
 };
 

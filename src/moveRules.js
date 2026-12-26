@@ -16,6 +16,7 @@
 //   3. the body (the stance service): a stance to let go from (R), one that has just grabbed (G) and one to stay in afterwards (B). "Yes" at the first stance
 //      that is found, "no" only after the whole search
 //   After a "no" of 2 or 3: the same with one foot off the wall first, the lowest foot first, never a hand.
+import * as Same from './sameMath.js';
 import { makeSituation, moveSituations, pathSituations } from './situation.js';
 import { stancePose, GRIP_AT } from './stancePose.js';
 import { SHOE } from './thickness.js';
@@ -59,7 +60,7 @@ const RADII = new WeakMap();
 export function reachRadii(body) {
   let R = RADII.get(body);
   if (R) return R;
-  const far = (a) => Math.hypot(...a);
+  const far = (a) => Same.size(a);
   const frame = { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] };
   // the farthest a shoulder gets from the hip bone, over all bends of the spine: with the same code that builds the stances
   let shoulder = 0;
@@ -73,7 +74,7 @@ export function reachRadii(body) {
   const hip = Math.max(far(body.torso.hip.l), far(body.torso.hip.r));
   const arm = Math.max(...Object.values(body.arm).map(([a, b]) => a + b)), leg = Math.max(...Object.values(body.leg).map(([a, b]) => a + b));
   // the shoe may stand on the hold with another point than the ball of the foot (stancePose.js SHOE)
-  const shoe = SHOE[body.key] ? Math.max(...SHOE[body.key].front.map(([x, y]) => Math.hypot(x, y))) : 0;
+  const shoe = SHOE[body.key] ? Math.max(...SHOE[body.key].front.map(([x, y]) => Same.hypot(x, y))) : 0;
   R = { hand: shoulder + arm + MARGIN, foot: hip + leg + body.foot + shoe + MARGIN }; // hand: wrist · foot: contact point
   RADII.set(body, R);
   return R;
@@ -90,7 +91,7 @@ export function inReach(balls, low = -Infinity) {
   for (let i = 0; i < n; i++) {
     const a = balls[i];
     if (a.c[1] + a.r < low) return false;
-    for (let j = 0; j < i; j++) { const b = balls[j]; if (Math.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1], a.c[2] - b.c[2]) > a.r + b.r) return false; }
+    for (let j = 0; j < i; j++) { const b = balls[j]; if (Same.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1], a.c[2] - b.c[2]) > a.r + b.r) return false; }
   }
   const o = balls[0].c, c = balls.map((b) => [b.c[0] - o[0], b.c[1] - o[1], b.c[2] - o[2]]), r2 = balls.map((b) => b.r * b.r), d = low - o[1]; // (relative: small numbers)
   const w = new Array(n).fill(1 / n), m = [0, 0, 0], f = new Array(n);
@@ -99,7 +100,7 @@ export function inReach(balls, low = -Infinity) {
     const y = Math.max(m[1], d);
     let far = -1, deep = -1, inside = true, g = 0;
     for (let i = 0; i < n; i++) {
-      f[i] = (m[0] - c[i][0]) ** 2 + (y - c[i][1]) ** 2 + (m[2] - c[i][2]) ** 2 - r2[i];
+      f[i] = Same.sq(m[0] - c[i][0]) + Same.sq(y - c[i][1]) + Same.sq(m[2] - c[i][2]) - r2[i];
       g += w[i] * f[i];
       if (f[i] > 2 * balls[i].r * IN) inside = false;
       if (far < 0 || f[i] > f[far]) far = i;
@@ -125,7 +126,7 @@ export function inReach(balls, low = -Infinity) {
   return true; // not decided (the balls only just touch): the body decides
 }
 // How far the wrist can be from its place with the hand along the wall, on a hold about which the hand can turn (m)
-export const wristPlay = (c) => 2 * Math.hypot(...GRIP_AT) * Math.sin((c.lean || 0) / 2);
+export const wristPlay = (c) => 2 * Same.size(GRIP_AT) * Same.sin((c.lean || 0) / 2);
 // The length rule for a situation: all its limbs from one place of the hip bone
 export function lengthOk(situation) {
   const R = reachRadii(situation.body);

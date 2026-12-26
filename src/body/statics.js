@@ -19,6 +19,7 @@
 // Use: statics(body, P, contacts, opts) – P as in mass.js, contacts = [{ limb: 'lh'|'rh'|'lf'|'rf', p, n, t1?, mu, fmax? (N, the cap), fref? (N, the measure in the cost; default = fmax) }],
 // opts = { strength (strengthOf(body)), g: [0, −9.81, 0], eps }. Result: { ok, f, tau, util, effort, parts, share, ... } or
 // { ok: false, why }.
+import * as Same from '../sameMath.js';
 import { v3, add, sub, mul, dot, cross, len, norm, lerp, segmentsOf } from './mass.js';
 import { strengthOf, G as G0 } from './strength.js';
 
@@ -36,7 +37,7 @@ export function qp(g, eq, iq, { tol = 1e-9, maxIter = 1000 } = {}) {
   for (const c of eq) cons.push({ a: c.a, b: c.b, eq: true });
   for (const c of iq) cons.push({ a: c.a, b: c.b, eq: false });
   for (const c of cons) { // unit rows: one tolerance for all
-    const l = Math.hypot(...c.a);
+    const l = Same.size(c.a);
     if (l < 1e-14) { c.zero = true; continue; }
     c.a = c.a.map((v) => v / l); c.b /= l;
   }
@@ -199,7 +200,8 @@ function jointsOf(P, seg) {
       { name: 'flex', dir: kax, pos: ['knee', 'flex'], neg: ['knee', 'ext'] }] });
     const aax = hingeAxis(sub(toe, an), sub(an, kn), kax);
     J.push({ name: `${n}.ankle`, at: an, segs: limbSegs(n, ['foot']), limbs: [n], hinge: true, axes: [
-      { name: 'plantar', dir: aax, pos: ['ankle', 'plantar'], neg: ['ankle', 'dorsi'] }] });
+      { name: 'plantar', dir: aax, pos: ['ankle', 'plantar'], neg: ['ankle', 'dorsi'] },
+      { name: 'turn', dir: mul(norm(sub(an, kn)), sd), pos: ['ankle', 'turn'], neg: ['ankle', 'turn'] }] });
   }
   return J;
 }
@@ -282,7 +284,7 @@ export function statics(body, P, contacts, { strength = strengthOf(body), g = [0
   C.forEach((c, i) => {
     const fi = [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
     f[c.limb] = mul(fi, W);
-    if (c.hand && c.fmax) handCost += dot(fi, fi) / ((c.fref ?? c.fmax) / W) ** 2;
+    if (c.hand && c.fmax) handCost += dot(fi, fi) / Same.sq((c.fref ?? c.fmax) / W);
     if (c.hand) handUp += dot(fi, up); else footUp += dot(fi, up);
   });
   axes.forEach((ax, q) => {

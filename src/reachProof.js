@@ -9,6 +9,7 @@
 // system, so the proof is checked by itself; how the weights were found (barrier method, same book ch. 11) does not matter. A lower bound on a distance is −q: allowed as long as the sum stays convex (positive definite matrix).
 // A hand on a cut-in hold of an overhang can turn about its edge: the arc of its wrist is divided in pieces, and every piece has to be impossible.
 // Collisions, angles and balance are left out: they can only make less possible. So no feasible move is refused.
+import * as Same from './sameMath.js';
 import { stancePose, GRIP_AT } from './stancePose.js';
 import { SHOE } from './thickness.js';
 const D = Math.PI / 180, SPINE = { flex: [-45, 75], lat: [-45, 45], rot: [-50, 50] }, STEP = 5, SPARE = 0.01, DEPTH = 6; // the ranges and the spare of 1 cm on top of what the sampling misses: as the length rule of moveRules.js [assumption there]
@@ -17,20 +18,20 @@ export function torsoRange(body) { // smallest and largest distance between the 
   const { torso, sex } = body, key = JSON.stringify([torso, sex]); let R = RANGE.get(key); if (R) return R; R = new Map(); const frame = { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] };
   for (let a = SPINE.flex[0]; a <= SPINE.flex[1]; a += STEP) for (let b = SPINE.lat[0]; b <= SPINE.lat[1]; b += STEP) for (let c = SPINE.rot[0]; c <= SPINE.rot[1]; c += STEP) {
     const P = stancePose({ body, frame, limbs: {} }, [0, 0, 0.3, 0, 0, 0, a * D, b * D, c * D, 0, 0, 0, 0, 0, 0, 0, 0]), at = [P.X, P.hip.lf, P.hip.rf, P.sh.lh, P.sh.rh];
-    for (let i = 0; i < 5; i++) for (let j = 0; j < i; j++) { const d = Math.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1], at[i][2] - at[j][2]), k = `${j}-${i}`, r = R.get(k); if (!r) R.set(k, [d, d]); else { r[0] = Math.min(r[0], d); r[1] = Math.max(r[1], d); } }
+    for (let i = 0; i < 5; i++) for (let j = 0; j < i; j++) { const d = Same.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1], at[i][2] - at[j][2]), k = `${j}-${i}`, r = R.get(k); if (!r) R.set(k, [d, d]); else { r[0] = Math.min(r[0], d); r[1] = Math.max(r[1], d); } }
   }
   for (const r of R.values()) { const s = r[1] - r[0] > 1e-6 ? SPARE : 1e-6; r[0] = Math.max(0, r[0] - s); r[1] += s; } RANGE.set(key, R); return R;
 }
-export const limbReach = (body, n) => (n[1] === 'h' ? body.arm[n][0] + body.arm[n][1] : body.leg[n][0] + body.leg[n][1] + body.foot + (SHOE[body.key] ? Math.max(...SHOE[body.key].front.map(([x, y]) => Math.hypot(x, y))) : 0)) + 1e-4;
+export const limbReach = (body, n) => (n[1] === 'h' ? body.arm[n][0] + body.arm[n][1] : body.leg[n][0] + body.leg[n][1] + body.foot + (SHOE[body.key] ? Math.max(...SHOE[body.key].front.map(([x, y]) => Same.hypot(x, y))) : 0)) + 1e-4;
 // A hand on a cut-in hold of an overhang turns about the edge (stancePose.js HAND) and its wrist goes along on an arc: one piece of it = a ball round its middle that holds the whole piece
 function piece(L, a, b) {
-  const t = L.lean * (a + b) / 2, c = Math.cos(t), s = Math.sin(t), up = L.up.map((x, k) => x * c - L.out[k] * s), out = L.out.map((x, k) => x * c + L.up[k] * s);
-  return { c: L.p.map((x, k) => x - up[k] * GRIP_AT[0] + out[k] * GRIP_AT[1]), more: 2 * Math.hypot(...GRIP_AT) * Math.sin(L.lean * (b - a) / 4) };
+  const t = L.lean * (a + b) / 2, c = Same.cos(t), s = Same.sin(t), up = L.up.map((x, k) => x * c - L.out[k] * s), out = L.out.map((x, k) => x * c + L.up[k] * s);
+  return { c: L.p.map((x, k) => x - up[k] * GRIP_AT[0] + out[k] * GRIP_AT[1]), more: 2 * Same.size(GRIP_AT) * Same.sin(L.lean * (b - a) / 4) };
 }
 // conditions q(x) = xᵀAx − 2 b·x + c ≤ 0 with A 5×5 (the same for the three directions), b 5×3
 function conditions({ body, limbs }, arcs = {}) {
   const Q = [], ends = P5.slice(1).filter((n) => limbs[n]).map((n) => ({ n, i: P5.indexOf(n), ...(n[1] === 'h' ? (arcs[n] ? piece(limbs[n], ...arcs[n]) : { c: limbs[n].wrist, more: 0 }) : { c: limbs[n].p, more: 0 }) })), o = ends[0].c;
-  for (const { n, i, c, more } of ends) { const r = limbReach(body, n) + more, p = c.map((x, k) => x - o[k]), A = new Float64Array(25), b = new Float64Array(15); A[6 * i] = 1; for (let k = 0; k < 3; k++) b[3 * i + k] = p[k]; Q.push({ A, b, c: p[0] ** 2 + p[1] ** 2 + p[2] ** 2 - r * r, n }); }
+  for (const { n, i, c, more } of ends) { const r = limbReach(body, n) + more, p = c.map((x, k) => x - o[k]), A = new Float64Array(25), b = new Float64Array(15); A[6 * i] = 1; for (let k = 0; k < 3; k++) b[3 * i + k] = p[k]; Q.push({ A, b, c: Same.sq(p[0]) + Same.sq(p[1]) + Same.sq(p[2]) - r * r, n }); }
   for (const [k, [lo, hi]] of torsoRange(body)) { const [i, j] = k.split('-').map(Number); for (const [s, r] of [[1, hi], [-1, lo]]) { if (!(r > 0)) continue; const A = new Float64Array(25); A[6 * i] = A[6 * j] = s; A[5 * i + j] = A[5 * j + i] = -s; Q.push({ A, b: new Float64Array(15), c: -s * r * r, n: (s > 0 ? '≤' : '≥') + k }); } }
   return Q;
 }
@@ -44,7 +45,7 @@ function lowest(Q, w) {
 function prove(situation, arcs, rounds) { // → { far: proven, g: the best lower bound (m², weights adding up to 1), w, names }
   const Q = conditions(situation, arcs), m = Q.length; if (Q.length < 2) return { far: false, g: -Infinity };
   let w = Float64Array.from(Q, (q) => (q.n[0] === '≥' ? 0.02 : 1)), mu = 0.1, best = -Infinity, bw = null; { const s = w.reduce((a, b) => a + b, 0); w = w.map((x) => x / s); }
-  const value = (v) => { if (v.some((x) => !(x > 0))) return null; const r = lowest(Q, v); if (!r) return null; let s = r.g; for (const x of v) s += mu * Math.log(x); for (let i = 0; i < 5; i++) s += 2 * mu * Math.log(r.L[6 * i]); return { ...r, s }; };
+  const value = (v) => { if (v.some((x) => !(x > 0))) return null; const r = lowest(Q, v); if (!r) return null; let s = r.g; for (const x of v) s += mu * Same.log(x); for (let i = 0; i < 5; i++) s += 2 * mu * Same.log(r.L[6 * i]); return { ...r, s }; };
   let r = value(w); if (!r) return { far: false, g: -Infinity };
   for (let it = 0; it < rounds; it++) {
     if (r.g > best) { best = r.g; bw = w.slice(); } if (best > 1e-6) break;

@@ -14,6 +14,7 @@
 //    The paper has no passive dorsiflexor moment: the end of plantar flexion uses the generic curve below.
 // 2. Everything else (arms, hip sideways and rotation, forearm, wrist, foot turn): no source. [assumption] a share of the
 //    maximum moment of 0.1 at the norm limit of anatomy.js and 0.4 at the extreme limit (size taken from the legs), exponential.
+import * as Same from '../sameMath.js';
 import { K, LAYOUT as L, view, at } from '../kernel.js';
 import { useJoints, useParts, wayOf } from '../kernelData.js';
 import { ROWS } from './flatStatics.js';
@@ -33,12 +34,12 @@ export const SILDER = { // table 4: [β proximal joint, β distal joint (two-joi
 //    pelvis against the lower end of the breastbone; numbers from the review PMC9293810). Measured to 16° flexion, 22° extension, 20° sideways, 24° twist; the same exponential is used
 //    beyond that [assumption], see "Outside the measured range". Check: 61 N·m at 31° flexion, 77 at 33°; Dolan, Mannion & Adams 1994 (149 people) measured 77 N·m in women in full flexion, and
 //    Lee & McGill 2017 a full passive flexion of 31–36°. Measured, so it belongs to the group that carries in 'measured'.
-const fit = (x0, k0, x1, k1) => { const b = Math.log(k1 / k0) / (x1 - x0); return { a: k0 / Math.exp(b * x0), b }; };
+const fit = (x0, k0, x1, k1) => { const b = Same.log(k1 / k0) / (x1 - x0); return { a: k0 / Same.exp(b * x0), b }; };
 export const TRUNK = { flex: fit(2, 0.29, 16, 1.34), ext: fit(2, 0.17, 22, 0.86), lat: fit(2, 0.32, 20, 2.16), rot: fit(2, 0.13, 24, 0.64) };
 export const trunkMoment = (q, x) => (x <= 0 ? 0 : q.a / q.b * (exp(q.b * x) - 1)); // N·m at x degrees
 export const ELBOW_END = 155; // degrees: as far as an elbow closes when somebody else pushes (women of 18-29: 155, 95 % interval 154-157; by themselves 149; Zwerus et al. 2017, 57 women). A hard limit
 export const AT_NORM = 0.1, AT_EXTREME = 0.4; // [assumption] shares of the maximum moment
-const exp = (x) => Math.exp(Math.min(12, x)); // [assumption] 12: numeric guard far outside the measured range
+const exp = (x) => Same.exp(Math.min(12, x)); // [assumption] 12: numeric guard far outside the measured range
 
 // OUTSIDE THE MEASURED RANGE the curves above are only drawn on. Each measured curve is therefore split in two (scale.part): 'within' = the curve up to the last measured angle, constant
 // beyond it, and 'beyond' = the rest. The cost lets only 'within' carry; 'beyond' costs, so that an extrapolation never makes a pose cheaper. Last measured angles (degrees):
@@ -54,7 +55,7 @@ export const TRUNK_END = { flex: 16, ext: 22, lat: 20, rot: 24 };
 const ratio = ([p, d]) => d / p;
 export const SILDER_END = { HAM: 80 - 15 * ratio(SILDER.HAM), RF: 15 + 110 * ratio(SILDER.RF), GAS: 20 * ratio(SILDER.GAS), HF: 15, HE: 100, KF: 0, KE: 135, PF: 20 };
 const ROUND = 2; // degrees: the step of McGill's table. Over this distance on both sides of the end the slope goes to 0, so that the moment has no kink for the search [assumption]
-export const upTo = (x, end) => (x <= end - ROUND ? x : x >= end + ROUND ? end : x - (x - end + ROUND) ** 2 / (4 * ROUND));
+export const upTo = (x, end) => (x <= end - ROUND ? x : x >= end + ROUND ? end : x - Same.sq(x - end + ROUND) / (4 * ROUND));
 
 // Sagittal leg moments (N·m) from Silder at hip flexion h, knee flexion k, ankle dorsiflexion q (deg):
 // hip and knee + = flexion, ankle + = plantar flexion. silderWithin: the same with every muscle group stretched no further than it was measured. (Computed in kernel/tissue.ts.)
@@ -63,7 +64,7 @@ export const silderLeg = (h, k, q) => silder(h, k, q, 0), silderWithin = (h, k, 
 
 // [assumption] share of the maximum moment at x degrees into a direction whose norm / extreme limits are p = [norm, extreme].
 // Never cut off at 0 (that gave a jump): both directions of a joint always act, as opposing exponentials, like Silder's for the legs.
-export const genericShare = (x, p) => AT_NORM * Math.pow(AT_EXTREME / AT_NORM, (x - p[0]) / Math.max(1, p[1] - p[0]));
+export const genericShare = (x, p) => AT_NORM * Same.pow(AT_EXTREME / AT_NORM, (x - p[0]) / Math.max(1, p[1] - p[0]));
 
 // Passive moments of a pose with joint angles P.ang (as anatomy.js: lf/rf { flex, abd, rot, kflex, yaw, dorsi },
 // lh/rh { behind, elev, cross, rot, eflex, pro, wflex, wdev }, spine { flex, lat, rot }; degrees). A limb without angles gets none.
