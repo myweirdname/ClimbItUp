@@ -12,6 +12,7 @@ import { measureTorso } from './body/torso.js';
 import { env, gIsDown } from './wallShape.js';
 const ASSETS = new URL('../assets/', import.meta.url).href;
 export const YAW = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+const BEHIND = 15; // cm in the file: everything else she wears comes nearer to her spine than this (measured on ErikaArcher.glb: hood -18 to 14, flap -16 to -6; quiver and arrows -24 to -15.5)
 const gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 // What every character starts with
@@ -21,9 +22,35 @@ export function initCharacter(c, scene, file) {
   c.loading = c.loadCharacter(file).catch((e) => { c.loadError = e.message; console.error(e); });
 }
 
+// Leaves out the quiver with its arrows: loose pieces of the mesh that hang completely behind her back. It stuck in the rock under the roof and in the corners.
+// On the model as it is loaded (T-pose, facing +z), triangles without an index. Pieces = triangles that share a corner.
+export function dropQuiver(model) {
+  model.updateMatrixWorld(true); const v = new THREE.Vector3(); let dropped = 0;
+  model.traverse((o) => {
+    if (!o.isSkinnedMesh || o.geometry.index) return;
+    const g = o.geometry, n = g.attributes.position.count, up = Int32Array.from({ length: n }, (_, i) => i), z = new Float32Array(n), corner = new Map();
+    const root = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+    for (let i = 0; i < n; i++) {
+      o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld); z[i] = v.z; const k = v.toArray().map((x) => x.toFixed(3)).join();
+      if (corner.has(k)) up[root(i)] = root(corner.get(k)); else corner.set(k, i);
+      if (i % 3) up[root(i)] = root(i - 1);
+    }
+    const front = new Float32Array(n).fill(-Infinity); for (let i = 0; i < n; i++) front[root(i)] = Math.max(front[root(i)], z[i]);
+    const keep = []; for (let i = 0; i < n; i++) if (front[root(i)] > -BEHIND) keep.push(i);
+    if (keep.length === n) return; dropped += n - keep.length;
+    for (const [name, a] of Object.entries(g.attributes)) {
+      const size = a.itemSize, { array } = a.data || a, step = a.data?.stride ?? size, at = a.offset || 0, to = new array.constructor(keep.length * size); // (a.data: several attributes in one array)
+      keep.forEach((i, j) => { for (let k = 0; k < size; k++) to[j * size + k] = array[i * step + at + k]; });
+      g.setAttribute(name, new THREE.BufferAttribute(to, size, a.normalized));
+    }
+  });
+  return dropped; // corners of triangles
+}
+
 export const characterMethods = {
   async loadCharacter(file) {
     const character = (await gltfLoader.loadAsync(ASSETS + 'models/' + encodeURIComponent(file))).scene;
+    dropQuiver(character);
     // normalise prefixes ("mixamorig2Hips" → "mixamorigHips")
     character.traverse((o) => {
       o.name = o.name.replace(/^mixamorig\d*:?/, 'mixamorig');
