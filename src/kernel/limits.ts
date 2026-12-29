@@ -2,11 +2,18 @@
 // stanceCost.js; the numbers themselves are in data.ts (filled by kernelData.js), the names in kernelData.js. A new limit = a number I_…, its name there, and a line here.
 //   limits(role, most, only) → how many (LIM_ID: which, LIM_X: by how much, > 0 = broken, in the order of the names in the page), BAD = the sum of what is broken; -1 = certainly more than `most` broken: given up
 //     role 1 = also the reach of the next hold (A') · only = one limb: just what depends on it, -1 = all
-import { g, s, V3, v3, at, dot, cross, sub, atan2, hypot3 } from "./mem";
-import { c01 } from "./tissue"; import { cone, ball, norm, depthOf } from "./geo"; import { twistEnd, rotHi, rotLo, behindHi, crossHi } from "./angles";
+import { g, s, V3, v3, at, dot, cross, sub, atan2, acos, cos, hypot3 } from "./mem";
+import { c01 } from "./tissue"; import { together } from "./lithe"; import { cone, coneTop, ball, norm, depthOf } from "./geo"; import { twistEnd, hipRoom, hipAcross, rotHi, rotLo, behindHi, crossHi } from "./angles";
 import * as W_ from "./wall"; import * as M from "./data"; import { cb, bd, pb, lm, lmv, ps, psv, side, D, BSHAPE, BHULL, BSKIN, BLINK, BPOINT, OB } from "./data";
 import { I_BACK, I_NECK, I_MISS, I_KNEE, I_HIPJ, I_ANKLE, I_SHOE, I_ELBOW, I_SHOULDER, I_HAND, I_BELOW, I_PAST, I_FINGERS, I_OWN, I_SKIN, I_PART } from "./slopes";
-export const I_HEEL = 50, I_KNEEBACK = 104, I_TURNED = 106, I_TOES = 108, I_TWO = 110, I_NEXT = 111, HOLD_ID = 1048576; // HOLD_ID + 4096 · part + hold: a part of the body against a hold
+// A FOOT CANNOT ROLL OVER: the angle between its left-right axis and the hinge of the knee. The angles of the ankle look at the direction ankle – ball and at how far the foot is tilted (asin), and neither knows on
+// which side the sole is: a foot turned 180° about its own length read as straight. The most follows from the ends that are there: shin and ankle turned out as far as they go, and the foot tilted in as far as it goes: 70°
+// with the knee bent 90° or more, 46° with a straight knee (the shin cannot turn then: the same share as 'foot in' and 'foot out')
+@inline export function rollTurn(kf: f64): f64 { return (cb(M.KNEE + 5) * Math.min(1, kf / 90) + cb(M.YAW_OUT + 1)) * D; }
+@inline export function mostRoll(kf: f64): f64 { return acos(cos(rollTurn(kf)) * cos(cb(M.TILT + 1) * D)) / D; }
+// what HEEL measures (the line ankle – ball, seen from the hold) for a sole that lies flat on its hold: the ankle is above the sole. The same in every pose: Erika 37°
+@inline export function flatHeel(f: i32): f64 { const F = M.O_FOOT + 12 * f, a = psv(M.O_END + 3 * (f + 2)), b = psv(M.O_TIP + 3 * (f + 2)), so = psv(F + 6), U = psv(F + 9), x = a.x - b.x, y = a.y - b.y, z = a.z - b.z; return atan2(x * U.x + y * U.y + z * U.z, -(x * so.x + y * so.y + z * so.z)) / D; }
+export const I_HEEL = 50, I_KNEEBACK = 104, I_TURNED = 106, I_TOES = 108, I_TWO = 110, I_NEXT = 111, I_ROLL = 112, I_LITHE = 114, HOLD_ID = 1048576; // HOLD_ID + 4096 · part + hold: a part of the body against a hold
 
 export const LIM_ID = memory.data(4 * 8192), LIM_X = memory.data(8 * 8192), BAD = memory.data(8); let count = 0, bad = 0.0;
 @inline function note(x: f64): void { if (!(x <= 0)) bad += isFinite(x) ? x : 100; }
@@ -48,7 +55,7 @@ function selfLimits(only: i32): void {
   for (let n = 0; n < 2; n++) if (all || only === n) { own(2 * n, REST, C(4 * n), 2, HEADS, heads); own(2 * n + 1, cb(M.DENT), C(4 * n + 2), 2, TORSO, torsos); }
   if (hands) own(4, REST, C(0), 2, C(4), 2);
   for (let n = 2; n < 4; n++) if (all || only === n) { const o = 8 + 6 * (n - 2), k = 6 + 3 * (n - 2); own(k, cb(M.DENT + 1), C(o + 2), 1, MIDDLE, middle); own(k + 1, REST, C(o), 2, TORSO, torsos); memory.copy(C(30), C(o + 3), 64); memory.copy(C(31), C(o), 64); own(k + 2, REST, C(30), 2, HEADS, heads); }
-  if (feet) own(12, cb(M.DENT + 2), C(11), 1, C(17), 1); own(13, REST, C(8), 2, C(14), 2);
+  if (feet) { for (let n = 0; n < 2; n++) { memory.copy(C(34 + 2 * n), C(11 + 6 * n), 64); coneTop(C(35 + 2 * n), psv(M.O_ROOT + 3 * (n + 2)), psv(M.O_MID + 3 * (n + 2)), T0, T1, cb(M.THIGH_TOP), cb(M.THIGH_TOP + 1), cb(M.THIGH_TOP + 2)); } own(12, cb(M.DENT + 2), C(34), 2, C(36), 2); } own(13, REST, C(8), 2, C(14), 2);
   if (feet) own(15, REST, C(8), 2, C(18), 1); own(16, REST, C(14), 2, C(12), 1);
   if (pb(M.DUOS) != 0 && hands) { for (let n = 0; n < 2; n++) cone(C(30 + n), psv(M.O_END + 3 * n), psv(M.O_TIP + 3 * n), cb(M.DUO), cb(M.DUO + 1), 0); own(5, REST, C(30), 1, C(31), 1); }
   if (pb(M.DUOS + 1) != 0 && feet && bd(M.NPOINT) > 0) { shoeCones(C(30), 2); shoeCones(C(32), 3); own(14, REST, C(30), 2, C(32), 2); }
@@ -71,10 +78,10 @@ function ballsAround(trunk: i32): void {
 }
 // ---- joints ----
 function legJoints(n: i32, i: i32): void {
-  const a = PS_ANG(n), flex = g(a, 0), kf = g(a, 3), t = (flex == flex ? flex : 0) / 90, kb = Math.max(0, kf == kf ? kf : 0), abd = g(a, 1), rot = g(a, 2), dor = g(a, 5), H = M.HIP;
-  high(i, flex, Math.min(cb(H + 1), cb(H + 5) + cb(M.SLR) * kb)); low(i + 1, flex, cb(H + 3)); high(i + 2, abd, m2(H + 7, H + 9, t)); low(i + 3, abd, m2(H + 11, H + 13, t)); high(i + 4, rot, m2(H + 15, H + 17, t)); low(i + 5, rot, m2(H + 19, H + 21, t));
+  const a = PS_ANG(n), flex = g(a, 0), kf = g(a, 3), t = (flex == flex ? flex : 0) / 90, kb = Math.max(0, kf == kf ? kf : 0), abd = g(a, 1), rot = g(a, 2), dor = g(a, 5), H = M.HIP, h = hipRoom(flex == flex ? flex : 0);
+  high(i, flex, Math.min(cb(H + 1), cb(H + 5) + cb(M.SLR) * kb)); low(i + 1, flex, cb(H + 3)); high(i + 2, abd, h * m2(H + 7, H + 9, t)); const across = h * m2(H + 11, H + 13, t); low(i + 3, abd, across); high(i + 4, rot, h * m2(H + 15, H + 17, t)); low(i + 5, rot, h * m2(H + 19, H + 21, t) * hipAcross(abd == abd ? abd : 0, across));
   high(i + 6, kf, cb(M.KNEE + 1)); high(i + 7, dor, m2(M.ANKLE + 1, M.ANKLE + 3, kb / 20)); low(i + 8, dor, cb(M.ANKLE + 5));
-  const k = Math.min(1, kf / 90), Y = cb(M.ANKLE + 7), yaw = g(a, 4), inv = g(a, 6); put(i + 9, (yaw - cb(M.KNEE + 3) * k - Y) / 100); put(i + 10, (-yaw - cb(M.KNEE + 5) * k - Y) / 100); put(i + 11, (inv - cb(M.TILT + 1)) / 100); put(i + 12, (-inv - cb(M.TILT + 3)) / 100);
+  const k = Math.min(1, kf / 90), yaw = g(a, 4), inv = g(a, 6); put(i + 9, (yaw - cb(M.KNEE + 3) * k - cb(M.ANKLE + 7)) / 100); put(i + 10, (-yaw - cb(M.KNEE + 5) * k - cb(M.YAW_OUT + 1)) / 100); put(i + 11, (inv - cb(M.TILT + 1)) / 100); put(i + 12, (-inv - cb(M.TILT + 3)) / 100);
 }
 @inline function PS_ANG(n: i32): usize { return M.PS + (<usize>(M.O_ANG + 9 * n) << 3); }
 @inline function m2(p: i32, q: i32, t: f64): f64 { const a = cb(p); return a + (cb(q) - a) * c01(t); }
@@ -91,9 +98,11 @@ export function limits(role: i32, most: f64, only: i32): i32 {
     if (n < 2) { armJoints(n, 12 * n); const H = M.O_HANDAX + 18 * n; if (!loose && ps(H) != 0) { const x = ps(H + 1) / D / 100; put(I_BELOW + n, -ps(H + 2) * x); put(I_PAST + n, (ps(H + 2) - 1) * x); } continue; }
     const f = n - 2; legJoints(n, 24 + 13 * f); const bend = ps(M.O_BEND + f); if (ps(M.O_HASBEND + f) != 0) put(I_KNEEBACK + f, -bend / D / 100);
     const F = M.O_FOOT + 12 * f, r = psv(F + 3); if (pb(M.STAND + 3 * f) != 0 && on && !loose) { const TAU = 2 * Math.PI, d = side(n) * atan2(dot(r, lmv(n, M.L_OUT)), dot(r, lmv(n, M.L_SIDE))) - pb(M.STAND + 3 * f + 1); put(I_TURNED + f, (Math.abs(d - TAU * Math.round(d / TAU)) - pb(M.STAND + 3 * f + 2)) / D / 100); }
-    if (!on || lm(n, M.L_FREE) == lm(n, M.L_FREE)) continue; const U = lmv(n, M.L_UP); sub(v0, psv(M.O_END + 3 * n), psv(M.O_TIP + 3 * n)); cross(v1, r, U); const up = atan2(dot(v0, U), dot(v0, v1)) / D; put(I_HEEL + f, Math.max(up - cb(M.HEEL_MAX), -90 - up) / 100);
+    put(I_ROLL + f, (acos(Math.max(-1, Math.min(1, -dot(r, psv(M.O_AXIS + 3 * n))))) / D - mostRoll(ps(M.O_ANG + 9 * n + 3))) / 100); // (always: also of a foot in the air)
+    if (!on || lm(n, M.L_FREE) == lm(n, M.L_FREE)) continue; const U = lmv(n, M.L_UP); sub(v0, psv(M.O_END + 3 * n), psv(M.O_TIP + 3 * n)); cross(v1, r, U); const up = atan2(dot(v0, U), dot(v0, v1)) / D; put(I_HEEL + f, Math.max(up - cb(M.HEEL_MAX), flatHeel(f) - cb(M.SOLE_LOW) - up) / 100);
   }
   if (all) { trunk4(I_BACK, M.O_SPINE, M.SPINE); put(I_BACK + 4, (Math.abs(ps(M.O_SPINE + 2)) - twistEnd(ps(M.O_SPINE))) / 100); if (bd(M.HASNECK) != 0) trunk4(I_NECK, M.O_NECKANG, M.NECK); }
+  put(I_LITHE, (together() - cb(M.LITHE + 13)) * cb(M.LITHE + 14) / 100); // (hangs on all limbs: also asked for one of them)
   if (pb(M.CARRY) != 0) put(I_TWO, ps(M.O_OFF) > 1e-8 ? ps(M.O_OFF) : -1e-3);
   if (role) { const n = <i32>pb(M.NEXT); sub(v0, v3(M.PB + (<usize>(M.NEXT + 1) << 3)), psv(M.O_ROOT + 3 * n)); put(I_NEXT, Math.sqrt(v0.x * v0.x + v0.y * v0.y + v0.z * v0.z) - (bd(2 * n) + bd(2 * n + 1))); }
   if (bad > most) return -1;

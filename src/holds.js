@@ -1,5 +1,5 @@
 import * as Same from './sameMath.js';
-import * as THREE from 'three';
+import * as THREE from './three.js';
 import { holdFrame } from './frame.js';
 
 // Hold types: how well you can hold them (grip: higher = harder on your arms),

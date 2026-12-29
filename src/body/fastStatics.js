@@ -124,8 +124,8 @@ function jointRows(body, P, seg, C, strength, curves, shoulder, only = null, pul
     joint('knee', `${n}.knee`, kn, segs.slice(1), [n], [kax]);
     joint('ankle', `${n}.ankle`, an, segs.slice(2), [n], [hingeAxis(sub(toe, an), sub(an, kn), kax), mul(norm(sub(an, kn)), n === 'rf' ? 1 : -1)]);
   }
-  if (!only && C.some((c) => c.hook)) for (const n of ['lf', 'rf']) { // toes that hook (contact.hook); they only pull. One row for each foot, at the end, as in flatStatics.js; zeros for a foot that does not hook
-    const q = C.findIndex((c) => c.limb === n && c.hook), a = new Float64Array(nf), { pull, arm, max } = q >= 0 ? C[q].hook : { pull: [0, 0, 0], arm: 0, max: W }; if (q >= 0) for (let k = 0; k < 3; k++) a[3 * q + k] = arm * pull[k];
+  if (C.some((c) => c.shoe)) for (const n of ['lf', 'rf']) if (!only || only === n) { // bent toes (contact.shoe, kernel/soles.ts). One row for each foot, at the end, as in flatStatics.js; zeros for a foot without a hold
+    const q = C.findIndex((c) => c.limb === n && c.shoe), a = new Float64Array(nf), max = q >= 0 ? C[q].shoe.max : W; if (q >= 0) { const { sole, up } = P.footAx[n]; for (let k = 0; k < 3; k++) a[3 * q + k] = C[q].shoe.arm * (sole[k] - C[q].mu * up[k]); }
     rows.push({ joint: `${n}.toes`, axis: 'flex', a, b: 0, m0: max / W, m1: Infinity });
   }
   return rows;
@@ -175,7 +175,7 @@ function eliminate(C, com, needs = null) { // needs = [ΣF, ΣM about com] the c
 }
 
 // Friction pyramids |f·t1| + |f·t2| ≤ μ f·n and hand caps f·n ≤ fmax, as unit rows c·y ≥ e
-function inequalities(C, f0, Z, W, relax) {
+function inequalities(C, f0, Z, W, relax, P) {
   const n = Z.length, out = [];
   const push = (q, v, e) => {
     const c = new Array(n);
@@ -193,6 +193,7 @@ function inequalities(C, f0, Z, W, relax) {
     }
     if (hand && fmax) push(q, mul(nn, -1), (-fmax / W) * (relax > 2 ? 4 : 1));
   }
+  for (const n of ['lf', 'rf']) { const q = C.findIndex((c) => c.limb === n && c.shoe); if (q < 0) continue; const { sole, up } = P.footAx[n], c = Same.cos(C[q].shoe.bend), s = Same.sin(C[q].shoe.bend), mu = C[q].mu * relax; push(q, add(mul(up, mu * c + s), mul(sole, mu * s - c)), 0); } // the hold presses on the sole (kernel/soles.ts)
   return out;
 }
 
@@ -313,7 +314,7 @@ function loosen(red, H0, g0, iq, room) {
 // Per set of contacts fixed: the ways to change the forces without changing their sum and moment (Z), the directions of the limits, and f0 = part[0] + x · part[1] + z · part[2]
 // for a centre of mass at (x, z). Near a solved pose the same limits stay active and every joint keeps the direction of its moment, so one small linear system is left.
 export function forceSystem(body, contacts) {
-  const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, hand, fmax: hand ? c.fmax ?? null : null, fref: hand ? c.fref ?? c.fmax ?? null : null }; });
+  const W = body.mass * G, C = contacts.map((c) => { const n = norm(v3(c.n)); let a = c.t1 ? sub(v3(c.t1), mul(n, dot(v3(c.t1), n))) : null; if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]); a = norm(a); const hand = c.limb[1] === 'h'; return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, shoe: c.shoe, hand, fmax: hand ? c.fmax ?? null : null, fref: hand ? c.fref ?? c.fmax ?? null : null }; });
   const o = C[0].p, at = (x, z) => eliminate(C, [o[0] + x, o[1], o[2] + z]), e = at(0, 0), ex = at(1, 0), ez = at(0, 1); if (!e || !ex || !ez) return null; // (contacts on one line: no fixed system)
   const nf = 3 * C.length, n = e.Z.length, w = new Float64Array(nf), H0 = [], part = [e.f0, ex.f0.map((x, k) => x - e.f0[k]), ez.f0.map((x, k) => x - e.f0[k])];
   for (let q = 0; q < C.length; q++) w[3 * q] = w[3 * q + 1] = w[3 * q + 2] = C[q].hand && C[q].fmax ? Same.sq(W / C[q].fref) : FOOT_EPS;
@@ -324,7 +325,7 @@ export function forceSystem(body, contacts) {
 export function solveBase(sys, body, P, seg, { passive, strength }) {
   const rows = jointRows(body, P, seg, sys.C, strength, true, 'swing'), pas = passive ? passiveMoments(body, P, { strength, scale: passive }) : null; if (pas) takePassive(rows, pas, sys.W);
   const f0 = f0At(sys, seg.com), { Z, H0, n, nf, w } = sys, g0 = Z.map((z) => { let s = 0; for (let k = 0; k < nf; k++) s += w[k] * z[k] * f0[k]; return s; });
-  const red = rows.map((r) => ({ a: Z.map((z) => dotn(r.a, z)), b: r.b + dotn(r.a, f0), m0: r.m0, m1: r.m1 })), iq = inequalities(sys.C, f0, Z, sys.W, 1), y = minimise(red, H0, g0, iq); if (!y) return null;
+  const red = rows.map((r) => ({ a: Z.map((z) => dotn(r.a, z)), b: r.b + dotn(r.a, f0), m0: r.m0, m1: r.m1 })), iq = inequalities(sys.C, f0, Z, sys.W, 1, P), y = minimise(red, H0, g0, iq); if (!y) return null;
   let least = Infinity; const active = []; iq.forEach((q, i) => { const s = dotn(q.c, y) - q.e; if (s < least) least = s; if (s < 1e-7) active.push(i); });
   if (least < INSIDE && loosen([], H0.map((r, i) => r.map((_, j) => +(i === j))), y.map((x) => -x), iq, INSIDE).slack > 0) return null;
   if (active.length > n) return null; const f = Float64Array.from(f0); Z.forEach((z, i) => addTo(f, y[i], z));
@@ -340,7 +341,7 @@ export function solveNear(sys, base, body, P, seg, { passive, strength }, only =
   const f0 = f0At(sys, seg.com), q = base.active.length, size = n + q, M = Array.from({ length: size }, () => new Array(size + 1).fill(0));
   for (let i = 0; i < n; i++) { let s = 0; const z = Z[i]; for (let k = 0; k < nf; k++) s += w[k] * z[k] * f0[k]; M[i][size] = -s; for (let j = 0; j < n; j++) M[i][j] = H0[i][j]; }
   for (let r = 0; r < rows.length; r++) { const R = rows[r], m = base.sign[r] ? R.m0 : R.m1, k = 1 / (m * m), a = A[r], b = R.b + dotn(R.a, f0); for (let i = 0; i < n; i++) { const x = k * a[i], Mi = M[i]; Mi[size] -= x * b; for (let j = 0; j < n; j++) Mi[j] += x * a[j]; } }
-  if (q) { const iq = inequalities(sys.C, f0, Z, sys.W, 1); for (let t = 0; t < q; t++) { const c = iq[base.active[t]]; for (let i = 0; i < n; i++) { M[n + t][i] = c.c[i]; M[i][n + t] = -c.c[i]; } M[n + t][size] = c.e; } }
+  if (q) { const iq = inequalities(sys.C, f0, Z, sys.W, 1, P); for (let t = 0; t < q; t++) { const c = iq[base.active[t]]; for (let i = 0; i < n; i++) { M[n + t][i] = c.c[i]; M[i][n + t] = -c.c[i]; } M[n + t][size] = c.e; } }
   const y = solveDense(M, size), f = Float64Array.from(f0); for (let i = 0; i < n; i++) { if (!Number.isFinite(y[i]) || Math.abs(y[i]) > 1e3) return null; addTo(f, y[i], Z[i]); }
   return { u: squares(sys, rows, f, base.sign), shares: pas ? pas.shares : null };
 }
@@ -372,7 +373,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]);
     a = norm(a);
     const hand = c.limb[1] === 'h';
-    return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
+    return { limb: c.limb, p: v3(c.p), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, shoe: c.shoe, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
   });
   const fail = { ok: false, W, com: seg.com };
   // acc = [acceleration (m/s²) of every segment, in the order of seg.segs]: the body in motion. A segment then pulls with m·(g − a) instead of m·g (d'Alembert); its own turning is left out (point masses)
@@ -404,7 +405,7 @@ export function solveForces(body, P, contacts, { fmax = null, passive = false, c
     for (let k = 0; k < nf; k++) g0[i] += w[k] * Z[i][k] * f0[k];
   }
   const red = rows.map((r) => ({ a: Z.map((z) => dotn(r.a, z)), b: r.b + dotn(r.a, f0), m0: r.m0, m1: r.m1 }));
-  const iq = inequalities(C, f0, Z, W, relax); let y = minimise(red, H0, g0, iq), slack = 0;
+  const iq = inequalities(C, f0, Z, W, relax, P); let y = minimise(red, H0, g0, iq), slack = 0;
   if (elastic) { // how far from balanced, as a number with a slope: the path search needs a way back
     let least = Infinity; if (y) for (const q of iq) least = Math.min(least, dotn(q.c, y) - q.e);
     if (!y) { const q = loosen(red, H0, g0, iq, 0); if (!q) return fail; y = q.y; slack = q.slack + INSIDE; }

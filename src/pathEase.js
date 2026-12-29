@@ -11,7 +11,7 @@
 // gives way: all numbers of the pose, and the bend of every elbow and knee, are smoothed in time (Gauss, width sigma), and then one smooth way of the hip bone is sought on which the nearly straight limbs have that bend.
 // The two rest stances stay exactly as they are (the curve is mirrored through its end points). Every pose is judged again; when one is not allowed, sigma goes down.
 import * as Same from './sameMath.js';
-import { evalFrame, LIMBS, flexOf, touches } from './movePath.js';
+import { evalFrame, LIMBS, flexOf, touches, frameTol } from './movePath.js';
 
 export const RATE_HZ = 120, SIGMAS = [0.08, 0.06, 0.045, 0.03, 0.02]; // s [assumption: the widest one that is allowed]
 const D = Math.PI / 180, STRAIGHT = [35, 60]; // °: a limb straighter than the first decides where the hip bone goes, beyond the second not at all [assumption: 1° of a limb bent 35° is 2.3 mm of the hip]
@@ -62,15 +62,16 @@ const setHip = (move, v, X) => { const F = move.before.frame, d = sub(X, F.o), w
 function placeHip(move, { from, rows }, v) { let X = from.slice(); for (let it = 0; it < 20; it++) { const M = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], b = sub(from, X); for (const r of rows) pull(r, X, M, b); const x = solve3(M, b), size = len(x), k = Math.min(1, 0.03 / (size || 1)); if (size < 1e-8) break; X = X.map((y, i) => y + k * x[i]); } return setHip(move, v, X); }
 function solve3(M, b) { const c = (i, j) => M[(i + 1) % 3][(j + 1) % 3] * M[(i + 2) % 3][(j + 2) % 3] - M[(i + 1) % 3][(j + 2) % 3] * M[(i + 2) % 3][(j + 1) % 3], det = M[0][0] * c(0, 0) + M[0][1] * c(0, 1) + M[0][2] * c(0, 2); return [0, 1, 2].map((j) => (b[0] * c(0, j) + b[1] * c(1, j) + b[2] * c(2, j)) / det); }
 
-const tolOf = (k) => (k === 'equilibrium' ? 0 : / hold \d+$/.test(k) ? 1e-9 : / wall$|^mat| mat$/.test(k) ? 1e-3 : 0.01); // as pathPlanner.js
+const SPARE = 1e-4; // m, ° / 100: a little stricter than the final check: between two of these poses the game draws a straight line, which strays 0.03 mm from the way itself [measured, pathSQP.js CLOSE]
+const tolOf = (k) => (k === 'equilibrium' ? 0 : / hold \d+$/.test(k) ? frameTol(k) : frameTol(k) - SPARE);
 export function broken(move, f) { // what is wrong with this pose: [name, excess] or null
   const e = evalFrame(move, f.phase, f.u, f.v, { open: true, light: true }); if (!Number.isFinite(e.cost)) return ['equilibrium', 1]; if (f.phase === 1 && (move.how === 'hold' || touches(move, f.u)) && (e.P.lag || 0) > 1e-4) return ['limb behind', e.P.lag];
   let w = null; for (const [k, x] of e.limits) if (!(x <= tolOf(k)) && (!w || x > w[1])) w = [k, x]; return w;
 }
 // The smallest change of the numbers (typical steps) that brings a pose back inside the limits it breaks, with ROOM to spare
-const ROOM = 2e-4, H = 1e-3;
+const ROOM = 2e-4, H = 1e-3, NEAR = 0.02; // NEAR: limits that are not broken but this close take part too: otherwise the way out of a hold leads into the wall, and back again in the next round [numerical]
 function wayBack(move, f, why) { // why = 'equilibrium': then also how far out of balance (fastStatics.js, elastic), which has a slope; yes or no has none
-  const n = move.n, flex = LIMBS.map((l) => flexOf(evalFrame(move, f.phase, f.u, f.v, { open: true, light: true }).P, l)), at = (v) => evalFrame(move, f.phase, f.u, placeHip(move, asks(move, f.phase, f.u, v, flex, f.own, f.air), v), { open: true, light: true, elastic: why === 'equilibrium' }).limits, v0 = Array.from(f.v), L = at(v0), bad = [...L].filter(([k, x]) => x > tolOf(k) - (/ hold \d+$/.test(k) ? 1e-6 : 0) && Number.isFinite(x)); if (!bad.length) return null;
+  const n = move.n, flex = LIMBS.map((l) => flexOf(evalFrame(move, f.phase, f.u, f.v, { open: true, light: true }).P, l)), at = (v) => evalFrame(move, f.phase, f.u, placeHip(move, asks(move, f.phase, f.u, v, flex, f.own, f.air), v), { open: true, light: true, elastic: why === 'equilibrium' }).limits, v0 = Array.from(f.v), L = at(v0), over = ([k, x]) => x > tolOf(k) - (/ hold \d+$/.test(k) ? 1e-6 : 0), near = [...L].filter(([, x]) => Number.isFinite(x)), bad = near.filter(over); if (!bad.length) return null; bad.push(...near.filter((q) => !over(q) && q[1] > tolOf(q[0]) - NEAR && q[0] !== 'equilibrium'));
   const G = bad.map(() => new Float64Array(n)); for (let j = 0; j < n; j++) { const v = v0.slice(); v[j] += H * move.scale[j]; const M = at(v); bad.forEach(([k, x], i) => { const y = (M.get(k) ?? x) - x; G[i][j] = Number.isFinite(y) ? y / H : 0; }); }
   const d = new Float64Array(n); for (let r = 0; r < 30; r++) for (let i = 0; i < bad.length; i++) { let s = bad[i][1] - tolOf(bad[i][0]) + ROOM, g = 1e-9; for (let j = 0; j < n; j++) { s += G[i][j] * d[j]; g += Same.sq(G[i][j]); } if (s > 0) for (let j = 0; j < n; j++) d[j] -= s / g * G[i][j]; }
   return Array.from(d, (x, j) => Math.max(-0.5, Math.min(0.5, x)) * move.scale[j]);

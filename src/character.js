@@ -4,9 +4,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { LIMBS } from './limbNames.js';
 import { BODIES, THICK } from './bodies.js';
-import { measureThickness, STD } from './thickness.js';
+import { measureThickness, STD, SHOE } from './thickness.js';
 import { enableDQS } from './dqs.js';
-import { Anatomy } from './anatomy.js';
+import { Anatomy, jointsFor } from './anatomy.js';
 import { wp, findBones, footSize } from './rig.js';
 import { measureTorso } from './body/torso.js';
 import { env, gIsDown } from './wallShape.js';
@@ -35,7 +35,7 @@ export const characterMethods = {
     this.character = character;
     this.B = findBones(character);
     character.updateMatrixWorld(true);
-    this.anat = new Anatomy(character, this.B); // measure joint axes in the T-pose (see anatomy.js)
+    this.anat = new Anatomy(character, this.B, SHOE[file]?.pitch, jointsFor(BODIES[file])); // measure joint axes in the T-pose (see anatomy.js)
     this.footSize = footSize(this.B); // length ankle → ball, in the T-pose
     this.torsoModel = measureTorso(this.B, this.anat); // torso (hip/shoulder joints, spine chain) for situation.js
     // Thicknesses of torso, arms, legs (thickness.js, in the T-pose). Used: the table (bodies.js THICK); measuring here only checks whether the model
@@ -49,7 +49,7 @@ export const characterMethods = {
     }
     this.dqs = enableDQS(character); // skin without folds at shoulder/hip (see dqs.js)
     const body = this.measureBody();
-    body.key = file;
+    body.key = file; for (const k of ['limber', 'strong']) if (BODIES[file]?.[k]) body[k] = BODIES[file][k]; // (joints and strength of its own: bodies.js)
     this.body = body;
     const known = BODIES[file];
     if (known && Math.abs(known.len.lh - this.body.len.lh) + Math.abs(known.off.rh.y - this.body.off.rh.y) > 0.01) {

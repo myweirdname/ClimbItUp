@@ -55,7 +55,8 @@ function planOf(body) { // balls: which spheres [list of the pose, place in it, 
   const links = [...(H ? H.links.map(([a, b]) => [balls[a], balls[b]]) : []), ...linksOf(own)];
   return { balls, wall: balls.map((q) => q.name + ' wall'), knee: H?.knee, links: links.map(([a, b]) => ({ a: a.k, b: b.k, name: `${a.name}-${b.name}` })) };
 }
+// limber: joints other than the standard ones (anatomy.js jointsOf) · strong: { arm, leg, hip, trunk, grip }: factors on the strength (body/strength.js). Without them: exactly the body of bodies.js
 export function forBodyOf(B) {
-  let q = BODY_OF.get(B); if (q) return q; const body = BODY.get(B.key) || { sex: B.sex, mass: 0 }, shoe = shoeOf(B.key), plan = planOf(B); plan.names = limitNames(plan);
+  let q = BODY_OF.get(B); if (q) return q; const own = BODY.get(B.key) || { sex: B.sex, mass: 0 }, body = B.limber || B.strong ? { ...own, limber: B.limber, strong: B.strong } : own, shoe = shoeOf(B.key), plan = planOf(B); plan.names = limitNames(plan);
   q = { bones: B, body, strength: strengthFor(body), shoe: shoe ? { front: shoe.front, points: pointsOf(B.key), pitch: shoe.pitch } : null, hull: hullOf(B), plan }; BODY_OF.set(B, q); return q;
 }

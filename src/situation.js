@@ -53,7 +53,7 @@ export function bodyData(c) {
     torso: { hip: { l: local(M.hip.lf), r: local(M.hip.rf) }, sh: { l: up(M.sh.lh), r: up(M.sh.rh) }, chest: local(chest), neck: up(M.neck), head: up(M.head), seg: M.seg.map(local) },
     arm: { lh: c.seg.lh.slice(), rh: c.seg.rh.slice() }, leg: { lf: c.seg.lf.slice(), rf: c.seg.rf.slice() },
     zero: c.anat.zero, rest: Object.fromEntries(['lh', 'rh'].map((n) => [n, arr(c.anat.rest[n])])), thick: c.thick,
-  }), foot: Math.round(c.footSize.len * 1e12) / 1e12, shape: SHAPE[c.body.key] || null }; // (the foot finer: half its length is part of the places in gripsOf, and half a nanometre would be rounded up in one browser and down in another)
+  }), foot: Math.round(c.footSize.len * 1e12) / 1e12, shape: SHAPE[c.body.key] || null, ...(c.body.limber && { limber: c.body.limber }), ...(c.body.strong && { strong: c.body.strong }) }; // (the foot finer: half its length is part of the places in gripsOf, and half a nanometre would be rounded up in one browser and down in another)
 }
 
 // Everything a limb on a hold needs, per hold. Variants: '0' = alone on the hold, '-1' / '1' = left / right half (two hands or two feet on it).

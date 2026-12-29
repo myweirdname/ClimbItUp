@@ -168,6 +168,9 @@ export async function run() {
   // one address for three.js
   const read = async (f) => (NODE ? (await import('node:fs')).readFileSync(new URL(f, import.meta.url), 'utf8') : (await fetch(new URL(f, import.meta.url))).text());
   const map = JSON.parse((await read('../index.html')).match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]).imports.three; say((await read('../src/three.js')).includes(`'${map}'`), 'src/three.js and the import map of the page: the same address');
+  // Everything a worker loads: a module worker has no import map, so one bare 'three' anywhere in the chain and not one worker starts (that happened on 2026-12-26: the page then computed everything itself, with only a warning)
+  { const seen = new Set(), bare = [], walk = async (f, by) => { if (seen.has(f)) return; seen.add(f); for (const [, to] of (await read(f)).replace(/^\s*\/\/.*$/gm, '').matchAll(/\b(?:import\s*\(?|(?:import|export)\s*[\w*{][\w\s,*{}$]*\bfrom)\s*['"]([^'"\n]+)['"]/g)) { if (/^\.{1,2}\//.test(to)) await walk(new URL(to, new URL(f, import.meta.url)).href, f); else if (!/^https?:/.test(to)) bare.push(`${f.split('/').pop()}: ${to}`); } };
+    for (const f of ['../src/stanceWorker.js', '../src/planWorker.js', '../src/stanceJobs.js', '../src/stanceWall.js']) await walk(new URL(f, import.meta.url).href); say(seen.size > 30 && !bare.length, `a worker can load all its ${seen.size} files: none asks for a bare name${bare.length ? ': ' + bare.join(', ') : ''}`); }
   if (isPage) say((await import('three')).Vector3 === (await import('../src/three.js')).Vector3, 'the page has one three.js');
   return r.done();
 }

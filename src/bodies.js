@@ -15,6 +15,8 @@ export const BODIES = {
   'ErikaArcher.glb': body(0.152, 0.398, 0.082, -0.068, 0.562, 0.889),
 };
 for (const [key, b] of Object.entries(BODIES)) b.key = key;
+// A body may also have joints and strength of its own: limber = { reach, shift } (anatomy.js jointsOf), strong = { arm, leg, hip, trunk, grip }: factors on the strength that follows from mass, height and sex. Erika has neither: she is
+// the standard body, a flexible woman (2 SD beyond the average).
 
 // Mass (kg), height (m) and sex per body – for body/mass.js and body/strength.js. Height = measured on the model (T-pose, bone HeadTop_End × 0.01).
 // Mass = BMI × height², BMI of climbers: women 21.1 (Baláš 2014, J Hum Kinet 44:75: intermediate female climbers 57.4 kg / 1.65 m),

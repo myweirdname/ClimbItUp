@@ -37,6 +37,8 @@
 import * as Same from './sameMath.js';
 import { signedReach } from './pathLimits.js';
 import { REACH_EPS } from './stancePose.js';
+import { solveQP } from './denseQP.js';
+export { solveQP };
 const MARGIN = 2e-4; // SQP stays this far inside each limit (0.2 mm or 0.02°), so that rounding never breaks one [assumption]
 
 export function makeRng(seed) { // mulberry32
@@ -114,52 +116,6 @@ export function cmaRun(evaluate, v0, scale, rng, { sigma = 1.2, lambda = 12 } = 
   return run;
 }
 
-// ---- small dense QP: min ½ dᵀBd + g·d with a·d ≥ b for each row (Goldfarb & Idnani 1983) → { d, u } (u = multipliers) or null ----
-// The table NᵀB⁻¹N of the active rows is kept: a row that joins adds one line and one column, one that leaves takes them away. Zeros in a row are skipped. The same sums in the same order as without that, so the same answer to the last bit
-export function solveQP(B, g, rows) {
-  const n = g.length, L = B.map((r) => Float64Array.from(r));
-  for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
-    let s = L[i][j]; for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
-    L[i][j] = i === j ? Math.sqrt(Math.max(s, 1e-14)) : s / L[j][j];
-  }
-  const solve = (b) => {
-    const z = Float64Array.from(b);
-    for (let i = 0; i < n; i++) { for (let k = 0; k < i; k++) z[i] -= L[i][k] * z[k]; z[i] /= L[i][i]; }
-    for (let i = n - 1; i >= 0; i--) { for (let k = i + 1; k < n; k++) z[i] -= L[k][i] * z[k]; z[i] /= L[i][i]; }
-    return z;
-  };
-  const at = rows.map(({ a }) => { const o = []; for (let i = 0; i < n; i++) if (a[i] !== 0) o.push(i); return Int32Array.from(o); }), along = (k, b) => { const a = rows[k].a, o = at[k]; let s = 0; for (let i = 0; i < o.length; i++) s += a[o[i]] * b[o[i]]; return s; }; // (along: dt(rows[k].a, b))
-  const d = solve(g.map((x) => -x)), act = [], on = new Uint8Array(rows.length); let M = new Float64Array(0);
-  for (let outer = 0; outer < 200; outer++) {
-    let ws = -1e-9, wi = -1;
-    for (let i = 0; i < rows.length; i++) if (!on[i]) { const s = along(i, d) - rows[i].b; if (s < ws) { ws = s; wi = i; } }
-    if (wi < 0) { const u = new Float64Array(rows.length); for (const A of act) u[A.i] = A.u; return { d, u }; }
-    const np = rows[wi].a, gn = solve(np), nn = along(wi, gn), to = act.map((A) => along(A.i, gn)); let up = 0, added = false;
-    for (let inner = 0; inner < 100 && !added; inner++) {
-      const q = act.length, r = new Float64Array(q);
-      if (q) { // (NᵀB⁻¹N) r = NᵀB⁻¹n by elimination with pivoting
-        const w = q + 1; if (M.length < q * w) M = new Float64Array(2 * q * w); for (let k = 0; k < q; k++) { const m = act[k].m, o = k * w; for (let j = 0; j < q; j++) M[o + j] = m[j]; M[o + q] = to[k]; }
-        for (let c = 0; c < q; c++) {
-          let p = c; for (let k = c + 1; k < q; k++) if (Math.abs(M[k * w + c]) > Math.abs(M[p * w + c])) p = k;
-          const e = c * w; if (p !== c) for (let j = c, o = p * w; j <= q; j++) { const x = M[e + j]; M[e + j] = M[o + j]; M[o + j] = x; } const pv = M[e + c] || 1e-300;
-          for (let k = c + 1; k < q; k++) { const o = k * w, f = M[o + c] / pv; if (f) for (let j = c; j <= q; j++) M[o + j] -= f * M[e + j]; }
-        }
-        for (let k = q - 1; k >= 0; k--) { const o = k * w; let s = M[o + q]; for (let j = k + 1; j < q; j++) s -= M[o + j] * r[j]; r[k] = s / (M[o + k] || 1e-300); }
-      }
-      const z = gn.slice(); act.forEach((A, i) => { for (let k = 0; k < n; k++) z[k] -= r[i] * A.gn[k]; });
-      let t1 = Infinity, kd = -1; for (let i = 0; i < q; i++) if (r[i] > 1e-11) { const t = act[i].u / r[i]; if (t < t1) { t1 = t; kd = i; } }
-      const zn = along(wi, z), full = zn > 1e-10 * nn, t2 = full ? (rows[wi].b - along(wi, d)) / zn : Infinity;
-      if (!full && t1 === Infinity) return null; // rows contradict each other
-      const t = Math.min(t1, t2);
-      if (full) for (let k = 0; k < n; k++) d[k] += t * z[k];
-      act.forEach((A, i) => { A.u -= t * r[i]; }); up += t;
-      if (t === t2) { act.forEach((A, k) => A.m.push(to[k])); const A = { i: wi, gn, u: up, m: null }; act.push(A); A.m = act.map((A2) => along(wi, A2.gn)); on[wi] = 1; added = true; } else { on[act[kd].i] = 0; act.splice(kd, 1); to.splice(kd, 1); for (const A of act) A.m.splice(kd, 1); }
-    }
-    if (!added) return null;
-  }
-  return null;
-}
-
 // ---- the same with slopes of everything at once (stanceCost.js slopes): the cost is a sum of squares, so its curvature is known too (Gauss-Newton: Nocedal & Wright 2006, §10.3) and nothing has to be
 // learned step by step. No equilibrium is a limit like the others here ('equilibrium', elastic), not a wall that the search cannot look behind.
 export const COUNT = { steps: 0, exact: 0, estimated: 0, evals: 0 };
@@ -192,7 +148,10 @@ export function sqpExact(problem, v0, { iters = 60, trust = 1.5, tol = 1e-4, wal
   };
   for (let it = 0; it < iters && D > 1e-4; it++) {
     COUNT.steps++; const unit = Math.max(1e-3, c.f), { U, nu } = G, B = Array.from({ length: n }, () => new Float64Array(n)), g = Float64Array.from(G.gf, (q) => q / unit); // (in units of the cost itself, so that one setting fits every wall)
-    for (let i = 0; i < n; i++) { for (let j = 0; j <= i; j++) { let s = 0; for (let k = 0, o = 0; k < nu; k++, o += n) s += U[o + i] * U[o + j]; B[i][j] = B[j][i] = 2 * s / unit; } B[i][i] += 1e-3; }
+    for (let i = 0; i < n; i++) { let j = 0; // (two sums at a time; every sum adds in the same order)
+      for (; j + 1 <= i; j += 2) { let s = 0, t = 0; for (let k = 0, o = 0; k < nu; k++, o += n) { const u = U[o + i]; s += u * U[o + j]; t += u * U[o + j + 1]; } B[i][j] = B[j][i] = 2 * s / unit; B[i][j + 1] = B[j + 1][i] = 2 * t / unit; }
+      if (j === i) { let s = 0; for (let k = 0, o = 0; k < nu; k++, o += n) s += U[o + i] * U[o + i]; B[i][i] = 2 * s / unit; }
+      B[i][i] += 1e-3; }
     const s = step(c.g, B, g); if (!s) { if (COUNT.log) console.log(it, 'no step', c.f, c.bad, [...G.J].map(([k, a]) => k + ' ' + c.g.get(k)?.toFixed(3) + ' ' + Same.size(a).toExponential(1)).join(', ')); break; }
     const move = (d) => { const y = x.map((q, i) => q + d[i]), q = at(y); return { d, y, q, m: q.f / unit + rho * q.bad }; }, m0 = c.f / unit + rho * c.bad; let r = move(s.d);
     if (!(r.m < m0 - 1e-9) && Number.isFinite(r.q.f) && r.q.bad > c.bad) { // limits are curved: once more with their value at the new point

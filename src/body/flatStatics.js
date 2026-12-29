@@ -30,7 +30,7 @@ const MAX_N = 12; // at most 4 contacts = 12 force numbers
 const dotn = (a, b) => { let s = 0; for (let k = 0; k < a.length; k++) s += a[k] * b[k]; return s; };
 const addTo = (a, s, b) => { for (let k = 0; k < a.length; k++) a[k] += s * b[k]; };
 
-// ---- the rows of the kernel: 23 joint axes, then the toes that hook over an edge (contact.hook) ----
+// ---- the rows of the kernel: 23 joint axes, then the bent toes (contact.shoe) ----
 const AXES = { trunk: ['flex', 'lat', 'rot'], shoulder: ['flex', 'abd', 'rot'], elbow: ['flex'], hip: ['flex', 'abd', 'rot'], knee: ['flex'], ankle: ['plantar', 'turn'], toes: ['flex'] }, of = (joint, type) => AXES[type].map((axis) => ({ joint, axis }));
 export const ROWS = [...of('trunk', 'trunk'), ...['lh', 'rh'].flatMap((n) => ['shoulder', 'elbow'].flatMap((t) => of(`${n}.${t}`, t))), ...['lf', 'rf'].flatMap((n) => ['hip', 'knee', 'ankle'].flatMap((t) => of(`${n}.${t}`, t))), ...['lf', 'rf'].flatMap((n) => of(`${n}.toes`, 'toes'))];
 const NJ = ROWS.length - 2;
@@ -48,7 +48,7 @@ export function hookCone(n, t1, edge, mu) {
 // A move asks for the same contacts under many situations (every moment of the way has its own): the last ones are kept, and found again by every number that they depend on.
 const KEPT = [], MOST = 16; let nextPlace = 0;
 function numbersOf(contacts, fmax, W, relax) {
-  const o = [W, relax, fmax ?? NaN, contacts.length]; for (const c of contacts) { const h = c.hook; o.push(CODE[c.limb], ...xyz(c.p), ...xyz(c.n), ...(c.t1 ? xyz(c.t1) : NONE), c.mu, c.fmax ?? NaN, c.fref ?? NaN, ...(h ? [...h.edge, ...h.pull, h.arm, h.max] : [NaN])); } return o;
+  const o = [W, relax, fmax ?? NaN, contacts.length]; for (const c of contacts) { const h = c.hook; o.push(CODE[c.limb], ...xyz(c.p), ...xyz(c.n), ...(c.t1 ? xyz(c.t1) : NONE), c.mu, c.fmax ?? NaN, c.fref ?? NaN, ...(h ? h.edge : [NaN]), ...(c.shoe ? [c.shoe.arm, c.shoe.max, c.shoe.bend] : [NaN])); } return o;
 }
 const CODE = { lh: 1, rh: 2, lf: 3, rf: 4 }, NONE = [NaN, NaN, NaN], xyz = (p) => (p.x === undefined ? p : [p.x, p.y, p.z]), sameNumbers = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false; return true; };
 const KNOWN = new WeakMap(); // list of contacts → [geometry] (a list of contacts may not be changed after it was used)
@@ -62,7 +62,7 @@ export function geometryOf(contacts, fmax, W, relax) {
     if (!a || len(a) < 1e-6) a = Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]);
     a = norm(a);
     const hand = c.limb[1] === 'h';
-    return { limb: c.limb, p: v3(c.p).slice(), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
+    return { limb: c.limb, p: v3(c.p).slice(), n, t1: a, t2: cross(n, a), mu: c.mu, hook: c.hook, shoe: c.shoe, hand, fmax: hand ? c.fmax ?? fmax : null, fref: hand ? c.fref ?? c.fmax ?? fmax : null };
   });
   const nf = 3 * C.length, o = [0, 0, 0]; if (nf > MAX_N) throw new Error('fastStatics: more than 4 contacts');
   for (const c of C) for (let k = 0; k < 3; k++) o[k] += c.p[k] / C.length;
@@ -113,7 +113,7 @@ export function geometryOf(contacts, fmax, W, relax) {
     if (hand && cap) push(q, mul(nn, -1), (-cap / W) * (relax > 2 ? 4 : 1));
   }
   const m = rows.length, iqC = new Float64Array(m * n), iqE = [0, 1, 2].map((k) => Float64Array.from(rows, (r) => r[1][k])); rows.forEach((r, i) => iqC.set(r[0], i * n));
-  const out = { key, hooks: C.some((c) => c.hook) ? 2 : 0, fmax, W, relax, count: contacts.length, C, nf, n, o, must, never, Z, fu: f3[0], fx: f3[1], fz: f3[2], H0, gu: g3[0], gx: g3[1], gz: g3[2], m, iqC, eu: iqE[0], ex: iqE[1], ez: iqE[2] };
+  const out = { key, hooks: C.some((c) => c.shoe) ? 2 : 0, fmax, W, relax, count: contacts.length, C, nf, n, o, must, never, Z, fu: f3[0], fx: f3[1], fz: f3[2], H0, gu: g3[0], gx: g3[1], gz: g3[2], m, iqC, eu: iqE[0], ex: iqE[1], ez: iqE[2] };
   all.push(out); KEPT[nextPlace] = out; nextPlace = (nextPlace + 1) % MOST; return out;
 }
 
@@ -131,7 +131,7 @@ export function fullAnswer(q) {
 export function squares(n) { const F = view(), o = at(K.U), u = new Array(n); for (let i = 0; i < n; i++) u[i] = F[o + i]; return u; }
 
 // body: { mass, height, sex }; P: pose as mass.js (+ elAxis, knAxis; + ang for passive / curves);
-// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands: the cap), fref? (N, hands: the measure in the cost; default = fmax), hook? { pull, arm (m), max (N·m) } (foot: toes over an edge) }]
+// contacts: [{ limb, p, n, t1?, mu, fmax? (N, hands: the cap), fref? (N, hands: the measure in the cost; default = fmax), hook? { edge } (foot on a level edge of an overhang), shoe? { arm (m), max (N·m), bend (radians) } (foot: the force has to press on the sole, kernel/soles.ts; needs P.footAx) }]
 // opts: fmax (N, for hand contacts without their own), passive, curves, strength (strengthOf(body)),
 //       relax (≥ 1: μ × relax and from 2 on the hand cap × 4; for a graded penalty when there is no equilibrium [assumption]).
 // Result { ok: true, effort = joints + hands, joints, hands (both cost terms), F (N per limb), tau, util (joint → axis),

@@ -40,7 +40,6 @@ export const MOVES = [
 // Faults that are known and not solved yet: shown as KNOWN, not counted as red. `most`: the limit that is passed and how far it was when it was written down; worse, or another part of the
 // body, is red. Take a line away as soon as its fault is gone (the table says so). Never add one without the reason, and never raise a number to get green.
 export const KNOWN = {
-  'volumes 1': { most: { wall: [0.32, 'rf shoe'] }, why: 'right shoe 0.31 cm in the wall for a moment (2026-12-25)' },
   'arete 1': { notFound: true, why: 'the search finds no way from the start stance (2026-12-25)' },
 };
 export let progress = '';
@@ -98,6 +97,8 @@ async function oneCase(name, c, wall, start, list, fault) {
 const ladder = (hall) => hall.betaFor();
 export async function run({ quick = false, only = null, workers = 0, reference = undefined } = {}) {
   const was = shape.shape, rows = [], errors = [], say = console.error, t0 = performance.now(); console.error = (...a) => { errors.push(a.map((x) => String(x?.message || x)).join(' ')); say(...a); };
+  // A worker of the game itself has to start here (2026-12-26 to 29 not one did: everything still gave the same answers, only much slower)
+  const lame = await new Promise((ok) => { const w = new Worker(new URL('../src/stanceWorker.js', import.meta.url), { type: 'module' }), end = (x) => { clearTimeout(late); w.terminate(); ok(x); }, late = setTimeout(() => end('no answer in 30 s'), 30000); w.onmessage = () => end(null); w.onerror = (e) => { e.preventDefault(); end(e.message || 'did not load'); }; });
   let hall = null, c = null, stone = null, starts = [];
   try {
     hall = createHall(new THREE.Scene()); c = await climberOn(hall, true, workers); hall.setProblem('vert-1');
@@ -111,7 +112,7 @@ export async function run({ quick = false, only = null, workers = 0, reference =
       const rock = await loadFixedWall(new THREE.Scene(), 7); stone = await climberOn(rock, false, workers); rows.push(await oneCase(name, stone, rock, rock.startFor(FILE), [[limb, rock.holds[+h]]]));
     }
   } catch (e) { errors.push(`the test itself stopped: ${e.stack || e}`); } finally { console.error = say; shape.use(was); c?.moves.stop(); stone?.moves.stop(); c?.dispose(); stone?.dispose(); }
-  const red = rows.flatMap((r) => r.red.map((t) => `${r.name}: ${t}`)).concat(starts.map((t) => `saved start ${t}`), errors.map((t) => `error message: ${t}`)), fresh = [], ref = reference === undefined ? await saved() : reference;
+  const red = rows.flatMap((r) => r.red.map((t) => `${r.name}: ${t}`)).concat(starts.map((t) => `saved start ${t}`), errors.map((t) => `error message: ${t}`), lame ? [`the background workers do not start: ${lame}`] : []), fresh = [], ref = reference === undefined ? await saved() : reference;
   for (const r of rows) { const old = ref?.prints[r.name]; r.was = old || null; if (!old) fresh.push(r.name); else if (old !== r.print) red.push(`${r.name}: other movement than in the reference (${old} → ${r.print})`); }
   progress = 'done'; return { green: !red.length, red, new: fresh, rows, cost: COST_VERSION, print: hash(JSON.stringify(rows.map((r) => r.print))), seconds: r2((performance.now() - t0) / 1000) };
 }

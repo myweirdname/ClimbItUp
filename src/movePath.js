@@ -110,6 +110,9 @@ export function extraLimits(move, phase, P) {
   return out;
 }
 // Where a phase begins or ends in the air: is the limb on its hold there, and is the body where the other phase has it? touch = the limb is on a hold at this place
+// What a frame of a path may break a limit by: a body part in a hold 0, in the wall or the crash pad 0.1 mm (what the regression test allows: tools/plannedTest.js LIMITS), joints and body against body 1° or 1 cm [assumption].
+// One place for all who judge frames. pathEase.js puts a frame back to 0.2 mm inside this value: with 1 mm here (until step1-6.0+fast-9) that was up to 0.8 mm IN the wall [measured: 12 of 14 moves]
+export const frameTol = (k) => (/ hold \d+$/.test(k) ? 1e-9 : / wall$|^mat| mat$/.test(k) ? 1e-4 : 0.01);
 export const touches = (move, u) => (u <= 0 && move.how !== 'on') || (u >= 1 && move.how !== 'off');
 export function sameBody(move, phase, u, P, out) {
   if ((u > 0 && u < 1) || (phase === 0 && u <= 0) || (phase === 2 && u >= 1)) return; const S = problemAt(move, phase, u).situation; if (!S.carry) return;
@@ -370,7 +373,13 @@ export function placesBetween(E, dt = LOOK_TIME) { // the same, only where they 
   const out = []; for (let i = 1; i < E.length; i++) { const T = E[i].t - E[i - 1].t, n = Math.ceil(T / dt - 1e-9); for (let k = 1; k < n; k++) out.push(placeAt(E.slice(i - 1, i + 1), E[i - 1].t + T * k / n)); } return out;
 }
 // The frame at time t (s): the 17 numbers between two clocked frames, evaluated in the phase they belong to → { phase, u, v, P, … }
-export const poseAt = (move, E, t) => posed(move, placeAt(E, t));
+export const poseAt = (move, E, t) => { const f = posed(move, placeAt(E, t)); if (f.phase === 1 && move.how === 'hold' && move.limb[1] === 'h') f.reach = reachOfHand(move, E); return f; };
+// The whole reach of a hand, for drawing it (poseRig.js): { from, to } = forearm and wrist where it lets go and where it grabs ({ pro, wflex, wdev }, degrees), air = the poses in between ({ u, P }); null = not known
+const reaches = new WeakMap();
+function reachOfHand(move, E) {
+  let q = reaches.get(E); if (q !== undefined) return q; const i = E.findIndex((f) => f.phase === 1), j = E.findLastIndex((f) => f.phase === 1), at = (f) => { const a = f && posed(move, f).P?.ang[move.limb]; return a && { pro: a.pro, wflex: a.wflex, wdev: a.wdev }; };
+  const from = i > 0 && at(E[i - 1]), to = at(E[j + 1]); q = from && to ? { from, to, air: E.slice(i, j + 1).map((f) => ({ u: f.u, P: posed(move, f).P })) } : null; reaches.set(E, q); return q;
+}
 const posed = (move, { t, phase, u, v, turn }) => ({ t, phase, u, v, ...evalFrame(move, phase, u, v, { open: true, turn }) });
 export function placeAt(E, t) {
   let i = E.findIndex((f) => f.t > t); if (i < 0) i = E.length - 1; const a = E[Math.max(0, i - 1)], b = E[i];

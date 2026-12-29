@@ -20,6 +20,7 @@ import * as Same from './sameMath.js';
 import { makeSituation, moveSituations, pathSituations } from './situation.js';
 import { stancePose, GRIP_AT } from './stancePose.js';
 import { SHOE } from './thickness.js';
+import { jointsFor } from './anatomy.js';
 import { PAIR } from './util.js';
 
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
@@ -52,7 +53,7 @@ export function senseCheck(on, limb, hold) {
 
 // ---------- length ----------
 // How far from the hip bone a contact can be at most. Every number is an upper bound, so that a "too far" is a proof.
-const SPINE = { flex: [-45, 75], lat: [-45, 45], rot: [-50, 50] }; // degrees: wider than the range of the spine (anatomy.js LIM.spine), the stance cannot bend further
+const spineOf = (body) => { const { flex, ext, lat, rot } = jointsFor(body).lim.spine; return { flex: [-ext[1] - 10, flex[1] + 15], lat: [-lat[1] - 10, lat[1] + 10], rot: [-rot[1] - 10, rot[1] + 10] }; }; // degrees: wider than the range of the spine (anatomy.js), the stance cannot bend further
 const SPINE_STEP = 5;
 const MARGIN = 0.01; // m on top, against what the sampling of the spine misses [assumption]
 const HIP_ABOVE = 0.05; // m: the hip bone is at least this far above the crash pad (the pelvis around it is thicker) [assumption]
@@ -63,7 +64,7 @@ export function reachRadii(body) {
   const far = (a) => Same.size(a);
   const frame = { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] };
   // the farthest a shoulder gets from the hip bone, over all bends of the spine: with the same code that builds the stances
-  let shoulder = 0;
+  let shoulder = 0; const SPINE = spineOf(body);
   for (let flex = SPINE.flex[0]; flex <= SPINE.flex[1]; flex += SPINE_STEP) for (let lat = SPINE.lat[0]; lat <= SPINE.lat[1]; lat += SPINE_STEP) {
     for (let rot = SPINE.rot[0]; rot <= SPINE.rot[1]; rot += SPINE_STEP) {
       const v = [0, 0, 0.3, 0, 0, 0, flex * D, lat * D, rot * D, 0, 0, 0, 0, 0, 0, 0, 0];

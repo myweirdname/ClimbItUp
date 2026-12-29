@@ -82,6 +82,11 @@ export const rotate = (v, k, a) => { // v about the unit axis k (Rodrigues)
 // Body against itself (selfLimits). CORE: radius (m) of the flesh at the start and the end of a limb, measured: a quarter of the real skin lies nearer to the bone than this
 // (THICK in bodies.js is too wide here, it has the clothing in it). Foot: [assumption].
 export const CORE = { thigh: [0.105, 0.080], shin: [0.055, 0.042], upperArm: [0.061, 0.043], forearm: [0.052, 0.030], foot: [0.05, 0.04] };
+// THIGHS ACROSS EACH OTHER. Two thighs that both go inward meet close to the hip, at a quarter of their length [measured: 9 stances]. Held against each other from the middle on alone, they went through each other there: 9 to 12 cm deep
+// on the drawn skin, and no body can do that. So the upper part [from, to] counts as well, thinner by `less` (m): beside each other they touch with their inner side, 7.7-8.3 cm from the bone line, while CORE has 9.5-9.9 there (front 10.7,
+// back 9.2, outer side 10.8 [measured on the drawn trousers, 46 stances]). How much thinner is chosen on 260 drawn poses [measured]: of 22 stances that are refused, 21 are 5.6-11.8 cm deep on the skin; none that is let through is over 7.8.
+// One leg across the other stays possible. DENT.thighs stays what it was.
+export const THIGH_TOP = { from: 0.2, to: 0.5, less: 0.01 };
 export const DENT = { armTorso: 0.03, thighTorso: 0.04, thighs: 0.03, armLeg: 0.02, rest: 0.01 }; // m: how far two soft parts may press into each other [assumption]
 
 // ---- the body against itself: the one rule for stances (limitsOf) and paths (movePath.js) ----
@@ -169,7 +174,7 @@ export function shoePoints(P, n, key) {
   const { sole, up, r } = P.footAx[n], b = P.toe[n], m = -SIDES[n];
   return pointsOf(key).map(([x, y, z]) => [b[0] + sole[0] * x + r[0] * m * y + up[0] * z, b[1] + sole[1] * x + r[1] * m * y + up[1] * z, b[2] + sole[2] * x + r[2] * m * y + up[2] * z]);
 }
-// Joint angles of a limb from its directions, as in the pose (only the tests ask for them by themselves; definitions: kernel/pose.ts). P = pelvis axes; d, sd = direction of thigh, shin; at = front of the thigh; toe = ankle → ball. yaw = shin
+// Joint angles of a limb from its directions, as in the pose (only the tests ask for them by themselves; definitions: kernel/pose.ts). P = pelvis axes; d, sd = direction of thigh, shin; at = front of the thigh; hip and knee only. In a pose: yaw = shin
 // rotation + foot turn together (the shin rotation follows the foot; anatomy.js splits the same sum in krot and fyaw) · C = chest axes; h, a = direction of upper arm, forearm; ab = front of the upper arm; fingers, thumb = directions of the hand
-export const legAngles = (n, P, d, sd, at, toe, zero) => limbAngles(n, P, [d, sd, at, toe], [zero.rot, zero.krot, zero.fyaw, zero.dorsi]);
+export const legAngles = (n, P, d, sd, at, zero) => limbAngles(n, P, [d, sd, at], [zero.rot, zero.krot, zero.fyaw, zero.dorsi]);
 export const armAngles = (n, C, h, a, ab, fingers, thumb, zero, rest) => limbAngles(n, C, [h, a, ab, fingers, thumb], [zero.rot, zero.pro, zero.wflex, zero.wdev], rest);

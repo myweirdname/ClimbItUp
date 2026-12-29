@@ -12,6 +12,10 @@
 //    perpendicular to the left-right axis of the pelvis (standing: forward, sitting: up), no matter how far the knee
 //    is out to the side; internal rotation (+) turns the front of the thigh inward (sitting: foot outward).
 //  - knee: the shin can only rotate once the knee is bent ("locked" when straight).
+//  - THE FOOT under the shin, in the order of Grood & Suntay, as Siegler et al. 1988 measured the numbers in LIM.ankle: first up and down about the axis across the shin (dorsi, + = toes up), then tilt (inv, + = sole inward),
+//    then the turn about the axis square to the SOLE (fyaw, + = toes inward). With the line of the sole, not the line ankle - ball: that one lies 37° lower, so with a pointed foot it nearly runs on along the shin, and
+//    then a turn of 57° read as 15 (until cost step1-5.9). A pose only knows shin and foot together (yaw = krot + fyaw); the shin turns as far as the knee goes, the ankle does the rest (shinTurn). Of three ways to divide
+//    it, this one refuses the least that another division would allow (2 of 636 stances; in proportion 16, both up to their norm first 9).
 //  - limits have two levels (see LIM): "norm" (average adult) and "extreme" (flexible people); they depend
 //    on each other (hip abduction/rotation on hip flexion, hip flexion on the knee, ankle on the knee, shoulder on the
 //    arm height). One function (bounds) supplies them to the cost of a stance and to the check of a drawn pose (violations).
@@ -37,7 +41,7 @@ export const TOL = 5; // slack: the measurement error of a goniometer is ±5°
 // norm    = average adult (reference tables); within the norm = "normal"
 // extreme = what flexible people reach (mean + 2 SD where an SD is published, otherwise measured under load
 //           or in athletes); between norm and extreme = "extreme but human", beyond extreme = "impossible".
-// ESTIMATE = no open source found: provisional number, with the reason given (like LIM.ankle.yaw).
+// ESTIMATE = no open source found: provisional number, with the reason given (like LIM.hip.abd90).
 // Sources:
 //  AAOS table = "Normative values for hip ROM according to AAOS", Sports Health 2021;13(2):149, table 1
 //               (https://pmc.ncbi.nlm.nih.gov/articles/PMC8167346/table/table1-1941738120953418), mean ± SD
@@ -74,7 +78,10 @@ export const LIM = {
   ankle: {
     dorsiBent: [20, 39], dorsiStraight: [4, 25], // Baumbach 2014: unloaded (norm) / loaded (extreme)
     plantar: [50, 65],  // AAOS 50; extreme ESTIMATE (CDC mean for women 62)
-    yaw: [8, 15],       // foot in/out under the ankle [assumption]
+    // turn of the foot about the axis square to the sole. Siegler, Chen & Schneck 1988 (J Biomech Eng 110:364, 15 lower legs, heel against shin, no weight on it): 29.8 ± 7.6 inward, 22.0 ± 6.0 outward until nothing
+    // gave any more = extreme; soft until about 20 and 15 (Chen, Siegler & Schneck 1988, 110:374, read off fig. 5c and 6f), then 4 to 9 times stiffer = norm. Stricter than the rest of this table: the mean of (mostly old)
+    // people, not + 2 SD.
+    yawIn: [20, 30], yawOut: [15, 22],
   },
   shoulder: {
     // rotation (swing-twist from the T-pose = clinical with the arm 90° out) as a function of arm height:
@@ -95,6 +102,56 @@ export const LIM = {
   spine: { flex: [45, 60], ext: [25, 35], lat: [25, 35], rot: [30, 40] }, // L&H; extreme ESTIMATE
   neck: { flex: [45, 60], ext: [45, 60], lat: [45, 55], rot: [60, 80] },  // AAOS; extreme ESTIMATE
 };
+// NEAR ITS ENDS THE HIP HAS LITTLE LEFT FOR ANYTHING ELSE. LIM gives spreading and turning with the hip straight and bent 90°; bent further, or pulled back, there is less room, down to none at the very ends.
+// (Hip capsule, 8 cadavers, 5 N·m: rotation without resistance 50° in the middle, 41 to 44° less in full extension, deep flexion and full adduction; van Arkel et al. 2015.) Shape: the arc of an ellipse over the flexion, a factor
+// on both. HIP_ENDS = the ends of professional dancers, so what the most flexible people do stays possible: -42° (arabesque; Duthon et al. 2015) and 133 + 2 SD of 10 = 153° (splits in the scanner, 59 hips; Kolo et al. 2013).
+// Check, not used to choose it: in those splits, bent 133°, the furthest was 49° of spreading and 41.5° of turning; this gives 49 and 39.
+export const HIP_ENDS = [-42, 153];
+const hipSpan = (f, [lo, hi]) => { const u = (2 * f - lo - hi) / (hi - lo); return Math.max(0.05, 1 - u * u); };
+export const hipRoom = (f, ends = HIP_ENDS) => (f > 90 ? Math.sqrt(hipSpan(f, ends) / hipSpan(90, ends)) : f < 0 ? Math.sqrt(hipSpan(f, ends) / hipSpan(0, ends)) : 1);
+// A THIGH ACROSS THE BODY CAN HARDLY TURN OUTWARD. The same paper: with the thigh as far across as it goes, 41 ± 13° less rotation without resistance than in the middle (50 ± 10°), at 60° of flexion; also at 0, 30, 90 and 112°
+// (table 2, p <= 0.012). LIM had both ends at the same time. Same shape as above, over the way across: x = adduction / its end at that flexion, factor √(1 - x²) on the END of the outward turn, so no new number; where the discomfort begins stays (the paper measures where the turn stops), and so does the flexibility of one person. Only outward [assumption]: how the loss
+// is divided over the two directions is only in a figure; bent, across and turned outward is the position in which the iliofemoral ligament was seen to stop the turn (fig. 1). Not for spreading: less room there too
+// in the paper, but climbers do stand spread and turned out.
+export const hipAcross = (abd, end) => { const x = Math.max(0, -abd) / end; return Math.sqrt(Math.max(0.05, 1 - x * x)); };
+// ONE BODY HAS ONE FLEXIBILITY (hard, everywhere). Every end in LIM is what about 1 person in 44 reaches (mean + 2 SD). Five of them in one pose is not 'flexible' but somebody who does not exist. So every angle beyond the mean counts
+// in standard deviations t, and Q = the squared distance from the average person to the nearest one who reaches all of them at once. Limit: √Q <= most = 2, as rare as one single end of LIM: no new number.
+//   Q = Σ t². Joints do not go along: in 78 people of 20-29 the main pattern is flexible arms OR a flexible trunk and hips, no general flexibility (Moromizato et al. 2016; left out completely [assumption]). Left and right of the same
+//   direction do: sides = 0.6, from the same paper (hip flexion of women: SD of the mean of both sides 7.8, of their difference 7.7 [derived]). Then Q = (x² + y² - 2·r·x·y) / (1 - r²), or the larger one alone when the other is
+//   less than r times that.
+//   [mean, mean + 2 SD]: women, passive, same paper: hip flexion 130.4 ± 7.8, extension 16.1 ± 3.7, knee 148.9 ± 5.0, plantar flexion 54.1 ± 6.6. Elbow 150 (CDC, women 20-44) and + 10, pronation 82 (CDC) and + 12 [assumption].
+//   The rest: norm and extreme of LIM (partly estimates, see there). Not counted, because the average person already reaches the limit: wrist (palm 89.6, back 83.7; sideways 39.4 ± 11.8 and 28.8 ± 10.8, only a summary was read)
+//   and dorsiflexion with weight on the foot (39, Baumbach 2014). degrees: one SD as an angle, only to give the excess the size of the other limits (hip flexion).
+export const LITHE = { hipFlex: [130.4, 146], hipExt: [16.1, 23.5], knee: [148.9, 158.9], plantar: [54.1, 67.3], elbow: [150, 160], pro: [82, 94], sides: 0.6, most: 2, degrees: 7.8 };
+// Tilt of the foot against the shin, degrees [norm, extreme]: inversion (sole inward), eversion. Norm: AAOS 0–35 and 0–15. Extreme: women 42.1 ± 9.0 in total (50 women of 19-25, arthrometer, 4 N·m; PMC3070499), so
+// mean + 2 SD = 60 against 50 for the norm, divided in the same proportion [assumption].
+export const FOOT_TILT = { inv: [35, 42], ev: [15, 18] };
+// Wrist of a hand that can turn about the edge of its hold (stancePose.js HAND), degrees [norm, extreme] bent back and towards the palm. Norm: what climbers do on such a hold: open hand on a cut-in edge, wall
+// leaning over 20 degrees, 11 climbers: 10.2 (SD 9.2) bent back left, 4.4 (7.6) right (Fischer 2024, doi 10.3390/bioengineering11040370, table 5) = together 7.3 (8.9), mean +- 2 SD. The same on steeper walls and on
+// a jug [assumption]. Extreme: that of the wrist itself. It costs as every end of range. On other holds the hand cannot turn and the wrist has to bend: there only the wrist's own range counts, as before.
+export const HOOK_WRIST = { back: [25, LIM.wrist.ext[1]], palm: [10.5, LIM.wrist.flex[1]] };
+
+// EVERY BODY ITS OWN JOINTS. All the numbers above together are one table: that of the standard body (STANDARD: an average woman's mean, and a person who can go 2 SD beyond it: Erika). Another body has `limber` in its
+// data (situation.js bodyData):
+//   limber = { reach: 2, shift: { hip: 0, knee: 0, ankle: 0, shoulder: 0, elbow: 0, wrist: 0, back: 0, neck: 0, all: 0 } }     what is left out is as in STANDARD
+//   shift  the average of the group this body belongs to, or what is known of this person: so many SD more (+) or less (-) supple than the standard, per joint. It moves mean and end together
+//   reach  how many SD this body can go beyond that average, in one joint or shared by all of them (ONE BODY HAS ONE FLEXIBILITY: √(Σ t²) <= reach). The mean stays, the end moves
+// One SD = half of [norm, extreme], as those pairs were made (mean, mean + 2 SD). For the pairs that were not made so (turn of the foot: Siegler's SD is 7.6 and 6.0, here 5 and 3.5; dorsiflexion; the estimates) it is a measure
+// of the same size [assumption]. Joints apart, because supple hips say nothing about shoulders (Moromizato et al. 2016). Not moved: the sideways play of knee and elbow (measurement error of the model), the straight-leg slope,
+// and the pull of the tendons (body/passive.js, average people of Silder et al. 2007): a stiffer body stops earlier but its tendons do not pull earlier yet.
+export const STANDARD = { lim: LIM, lithe: LITHE, tilt: FOOT_TILT, ends: HIP_ENDS, hook: HOOK_WRIST };
+const LEAST_REACH = 0.25; // SD: with no room at all between mean and end the limits have no slope [numerical]
+export function jointsOf({ reach = 2, shift = {} } = {}) {
+  const by = (group) => (shift.all || 0) + (shift[group] || 0), far = Math.max(LEAST_REACH, reach);
+  const pair = ([p, q], group) => { const sd = (q - p) / 2, m = Math.max(0, p + by(group) * sd); return [m, Math.max(m + LEAST_REACH * sd, p + (by(group) + far) * sd)]; }; // (an end below zero would forbid standing straight)
+  const all = (o, group, keep = []) => Object.fromEntries(Object.entries(o).map(([k, p]) => [k, Array.isArray(p) && !keep.includes(k) ? pair(p, group) : p]));
+  const lim = { hip: all(LIM.hip, 'hip'), knee: all(LIM.knee, 'knee', ['hinge']), ankle: all(LIM.ankle, 'ankle'), shoulder: all(LIM.shoulder, 'shoulder'), elbow: all(LIM.elbow, 'elbow', ['hinge']), forearm: all(LIM.forearm, 'elbow'), wrist: all(LIM.wrist, 'wrist'), spine: all(LIM.spine, 'back'), neck: all(LIM.neck, 'neck') };
+  const lithe = { ...LITHE, hipFlex: pair(LITHE.hipFlex, 'hip'), hipExt: pair(LITHE.hipExt, 'hip'), knee: pair(LITHE.knee, 'knee'), plantar: pair(LITHE.plantar, 'ankle'), elbow: pair(LITHE.elbow, 'elbow'), pro: pair(LITHE.pro, 'elbow') }; // (every pair ends at `reach` SD, so √Q <= 2 halves of a pair is √(Σ t²) <= reach)
+  const { ext, flex } = lim.wrist, hook = { back: [HOOK_WRIST.back[0] * Math.min(1, ext[1] / LIM.wrist.ext[1]), ext[1]], palm: [HOOK_WRIST.palm[0] * Math.min(1, flex[1] / LIM.wrist.flex[1]), flex[1]] };
+  return { lim, lithe, tilt: all(FOOT_TILT, 'ankle'), ends: [HIP_ENDS[0] - (lim.hip.ext[1] - LIM.hip.ext[1]), HIP_ENDS[1] + lim.hip.flex[1] - LIM.hip.flex[1]], hook };
+}
+const TABLES = new WeakMap(); // the table of a body: the same object as long as the body is the same one
+export function jointsFor(body) { if (!body?.limber) return STANDARD; let q = TABLES.get(body); if (!q) TABLES.set(body, q = jointsOf(body.limber)); return q; }
 const clamp01 = (t) => Math.min(1, Math.max(0, t));
 const lv = (p, L) => p[0] + (L - 1) * (p[1] - p[0]);
 const mix = (p, q, t) => [p[0] + (q[0] - p[0]) * clamp01(t), p[1] + (q[1] - p[1]) * clamp01(t)];
@@ -112,45 +169,47 @@ const pw = (x, knots) => {
 // x > hi = too far on the high side, −x > lo = too far on the low side. part: 'arm' | 'leg' | 'spine' | 'neck'.
 // Used by violations() and by range(): exactly the same limits.
 const ONCE = [], KEEP = 8; let next = 0; // the last answers of boundsOf, by the angles themselves (an object that is not changed any more)
-export function boundsOf(part, a) { // = bounds, for the same angles asked several times in a row; the answer is only read
-  for (let i = 0; i < ONCE.length; i++) if (ONCE[i].a === a) return ONCE[i].B;
-  const q = { a, B: bounds(part, a) }; ONCE[next] = q; next = (next + 1) % KEEP; return q.B;
+export function boundsOf(part, a, J = STANDARD) { // = bounds, for the same angles asked several times in a row; the answer is only read
+  for (let i = 0; i < ONCE.length; i++) if (ONCE[i].a === a && ONCE[i].J === J) return ONCE[i].B;
+  const q = { a, J, B: bounds(part, a, J) }; ONCE[next] = q; next = (next + 1) % KEEP; return q.B;
 }
-export function bounds(part, a) {
+export function bounds(part, a, J = STANDARD) { // J = the table of the body (jointsFor)
+  const { lim } = J;
   if (part === 'leg') {
-    const H = LIM.hip, K = LIM.knee, A = LIM.ankle;
+    const H = lim.hip, K = lim.knee, A = lim.ankle;
     const t = (a.flex || 0) / 90;                    // 0 = hip extended, 1 = flexed 90°
     const kneeBend = Math.max(0, a.kflex || 0);
     const slr = [H.slr[0] + H.slrSlope * kneeBend, H.slr[1] + H.slrSlope * kneeBend];
     const k = Math.min(1, kneeBend / 90);            // the shin only rotates with the knee bent
+    const r = hipRoom(a.flex || 0, J.ends), room = (p) => [r * p[0], r * p[1]], across = room(mix(H.add0, H.add90, t)), c = hipAcross(a.abd || 0, across[1]), er = room(mix(H.er0, H.er90, t));
     return {
       flex: { x: a.flex, hi: ['hip.flexion', [Math.min(H.flex[0], slr[0]), Math.min(H.flex[1], slr[1])]], lo: ['hip.extension', H.ext] },
-      abd: { x: a.abd, hi: ['hip.abduction', mix(H.abd0, H.abd90, t)], lo: ['hip.adduction', mix(H.add0, H.add90, t)] },
-      rot: { x: a.rot, hi: ['hip.internalRotation', mix(H.ir0, H.ir90, t)], lo: ['hip.externalRotation', mix(H.er0, H.er90, t)] },
+      abd: { x: a.abd, hi: ['hip.abduction', room(mix(H.abd0, H.abd90, t))], lo: ['hip.adduction', across] },
+      rot: { x: a.rot, hi: ['hip.internalRotation', room(mix(H.ir0, H.ir90, t))], lo: ['hip.externalRotation', [Math.min(er[0], c * er[1]), c * er[1]]] },
       kflex: { x: a.kflex, hi: ['knee.flexion', K.flex] },
       krot: { x: a.krot, hi: ['knee.internalRotation', [K.ir[0] * k, K.ir[1] * k]], lo: ['knee.externalRotation', [K.er[0] * k, K.er[1] * k]] },
       khinge: { x: a.khinge, hi: ['knee.sideways', K.hinge] },
       dorsi: { x: a.dorsi, hi: ['ankle.dorsiflexion', mix(A.dorsiStraight, A.dorsiBent, kneeBend / 20)], lo: ['ankle.plantarflexion', A.plantar] },
-      // turning the foot in/out under the ankle relative to the shin (ESTIMATE); since step 2 also in the pose audit (toes into
+      // turning the foot in/out under the ankle relative to the shin; since step 2 also in the pose audit (toes into
       // the wall with the knee out to the side must stand out)
-      fyaw: { x: a.fyaw, hi: ['ankle.footInward', A.yaw], lo: ['ankle.footOutward', A.yaw] },
+      fyaw: { x: a.fyaw, hi: ['ankle.footInward', A.yawIn], lo: ['ankle.footOutward', A.yawOut] },
     };
   }
   if (part === 'arm') {
-    const S = LIM.shoulder, W = LIM.wrist, e = a.elev ?? 90;
+    const S = lim.shoulder, W = lim.wrist, e = a.elev ?? 90;
     return {
       rot: { x: a.rot, hi: ['shoulder.externalRotation', pw(e, [[30, S.er0], [90, S.er90], [120, S.erUp]])],
         lo: ['shoulder.internalRotation', pw(e, [[30, S.ir0], [90, S.ir90], [150, S.ir150]])] },
       behind: { x: a.behind, hi: ['shoulder.extension', pw(e, [[60, S.ext0], [90, S.ext90], [150, S.ext150]])] },
       cross: { x: a.cross, hi: ['shoulder.crossing', pw(e, [[100, S.cross], [150, S.crossUp]])] },
-      eflex: { x: a.eflex, hi: ['elbow.flexion', LIM.elbow.flex] },
-      ehinge: { x: a.ehinge, hi: ['elbow.sideways', LIM.elbow.hinge] },
-      pro: { x: a.pro, hi: ['forearm.pronation', LIM.forearm.pro], lo: ['forearm.supination', LIM.forearm.sup] },
+      eflex: { x: a.eflex, hi: ['elbow.flexion', lim.elbow.flex] },
+      ehinge: { x: a.ehinge, hi: ['elbow.sideways', lim.elbow.hinge] },
+      pro: { x: a.pro, hi: ['forearm.pronation', lim.forearm.pro], lo: ['forearm.supination', lim.forearm.sup] },
       wflex: { x: a.wflex, hi: ['wrist.flexion', W.flex], lo: ['wrist.extension', W.ext] },
       wdev: { x: a.wdev, hi: ['wrist.radial', W.rad], lo: ['wrist.ulnar', W.uln] },
     };
   }
-  const R = LIM[part], nm = part === 'spine' ? 'back' : 'neck';
+  const R = lim[part], nm = part === 'spine' ? 'back' : 'neck';
   return {
     flex: { x: a.flex, hi: [nm + '.flexion', R.flex], lo: [nm + '.extension', R.ext] },
     lat: { x: Math.abs(a.lat), hi: [nm + '.lateral', R.lat] },
@@ -160,9 +219,9 @@ export function bounds(part, a) {
 // How many degrees a limb pose lies beyond the EXTREME range (largest excess over the joints in `a`; angles
 // that are missing do not count). > TOL = "impossible" (violations level 2). Independent of flexibility: the
 // extreme limit is the most a human can do.
-export function beyond(part, a) {
+export function beyond(part, a, J = STANDARD) {
   let m = 0;
-  for (const b of Object.values(bounds(part, a))) {
+  for (const b of Object.values(bounds(part, a, J))) {
     if (!Number.isFinite(b.x)) continue;
     if (b.hi) m = Math.max(m, b.x - b.hi[1][1]);
     if (b.lo) m = Math.max(m, -b.x - b.lo[1][1]);
@@ -181,12 +240,16 @@ const _q = new THREE.Quaternion();
 export const carry = (v, a, b) => v.clone().applyQuaternion(_q.setFromUnitVectors(a, b));
 // v perpendicular to axis (normalised)
 export const perp = (v, axis) => v.clone().addScaledVector(axis, -v.dot(axis)).normalize();
+// how much of a turn of the foot (degrees, + = inward) is in the shin, knee kflex degrees bent (THE FOOT, above)
+export const shinTurn = (turn, kflex, { lim } = STANDARD) => { const k = clamp01(kflex / 90); return Math.max(-lim.knee.er[1] * k, Math.min(lim.knee.ir[1] * k, turn)); };
 const comb = (fr, v) => fr.r.clone().multiplyScalar(v.x).addScaledVector(fr.u, v.y).addScaledVector(fr.f, v.z);
 
 export class Anatomy {
   // Call while the skeleton is in the T-pose and the character faces the wall.
-  constructor(character, B) {
-    this.B = B;
+  // pitch = angle between the line ankle - ball and the sole (thickness.js SHOE); without it: the sole is level in the T-pose
+  // joints = the table of this body (jointsFor)
+  constructor(character, B, pitch, joints = STANDARD) {
+    this.B = B; this.joints = joints;
     this.chest = B.body[1];
     character.updateMatrixWorld(true);
     const cq = wq(character);
@@ -204,6 +267,7 @@ export class Anatomy {
     this.long = new Map();
     for (const n of ['lh', 'rh', 'lf', 'rf']) for (const i of [0, 1]) this.long.set(B[n][i], B[n][i + 1].position.clone().normalize());
     for (const n of ['lf', 'rf']) if (B[n][3]) this.long.set(B[n][2], B[n][3].position.clone().normalize()); // foot → toes
+    this.pitch = Object.fromEntries(['lf', 'rf'].map((n) => [n, pitch != null ? pitch / D : Same.asin(-wpos(B[n][3]).sub(wpos(B[n][2])).normalize().dot(U0))]));
     // T-pose direction of upper arm and thigh in the frame of torso/pelvis
     this.rest = {};
     for (const n of ['lh', 'rh', 'lf', 'rf']) {
@@ -219,7 +283,7 @@ export class Anatomy {
 
   // Range [low, high] per angle at this character's flexibility (same bounds as violations)
   range(part, a) {
-    const b = bounds(part, a), L = this.flexibility, out = {};
+    const b = bounds(part, a, this.joints), L = this.flexibility, out = {};
     for (const [k, v] of Object.entries(b)) out[k] = [v.lo ? -lv(v.lo[1], L) : -Infinity, v.hi ? lv(v.hi[1], L) : Infinity];
     return out;
   }
@@ -252,7 +316,7 @@ export class Anatomy {
     if (Math.abs(a.abd) < 45 && a.flex > -60 && a.flex < 150) return a;
     const wrap = (x) => (x > 180 ? x - 360 : x <= -180 ? x + 360 : x);
     const b = { flex: fw(a.flex + 180), abd: (a.abd >= 0 ? 180 : -180) - a.abd, rot: wrap(a.rot + 180) };
-    const zr = this.zero ? this.zero[n].rot : 0, H = LIM.hip;
+    const zr = this.zero ? this.zero[n].rot : 0, H = this.joints.lim.hip;
     const over = (o) => excess(o.flex, -H.ext[0], H.flex[0]) + excess(o.abd, -H.add90[0], H.abd90[0]) +
       excess(o.rot - zr, -H.er0[0], H.ir0[0]);
     return over(b) < over(a) ? b : a;
@@ -309,8 +373,7 @@ export class Anatomy {
       o.krot = this.twist(as, refS, medS); // + = internal rotation of the shin
       const t = Toe.clone().sub(A).normalize();
       const medShank = perp(sh.r.clone().multiplyScalar(-s), sd);
-      o.dorsi = atan2D(t.dot(as), t.dot(sd));              // shin-foot angle (larger = toes up)
-      o.fyaw = atan2D(t.dot(medShank), t.dot(as));         // toes in (+) / out (−)
+      Object.assign(o, this.foot(as, medShank, sd, this.sole(n, t, this.axes(B[n][2]).r)));
       if (z) for (const k of ['rot', 'krot', 'dorsi', 'fyaw']) o[k] -= z[n][k];
       out[n] = o;
     }
@@ -319,6 +382,14 @@ export class Anatomy {
     if (B.head) out.neck = this.trunk(T, this.axes(B.head));
     if (z) for (const k of ['spine', 'neck']) if (out[k]) for (const m of ['flex', 'lat', 'rot']) out[k][m] -= z[k][m];
     return out;
+  }
+
+  // Line of the sole (towards the toes) and the axis square to it (up), from the line ankle - ball t and the right of the foot r: the same as kernel/pose.ts soleAxes
+  sole(n, t, r) { const q = perp(r, t), up = new THREE.Vector3().crossVectors(q, t), c = Same.cos(this.pitch[n]), s = Same.sin(this.pitch[n]); return { so: t.clone().multiplyScalar(c).addScaledVector(up, s), up: up.multiplyScalar(c).addScaledVector(t, -s) }; }
+  // Angles of the foot under the shin: front, inner side and long axis (downwards) of the shin as it is turned
+  foot(front, inner, sd, { so, up }) {
+    const uf = up.dot(front), us = up.dot(sd);
+    return { dorsi: atan2D(-uf, -us), inv: -asinD(up.dot(inner)), fyaw: atan2D(so.dot(inner), so.dot(sd) * uf - so.dot(front) * us) };
   }
 
   // Signed angle of v about an axis, measured from ref0 (0°) to ref90 (+90°)
@@ -416,7 +487,7 @@ export class Anatomy {
     for (const [key, part] of parts) {
       if (!A[key]) continue;
       const pre = part === 'arm' || part === 'leg' ? key + '.' : '';
-      for (const b of Object.values(bounds(part, A[key]))) {
+      for (const b of Object.values(bounds(part, A[key], this.joints))) {
         if (b.hi) over(pre + b.hi[0], b.x, b.hi[1]);
         if (b.lo) over(pre + b.lo[0], -b.x, b.lo[1]);
       }

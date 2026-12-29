@@ -4,7 +4,7 @@
 //   plan(move, { A, R, G, B }, run)  → Promise of { ok, C, spans, J, frames, time, wrong, worst, jump, jumpAt } (plain data; jump = the most sudden step of a joint, m/s, only reported: pathLimits.js). run(list of tasks) → Promise of their results, in the same order
 //   finish(move, { C, spans }, run)  a path that was found → its times and how it is shown, with the poses divided over the workers
 //   task(move, t)                    one task (plain data in and out), done in a worker. Its answer only depends on the move and on t. { do: 'time', path } = finish in one worker
-import { frames, timed, placeAt, placesBetween, fineFrames, evalFrame, HEAD_RATE, touches } from './movePath.js';
+import { frames, timed, placeAt, placesBetween, fineFrames, evalFrame, HEAD_RATE, touches, frameTol as tolOf } from './movePath.js';
 import { searchPath, doTask, jointsOf } from './pathSearch.js';
 import { playOf } from './pathPlay.js';
 import { EASE } from './pathEase.js';
@@ -12,10 +12,8 @@ import { TEMPO } from './pathTempo.js';
 import { suddenStep } from './pathLimits.js';
 import { headTrack, headSpeed } from './headTrack.js';
 
-export const VERSION = 'sqp-8';
+export const VERSION = 'sqp-9';
 export const FRAMES = 60; // frames per span with a time (as movePathTest.js and moveSheet.js)
-// what a frame may break a limit by: body in a hold 0, in the wall or crash pad 1 mm, joints and body against body 1° or 1 cm; the hand or foot may not stay behind (as tools/planHall.js) [assumption]
-const tolOf = (k) => (/ hold \d+$/.test(k) ? 1e-9 : / wall$|^mat| mat$/.test(k) ? 1e-3 : 0.01);
 
 export const task = (move, t) => (t.do === 'time' ? alone(move, finished(move, t.path)) : t.do === 'finish' ? t.list.map((x) => PIECES[t.what](move, x)) : doTask(move, { ...t, best: t.best ?? Infinity })); // (Infinity is lost in JSON)
 

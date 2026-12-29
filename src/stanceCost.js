@@ -7,6 +7,7 @@
 //
 // HARD LIMITS (limits: Map(name → excess), ≤ 0 = fine; metres, or degrees / 100, so that 1 cm weighs as much as 1°):
 //   miss: every limb reaches its hold · body not through the wall, not through a hold · joints within "extreme" (LIM in anatomy.js, coupled) ·
+//   all joints together ask no more than one flexible person has (LITHE in anatomy.js) ·
 //   heel ≤ 45° · shoe not in the wall or the crash pad (its own hold it may touch) · body not through itself ('own …', selfLimits) · only two contacts carry, or one: 'two contacts' (centre of mass above their line / straight above or below the one, solved in stancePose.js; one name for both, moveRules.js reads it). And equilibrium inside the friction cones and the hand capacity (not a number: ok / not ok).
 // ROLES, one cost: 'rest' = all contacts carry (a limb marked `loose` is in the air and is no contact). Letting go and grabbing are two stances with the same
 //   carrying contacts (Bretl 2006), and the body may move between them:
@@ -37,10 +38,9 @@
 //   1000. Broken limits: 10⁴ · (1 + Σ excess).
 import * as Same from './sameMath.js';
 import * as THREE from './three.js';
-import { LIM } from './anatomy.js';
-import { BODIES } from './bodies.js';
+import { LIM, FOOT_TILT, jointsFor } from './anatomy.js';
 import { wall, withFloor } from './wallShape.js';
-import { stancePose, massPose, turnLimb, setContext, legSlots, HAND_AT, REACH_EPS, CORE, DENT, DUO, EYES, NECK_SHARE } from './stancePose.js';
+import { stancePose, massPose, turnLimb, setContext, legSlots, HAND_AT, REACH_EPS, CORE, THIGH_TOP, DENT, DUO, EYES, NECK_SHARE } from './stancePose.js';
 import { solveForces, forceSystem, solveBase, solveNear } from './body/fastStatics.js';
 import { passiveMoments, genericShare } from './body/passive.js';
 import { strengthFor, FMAX_BW, GRIP_BW, MU, G } from './body/strength.js';
@@ -53,13 +53,17 @@ import { shoeOf, forBodyOf } from './bodyPlan.js';
 import { K, LAYOUT as L, view, at } from './kernel.js';
 
 export { strengthFor };
-export const COST_VERSION = 'step1-5.7'; // raise it when the cost of a given stance changes (stored with every saved stance)
+export const COST_VERSION = 'step1-6.2'; // raise it when the cost of a given stance changes (stored with every saved stance)
 const D = Math.PI / 180, LIMBS = ['lh', 'rh', 'lf', 'rf'];
 
 // ---- choices (all metres unless said otherwise; the same as the research prototype) ----
 const SKIN = 0.01; // knee, elbow (and hip bone, chest, head of a body without a measured shape): thickness + 1 cm from the wall [assumption; TOUCH in wallShape.js is 1 cm the other way]
 const FREE_FOOT_R = [0.053, 0.04]; // m: ankle, ball of the foot with the shoe, for a free foot against the holds (as FOOT_R in movePath.js) [assumption]
 const HOLD_HIT = 0.015; // a body part may touch a hold this deep (clear.js)
+// SOLE_LOW: how far the sole of a standing foot slopes down from the toes to the heel, seen from the hold (hard, on every wall). The front of the shoe lies on the hold; when the heel drops the toes stay there
+// and bend down against the rest of the foot. The joint of the toes bends down 23 to 45° (overviews of the big toe, only the summaries were read): 45 = what nobody passes. A rounded hold or a soft shoe is not
+// counted [assumption]. Without this limit (it was 127°, free) a leg stood upside down on its hold: knee under the foot, toes straight up. On a roof the hold looks down into the wall, there a knee under the foot is ordinary.
+export const SOLE_LOW = 45, TOE_BEND = 23; // degrees (TOE_BEND: how far toes that carry are bent, below)
 export const HEEL_MAX = 45; // degrees [assumption]: with one contact point and no toes, standing on tiptoe would be free
 const NEAR = 0.1, NEAR_HOLD = 0.3; // beyond these distances the clearance along a segment / to a hold is not reported exactly / at all
 const FMAX_TYPE = { jug: 'jug', top: 'jug', edge: 'ledge', crimp: 'crimp', sloper: 'sloper' }; // (as forceView.js) [assumption]
@@ -67,17 +71,11 @@ export const INCUT = { jug: 1, top: 1 }; // these are cut in as far as the wall 
 // Friction a foot may use: climbing rubber slides at 0.76–1.14 and holds still at 0.97–1.21 (Elkington 2024, table 6). The lowest sliding value: a foot that slips a little
 // holds again there. That climbers keep this margin is an [assumption]; without it a foot at the very edge of slipping cost nothing. (MU.foot in strength.js = 1.0.)
 export const FOOT_GRIP = 0.76;
-// Tilt of the foot against the shin, degrees [norm, extreme]: inversion (sole inward), eversion. Norm: AAOS 0–35 and 0–15. Extreme: women 42.1 ± 9.0 in total (50 women of 19-25, arthrometer, 4 N·m; PMC3070499), so
-// mean + 2 SD = 60 against 50 for the norm, divided in the same proportion [assumption].
-export const FOOT_TILT = { inv: [35, 42], ev: [15, 18] };
-// Wrist of a hand that can turn about the edge of its hold (stancePose.js HAND), degrees [norm, extreme] bent back and towards the palm. Norm: what climbers do on such a hold: open hand on a cut-in edge, wall
-// leaning over 20 degrees, 11 climbers: 10.2 (SD 9.2) bent back left, 4.4 (7.6) right (Fischer 2024, doi 10.3390/bioengineering11040370, table 5) = together 7.3 (8.9), mean +- 2 SD. The same on steeper walls and on
-// a jug [assumption]. Extreme: that of the wrist itself (anatomy.js). It costs as every end of range. On other holds the hand cannot turn and the wrist has to bend: there only the wrist's own range counts, as before.
-export const HOOK_WRIST = { back: [25, LIM.wrist.ext[1]], palm: [10.5, LIM.wrist.flex[1]] };
+export { FOOT_TILT }; // (the ends of every joint of a body: anatomy.js)
 // A hollow back turns less far: 23.8 % (SD 7.8) less in full extension than upright (10 men, pushed; Drake & Callaghan 2008). In between a straight line, full extension = the extreme limit
 // of anatomy.js [assumption]. A round back turned 13.8 % further there; that is not used, because it would widen a limit (the furthest turn of 16 people was 41°, McKinnon 2017; the limit is 40°).
 const HOLLOW_TWIST = 0.238;
-export const twistEnd = (flex) => LIM.spine.rot[1] * (1 - HOLLOW_TWIST * Math.min(1, Math.max(0, -flex) / LIM.spine.ext[1]));
+export const twistEnd = (flex, lim = LIM) => lim.spine.rot[1] * (1 - HOLLOW_TWIST * Math.min(1, Math.max(0, -flex) / lim.spine.ext[1]));
 const SHIFT = 1e-4, SHIFT_UNIT = 0.06; // cost of 6 cm slide
 // Hand of a free arm: wrist → tip of the middle finger, straight, as a share of the forearm. Measured on the skeleton of the standard body: 9.5 + 3.7 + 3.0 + 2.8 = 19.0 cm against 28.3 cm.
 // The same share for the other bodies, and a hanging hand as long as a straight one [assumption].
@@ -96,7 +94,7 @@ const HEAD_LENGTH = 0.17; // m: head bone → crown (thickness.js SHAPE)
 const LEG_AT = { lf: [11, 13, 15], rf: [12, 14, 16] };
 const RELAX = [[1.25, 400], [1.7, 500], [3, 600], [8, 700]]; // [cones × , penalty] when there is no equilibrium
 const NOTHING = 1000;
-constants({ TILT: FOOT_TILT, HOOK_WRIST, HOLLOW_TWIST, EYES, NECK_SHARE, HEEL_MAX, SKIN, NEAR, SHIFT, SHIFT_UNIT, NEAR_HOLD, HOLD_HIT, HAND_LENGTH, CORE, DENT, DUO, FIST, FREE_FOOT: FREE_FOOT_R }); // (the kernel gets them from here: there are no numbers of the cost in it)
+constants({ HOLLOW_TWIST, EYES, NECK_SHARE, HEEL_MAX, SOLE_LOW, SKIN, NEAR, SHIFT, SHIFT_UNIT, NEAR_HOLD, HOLD_HIT, HAND_LENGTH, CORE, THIGH_TOP, DENT, DUO, FIST, FREE_FOOT: FREE_FOOT_R }); // (the kernel gets them from here: there are no numbers of the cost in it)
 
 const HAND_STEP = 8 * D; // typical step of the angle of a hand on its hold (stancePose.js HAND), as the heel
 // The typical steps of the two numbers for the hands: that angle as a part of the largest turn of the holds given; [] = no hand can turn
@@ -113,22 +111,30 @@ export function holdNormal(c) {
   return add(mul(c.up, Same.cos(t)), mul(c.out, -Same.sin(t)));
 }
 // THE FOOT ON A CUT-IN HOLD OF AN OVERHANG (c.hook). The edge of such a hold is level, so it can carry a foot straight up just like a hand (holdNormal). This comes ON TOP of what the foot could do
-// already (friction about c.up): both and every sum of the two (hookCone in body/flatStatics.js). Friction under the shoe holds what
-// it always held: a pull towards the wall of at most FOOT_GRIP × the push along the wall. What the foot pulls beyond that hangs on the bent toes: moment = pull × distance from the ball of the
-// foot (the joint of the toes) to the hold. That is one more joint with a strength of its own: it counts as (moment / strength)² and above 100 % the stance cannot be held.
+// already (friction about c.up): both and every sum of the two (hookCone in body/flatStatics.js).
+// THE SOLE CARRIES (c.shoe, every foot on a hold; kernel/soles.ts). A hold can only push against the sole of a shoe: the force on the foot also has to fit the shoe, however it is turned. Without this a foot
+// below its hold, toes up, hung on it as on a hand: leg and foot in one line, nothing in the ankle, almost free. In the axes of the shoe: friction under the sole holds a force towards the toes of at most
+// FOOT_GRIP × the force square into the sole. What is beyond that hangs on the bent toes: moment = that part × distance from the ball of the foot (the joint of the toes) to the hold. One more joint with a
+// strength of its own: it counts as (moment / strength)² and above 100 % the stance cannot be held. And the toes bend down no further than TOE_BEND, so the force is never further than that + the friction
+// angle (23 + 37 = 60°) from square into the sole. The other way (heel up) nothing is asked: the sole goes on round the tip of a climbing shoe, and HEEL_MAX is there. Hooks with the heel or the top of the
+// toes are other contacts, that do not exist here.
+// TOE_BEND: the joint of the toes bends down 23 to 45° (overviews of the big toe, only the summaries were read). The lowest value: at the end of that range the toe flexors have no force left, and a
+// climbing shoe is stiffer than a bare foot [assumption].
 // TOE_FLEX: largest moment of the toe flexors, one foot, N·m per kg: 0.22 ± 0.05, 28 male sport students (Goldmann & Zedler 2021; also the non-sprinters of the sprint study of that group);
 // only the summaries were read, the lowest of the values found (gymnasts, women: 0.41–0.45). The same per kg for other women [assumption]. Without a climbing shoe.
-export const TOE_FLEX = 0.22;
+// That is with the ankle and toes in their best position. Toes that hook under a pointed foot are weaker: 6.3 against 14.2 N·m in the best position (20 men, Goldmann & Brüggemann 2012, doi
+// 10.1111/j.1469-7580.2012.01524.x, only the summary was read): 0.22 × 6.3 / 14.2 = 0.098. A hanging foot is always such a foot.
+export const TOE_FLEX = 0.098;
 const TOE_PART = 0.5; // the hold lies halfway the part of the shoe beyond the ball [assumption]; the length of that part comes from the shoe itself (thickness.js SHOE: Erika 12.3 cm)
 const toeArm = (key) => { const s = shoeOf(key); return TOE_PART * (s ? Math.max(...s.front.map((q) => q[0])) : 0.12); }; // m
-const hookOf = (S, c, body) => ({ pull: c.out.map((x, i) => -x - FOOT_GRIP * c.up[i]), arm: toeArm(S.body.key), max: TOE_FLEX * body.mass, edge: holdNormal(c) }); // moment = arm × (pull · force)
-function contactsOf(S, load, body, factor) {
+const shoeHold = (S, body) => (shoeOf(S.body.key) ? { shoe: { arm: toeArm(S.body.key), max: TOE_FLEX * body.mass, bend: TOE_BEND * D } } : {}); // (a body without a measured shoe has no sole)
+function contactsOf(S, load, body, factor) { const grip = body.strong?.grip ?? 1;
   const W = body.mass * G;
   return load.map((n) => { // (c.part: only a part of the fingers is on the hold, makeRoom.js)
     const c = S.limbs[n], part = c.part ?? 1;
     return n[1] === 'h'
-      ? { limb: n, p: c.p, n: holdNormal(c), t1: c.side, mu: MU.hand, fmax: (c.fmax ?? GRIP_BW[FMAX_TYPE[c.type]]) * factor * W * part, fref: (c.fmax ?? FMAX_BW[FMAX_TYPE[c.type]]) * factor * W * part }
-      : c.hook ? { limb: n, p: c.p, n: c.up, t1: c.side, mu: FOOT_GRIP, hook: hookOf(S, c, body) } : { limb: n, p: c.p, n: c.up, t1: c.side, mu: FOOT_GRIP };
+      ? { limb: n, p: c.p, n: holdNormal(c), t1: c.side, mu: MU.hand, fmax: (c.fmax ?? GRIP_BW[FMAX_TYPE[c.type]]) * factor * W * part * grip, fref: (c.fmax ?? FMAX_BW[FMAX_TYPE[c.type]]) * factor * W * part * grip }
+      : { limb: n, p: c.p, n: c.up, t1: c.side, mu: FOOT_GRIP, ...(c.hook ? { hook: { edge: holdNormal(c) } } : {}), ...shoeHold(S, body) };
   });
 }
 
@@ -207,7 +213,7 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
   if (!['balance', 'measured', 'penalty'].includes(passive)) throw new Error(`unknown passive ${passive}`);
   if (role !== 'rest' && !S.next) throw new Error(`no next hold: ${role} does not exist`);
   if (role === 'G' && !onNext(S)) throw new Error('G asks for the situation after the move: limbs[next.n] on the new hold');
-  const body = BODIES[S0.body.key], strength = strengthFor(body), shape = paddedWall(S.wall || wall.shape, S.floor);
+  const { body } = forBodyOf(S0.body), strength = strengthFor(body), shape = paddedWall(S.wall || wall.shape, S.floor);
   const load = LIMBS.filter((n) => S.limbs[n] && !S.limbs[n].loose && !(role !== 'rest' && n === S.next.n)), contacts = contactsOf(S, load, body, fmax);
   const wallOnly = S.wall || wall.shape, limbs = { ...S.limbs }; // (room in front of the wall for the shoe; the crash pad is a limit only)
   const roomed = (c) => ({ ...c, room: wallOnly.dist(VA.set(c.p[0], c.p[1], c.p[2])), ...(c.sole ? { sole: { ...c.sole, on: c.sole.on.map(roomed) } } : {}) }); for (const n of ['lf', 'rf']) if (limbs[n]) limbs[n] = roomed(limbs[n]);
@@ -220,8 +226,8 @@ export function makeProblem(S0, role = 'rest', { passive = 'balance', scale = {}
   const ctx = { S, shape, role, scale: steps, leanAt: turns ? leanAt : -1, neck, hooked: ['lh', 'rh'].filter((n) => S.limbs[n]?.lean && !S.limbs[n].loose), forBody: forBodyOf(S.body) }; setContext(S, ctx); // what the kernel has to know (kernelData.js)
   const way = wayOf(inBalance, inCost); // (which tendons carry, which cost)
   const alive = () => wallOnly.dist(VA.set(0, 0, 0), 0); // one question to the wall itself per pose: a worker shows with it that it is still busy (stanceWorker.js); everything else is asked in the kernel, where nobody sees it
-  const tiltOf = (P, n) => { const x = P.ang[n].inv; return [genericShare(x, FOOT_TILT.inv), genericShare(-x, FOOT_TILT.ev)]; }; // (ends of the range of the foot's tilt)
-  const { hooked } = ctx, wristOf = (P, n) => { const x = P.ang[n].wflex; return [genericShare(-x, HOOK_WRIST.back), genericShare(x, HOOK_WRIST.palm)]; };
+  const { tilt, hook: wrist } = jointsFor(S.body), tiltOf = (P, n) => { const x = P.ang[n].inv; return [genericShare(x, tilt.inv), genericShare(-x, tilt.ev)]; }; // (ends of the range of the foot's tilt)
+  const { hooked } = ctx, wristOf = (P, n) => { const x = P.ang[n].wflex; return [genericShare(-x, wrist.back), genericShare(x, wrist.palm)]; };
   const evaluate = (v, { open = false, bound = Infinity, light = false, elastic = false, only = false, acc = null, turn = null } = {}) => { // only: just the pose and its limits · acc: fastStatics.js (the body in motion)
     alive(); const P = stancePose(S, v, turn), limits = limitsIn(ctx, P, open ? Infinity : bound), bad = broken; if (!limits) return { cost: 1e9, ok: false };
     if (bad && !open) return { cost: 1e4 * (1 + bad), ok: false, limits, P }; if (only) return { cost: 0, ok: !bad, limits, P };

@@ -35,6 +35,7 @@ export function mix2(a: usize, t: usize, b: usize, u: usize): usize { // a·t + 
     else for (let k: usize = 8; k < 80; k += 8) store<f64>(o + r + k, load<f64>(a + r + k) * t0 + x * load<f64>(t + k) + load<f64>(b + r + k) * u0 + y * load<f64>(u + k)); store<f64>(o + r, x * t0 + y * u0); } return o;
 }
 export function vadd(a: usize, b: usize, f: f64 = 1): usize { const o = vec(); if (ASC_FEATURE_SIMD) { const F = f64x2.splat(f); for (let k: usize = 0; k < 240; k += 16) v128.store(o + k, f64x2.add(v128.load(a + k), f64x2.mul(F, v128.load(b + k)))); } else for (let k: usize = 0; k < 240; k += 8) store<f64>(o + k, load<f64>(a + k) + f * load<f64>(b + k)); return o; }
+export function nadd(a: usize, b: usize, f: f64 = 1): usize { const o = vec(); for (let k: usize = 0; k < 80; k += 8) store<f64>(o + k, load<f64>(a + k) + f * load<f64>(b + k)); return o; } // a + f · b, two numbers
 @inline function timesOf(a: usize, f: f64, bytes: usize): usize { const o = vec(); if (ASC_FEATURE_SIMD) { const F = f64x2.splat(f); for (let k: usize = 0; k < bytes; k += 16) v128.store(o + k, f64x2.mul(v128.load(a + k), F)); } else for (let k: usize = 0; k < bytes; k += 8) store<f64>(o + k, load<f64>(a + k) * f); return o; }
 export function times(a: usize, f: f64): usize { return timesOf(a, f, 240); } // a vector
 export function ntimes(a: usize, f: f64): usize { return timesOf(a, f, 80); } // a number

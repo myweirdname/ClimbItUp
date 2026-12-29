@@ -21,7 +21,7 @@ const STANCE = { least: 2, most: 8, none: 4, agree: 0.01, starts: 48 }; // two s
 const PATH = { least: 2, most: 5, none: 4, agree: 0.02 }; // paths: within 2 % [assumption]
 const RULES = 4; // raise it when the search of a path changes: seeds that failed are tried again
 const FRAMES = 60; // frames per span in the final check and in the game
-const tolOf = (k) => (/ hold \d+$/.test(k) ? 1e-9 : / wall$|^mat| mat$/.test(k) ? 1e-3 : 0.01); // what a frame may break a limit by: body in a hold 0 (the cost allows 1.5 cm already), in the wall or crash pad 1 mm, joints and body against body 1° or 1 cm [assumption]
+const tolOf = (k) => (/ hold \d+$/.test(k) ? 1e-9 : / wall$|^mat| mat$/.test(k) ? 1e-4 : 0.01); // as frameTol in src/movePath.js
 const LIMBS = ['lh', 'rh', 'lf', 'rf'];
 
 // ---- code: three.js replaced by the small vector class of searchBench.js ----

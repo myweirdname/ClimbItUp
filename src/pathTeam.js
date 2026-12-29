@@ -158,6 +158,15 @@ async function between(move, C, m, check, watch) {
   const key = (f) => f.phase + ':' + f.u.toFixed(9), had = new Set(watch.map(key)); return Object.assign(out.filter((f) => !had.has(key(f))), { looked: list.length, broken, what: list.flatMap((f, i) => (i && i < E.length - 1 && tooClose(E[i]) ? [`${key(f)}${had.has(key(f)) ? 'W' : ''} ${E[i].top} ${E[i].over.toExponential(1)} ` + [...E[i].limits].filter(([k, x]) => x > -Math.min(CLOSE, marginOf(k) / 2)).map(([k, x]) => k + ' ' + x.toExponential(2) + ' m ' + marginOf(k).toExponential(1)).join(',')] : [])).slice(0, 6).join(' ; ') });
 }
 
+// UᵀU of the slopes of one pose (lower half), kept with those slopes: a pose that did not move is asked again. Two sums at a time; every sum adds in the same order
+function products(U) {
+  const K = U[0].length, out = new Float64Array(N * N);
+  for (let a = 0; a < N; a++) { const Ua = U[a]; let b = 0;
+    for (; b + 1 <= a; b += 2) { const V = U[b], W = U[b + 1]; let x = 0, y = 0; for (let k = 0; k < K; k++) { const u = Ua[k]; x += u * V[k]; y += u * W[k]; } out[a * N + b] = x; out[a * N + b + 1] = y; }
+    if (b === a) { let x = 0; for (let k = 0; k < K; k++) x += Ua[k] * Ua[k]; out[a * N + a] = x; } }
+  return out;
+}
+
 // ---- the quadratic model of the whole path ----
 // unknowns: control points 1..n (typical steps), then the time of every step, then e of every pose that breaks a limit
 function model(move, F, count, E, G, bad, nv, D0, rho) {
@@ -168,8 +177,8 @@ function model(move, F, count, E, G, bad, nv, D0, rho) {
   steps.forEach((i, s) => {
     const q = nv + s, e = E[i], p = E[i - 1], S = G[i], R = G[i - 1], t0 = Math.max(e.t, 1e-4), c0 = Math.max(e.cost, 1e-3); g[q] += c0; B[q][q] += c0 / t0;
     if (S) { // t₀ · (2 u·U + UᵀU) + t₀/c₀ · slope²
-      for (let a = 0; a < N; a++) for (let b = 0; b <= a; b++) { let x = 0; const Ua = S.U[a], Ub = S.U[b]; for (let k = 0; k < Ua.length; k++) x += Ua[k] * Ub[k]; Hv[a * N + b] = Hv[b * N + a] = 2 * t0 * x + t0 / c0 * S.g[a] * S.g[b]; }
-      for (const [o, x] of F[i].moves) { for (let a = 0; a < N; a++) g[o + a] += t0 * x * S.g[a]; for (const [o2, y] of F[i].moves) for (let a = 0; a < N; a++) { const r = B[o + a]; for (let b = 0; b < N; b++) r[o2 + b] += x * y * Hv[a * N + b]; } }
+      const UU = S.UU || (S.UU = products(S.U)); for (let a = 0; a < N; a++) for (let b = 0; b <= a; b++) Hv[a * N + b] = Hv[b * N + a] = 2 * t0 * UU[a * N + b] + t0 / c0 * S.g[a] * S.g[b];
+      for (const [o, x] of F[i].moves) { for (let a = 0; a < N; a++) g[o + a] += t0 * x * S.g[a]; for (const [o2, y] of F[i].moves) for (let a = 0; a < N; a++) { const r = B[o + a], xy = x * y; for (let b = 0, h = a * N; b < N; b++, h++) r[o2 + b] += xy * Hv[h]; } }
     }
     // the 17 numbers with the true place of the hip bone: how their change over this step depends on the unknowns nz
     const nz = []; for (const [k, sg] of [[i, 1], [i - 1, -1]]) if (G[k]) for (const [o] of F[k].moves) if (slot[o] < 0) { for (let j = 0; j < N; j++) { slot[o + j] = nz.length; nz.push(o + j); } }
@@ -177,7 +186,10 @@ function model(move, F, count, E, G, bad, nv, D0, rho) {
     for (const [k, sg] of [[i, 1], [i - 1, -1]]) if (G[k]) for (const [o, x] of F[k].moves) { const c = slot[o], W = G[k].w; for (let j = 0; j < N; j++) { dw[0][c + j] += sg * x * W[j][0]; dw[1][c + j] += sg * x * W[j][1]; if (W[j].length > 2) dw[2][c + j] += sg * x * W[j][2]; if (j > (W[j].length > 2 ? 2 : 1)) dw[j][c + j] += sg * x * SC[j]; } }
     const df = e.w.map((x, j) => x - p.w[j]), along = new Float64Array(z); let l2 = 0; for (let j = 0; j < N; j++) l2 += Same.sq(df[j] / SC[j]); const len = Math.sqrt(l2) + 1e-3;
     for (let k = 0; k < z; k++) { let x = 0; for (let j = 0; j < N; j++) x += df[j] / SC[j] / len * dw[j][k] / SC[j]; along[k] = x; g[nz[k]] += k0 * x; }
-    const deep = e.deep || p.deep; for (let a = 0; a < z; a++) { const r = B[nz[a]], ja = a % N; for (let b = 0; b < z; b++) { let x = dw[0][a] * dw[0][b] / Same.sq(SC[0]) + dw[1][a] * dw[1][b] / Same.sq(SC[1]); if (deep) x += dw[2][a] * dw[2][b] / Same.sq(SC[2]); if (ja > (deep ? 2 : 1) && ja === b % N) x += dw[ja][a] * dw[ja][b] / Same.sq(SC[ja]); r[nz[b]] += k0 / len * (x - along[a] * along[b]); } }
+    const deep = e.deep || p.deep, [d0, d1, d2] = dw, s0 = Same.sq(SC[0]), s1 = Same.sq(SC[1]), s2 = Same.sq(SC[2]), kl = k0 / len;
+    for (let a = 0; a < z; a++) { const r = B[nz[a]], ja = a % N, x0 = d0[a], x1 = d1[a], x2 = d2[a], al = along[a], own = ja > (deep ? 2 : 1) ? dw[ja] : null, xo = own ? own[a] : 0, so = own ? Same.sq(SC[ja]) : 1;
+      let next = own ? ja : z; // (the places with the same number as a: ja, ja + N, …)
+      for (let b = 0; b < z; b++) { let x = x0 * d0[b] / s0 + x1 * d1[b] / s1; if (deep) x += x2 * d2[b] / s2; if (b === next) { x += xo * own[b] / so; next += N; } r[nz[b]] += kl * (x - al * along[b]); } }
     // t ≥ every speed limit (those that can matter within the box)
     const limit = (value, o, name, f = 1) => { let reach = 0; for (let k = 0; k < z; k++) reach += Math.abs(o[k]); if (value + reach * Math.abs(f) * D0 < 0.3 * t0) return; const id = [], a = []; for (let k = 0; k < z; k++) if (o[k]) { id.push(nz[k]); a.push(-f * o[k]); } id.push(q); a.push(1); rows.push({ i: id, a, b: value - t0, key: i + name }); };
     rows.push({ i: [q], a: [1], b: F[i].air * REACH_TIME - t0, key: i + 'air' });

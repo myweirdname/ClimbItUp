@@ -10,9 +10,9 @@
 //   - an angle that passes ±180°: far too much one way becomes far too much the other way. Here the excess is measured to the nearest end of the range, over whichever side
 //   - upper arm straight across the chest to the other side (rotation), fingers square to the forearm (the other wrist angle): the same as the thigh
 import * as Same from './sameMath.js';
-import { bounds, boundsOf, LIM } from './anatomy.js';
+import { bounds, boundsOf, jointsFor } from './anatomy.js';
 
-const D = Math.PI / 180, COS75 = Same.cos(75 * D), ACROSS = 1 - Same.cos(30 * D), SQUARE = Same.sin(10 * D); // where the angles start to count less: outside what is allowed (75° = LIM.hip.abd90) [30° and 10°: assumption]
+const D = Math.PI / 180, ACROSS = 1 - Same.cos(30 * D), SQUARE = Same.sin(10 * D); // where the angles start to count less: outside what is allowed [30° and 10°: assumption]
 // A sudden step: a joint that is faster in one frame of the screen than in the frame before AND the frame after it (m/s more). Whether such a step falls inside one frame or is cut in two is chance, so
 // the same movement is looked at with STARTS different starts of the frames. at(t) = the places of the joints ([x, y, z] each) t seconds after the start. The one measure for the path search
 // (pathSearch.js: the computed pose) and the test in the page (tools/plannedTest.js: the drawn model).
@@ -33,20 +33,20 @@ const turned = (x, lo, hi) => { const mid = (hi - lo) / 2; return x - 360 * Math
 
 // One limb: null when all its joint limits hold, else { a: angles in the steady notation, w: how much each still counts (1 … 0 where it loses its meaning), ends: { angle: [lo, hi] }, side }
 function steady(P, body, n) {
-  const a0 = P.ang[n]; if (!a0) return null; const hand = n[1] === 'h', part = hand ? 'arm' : 'leg', K = LIM.knee, Y = LIM.ankle.yaw[1];
-  const yaw = (a) => { const k = Math.min(1, a.kflex / 90); return [K.er[1] * k + Y, K.ir[1] * k + Y]; }; let B = boundsOf(part, a0), broken = false;
+  const a0 = P.ang[n]; if (!a0) return null; const hand = n[1] === 'h', part = hand ? 'arm' : 'leg', J = jointsFor(body), { lim } = J, K = lim.knee, A = lim.ankle;
+  const yaw = (a) => { const k = Math.min(1, a.kflex / 90); return [K.er[1] * k + A.yawOut[1], K.ir[1] * k + A.yawIn[1]]; }; let B = boundsOf(part, a0, J), broken = false;
   if (!hand) { const [lo, hi] = yaw(a0); broken = a0.yaw > hi || -a0.yaw > lo; } for (const k in B) { const q = B[k]; if (Number.isFinite(q.x) && ((q.hi && q.x > q.hi[1][1]) || (q.lo && -q.x > q.lo[1][1]))) broken = true; } if (!broken) return null;
   const a = { ...a0 }, w = {}, ends = {}; let side = 1;
   if (!hand) {
     if (Math.abs(a.abd) > 90) { a.abd = (a.abd > 0 ? 180 : -180) - a.abd; a.flex -= 180; a.rot -= 180; } // back to the notation with abduction up to 90°
-    a.flex = turned(a.flex, LIM.hip.ext[1], LIM.hip.flex[1]); side = w.flex = w.rot = Math.min(1, Same.cos(a.abd * D) / COS75);
+    a.flex = turned(a.flex, lim.hip.ext[1], lim.hip.flex[1]); side = w.flex = w.rot = Math.min(1, Same.cos(a.abd * D) / Same.cos(lim.hip.abd90[1] * D)); // (from the furthest it can be spread on)
   } else {
     const h = P.el[n].map((x, i) => (x - P.sh[n][i])), r = body.rest[n], C = P.chest, hb = [0, 1, 2].map((i) => C.r[i] * r[0] + C.u[i] * r[1] + C.f[i] * r[2]); w.rot = Math.min(1, (1 + (h[0] * hb[0] + h[1] * hb[1] + h[2] * hb[2]) / (Same.size(h) * Same.size(hb))) / ACROSS);
     const z = body.zero[n], f = (a.wflex + z.wflex) * D, v = (a.wdev + z.wdev) * D, along = 1 / Math.sqrt(1 + Same.sq(Same.tan(f)) + Same.sq(Same.tan(v))); w.wflex = Math.min(1, along / Math.abs(Same.cos(f)) / SQUARE); w.wdev = Math.min(1, along / Math.abs(Same.cos(v)) / SQUARE);
   }
-  B = bounds(part, a);
+  B = bounds(part, a, J);
   for (const k in B) {
-    const q = B[k]; if (!Number.isFinite(q.x)) continue; let hi = q.hi?.[1][1], lo = q.lo?.[1][1]; if (k === 'abd' && side < 1) { hi = side * hi + (1 - side) * LIM.hip.abd90[1]; lo = side * lo + (1 - side) * LIM.hip.add90[1]; }
+    const q = B[k]; if (!Number.isFinite(q.x)) continue; let hi = q.hi?.[1][1], lo = q.lo?.[1][1]; if (k === 'abd' && side < 1) { hi = side * hi + (1 - side) * lim.hip.abd90[1]; lo = side * lo + (1 - side) * lim.hip.add90[1]; }
     if (hi !== undefined && lo !== undefined && k !== 'abd') a[k] = turned(a[k], lo, hi); ends[k] = [lo, hi, q];
   }
   if (!hand) { const [lo, hi] = yaw(a); a.yaw = turned(a.yaw, lo, hi); ends.yaw = [lo, hi, null]; }
@@ -61,7 +61,7 @@ export function steadyJoints(P, body, limits) {
 // The pose with the angles of a limb (or back) that breaks its limits held at the end of the range: tendons and strength have no meaning beyond it (their moment grows like eˣ there and would drown
 // the rest). A pose that keeps all its limits comes back unchanged, so its cost is the same.
 export function heldAngles(P, body) {
-  let ang = null; const S = LIM.spine, c = P.ang.spine, hold = (x, lo, hi) => Math.max(-lo, Math.min(hi, x));
+  let ang = null; const S = jointsFor(body).lim.spine, c = P.ang.spine, hold = (x, lo, hi) => Math.max(-lo, Math.min(hi, x));
   for (const n of ['lh', 'rh', 'lf', 'rf']) { const s = steady(P, body, n); if (!s) continue; const a = s.a; for (const k in s.ends) { const lo = s.ends[k][0] ?? 0, hi = s.ends[k][1], w = s.w[k] ?? 1, mid = (hi - lo) / 2; a[k] = mid + w * (hold(a[k], lo, hi) - mid); } (ang ||= { ...P.ang })[n] = a; }
   if (c && (c.flex > S.flex[1] || -c.flex > S.ext[1] || Math.abs(c.lat) > S.lat[1] || Math.abs(c.rot) > S.rot[1])) (ang ||= { ...P.ang }).spine = { ...c, flex: hold(c.flex, S.ext[1], S.flex[1]), lat: hold(c.lat, S.lat[1], S.lat[1]), rot: hold(c.rot, S.rot[1], S.rot[1]) };
   return ang ? { ...P, ang } : P;

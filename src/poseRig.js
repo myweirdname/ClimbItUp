@@ -12,10 +12,11 @@
 //   head keep what the game gave them (only bent further), so that the same pose comes back.
 //
 // HAND. The fingers lie on the hold until R and from G on (phase 0 and 2). In the air (phase 1) the hand turns from the old grip to the new one along with the reach, within the
-//   range of forearm and wrist. The fingers open first, while the hand has hardly left, and close over the last third: in a reach the hand is widest open at about two
+//   range of forearm and wrist. The shortest turn in space can ask the forearm to go on past half a turn, while the hold needs it at the other end of its range: the hand then flipped 160 degrees in one
+//   picture. In such a reach forearm and wrist go from their angles on the old hold straight to those on the new one (flips). The fingers open first, while the hand has hardly left, and close over the last third: in a reach the hand is widest open at about two
 //   thirds of the time (Jeannerod 1984, reaching for objects on a table; number not looked up again, and that climbers do the same: [assumption]).
 import * as THREE from 'three';
-import { bounds } from './anatomy.js';
+import { shinTurn } from './anatomy.js';
 import { rotateWorld, raiseClavicle, gripDirs, GRIP_FINGERS, holdBox, wristTarget, wp } from './rig.js';
 import { holdFrame } from './frame.js';
 import { frameTurn } from './body/torso.js';
@@ -50,7 +51,7 @@ export function gripsAt(holds, move = null, f = null) {
     else if (f.phase !== 1) out[n] = { hold: f.phase === 0 ? holds[n] : move.to };
     else {
       out[n] = { from: holds[n], to: move.to, u: f.u }; const at = (h) => wristTarget(h, SIDE[n], holds[PAIR[n]] === h);
-      if (n[1] === 'h') out[n].wrists = { from: at(holds[n]), to: at(move.to) };
+      if (n[1] === 'h') out[n].reach = f.reach; if (n[1] === 'h') out[n].wrists = { from: at(holds[n]), to: at(move.to) };
     }
     if (n[1] === 'h' && out[n] && (was || is)) { const x = !move ? 0 : n !== move.limb ? progress(wayOf({ n, joins: is }, f.phase, f.u)) : f.phase === 1 ? progress(f.u) : f.phase / 2; out[n].close = (was ? 1 - x : 0) + (is ? x : 0); }
   }
@@ -121,18 +122,30 @@ function twoBones(root, mid, end, hint, back) {
   return { d, s, ant, bend: Math.acos(Math.max(-1, Math.min(1, d.dot(s)))) };
 }
 
+// forearm: thumb side and palm side when it is not rotated (as placeArm); s = its direction
+function plainArm(P, n) {
+  const { d, s, ant, bend } = twoBones(P.sh[n], P.el[n], P.wr[n], P.elAnt?.[n], 1), thumb0 = perp(ant.clone().multiplyScalar(Math.cos(bend)).addScaledVector(d, -Math.sin(bend)), s);
+  return { d, s, ant, thumb0, palm0: new THREE.Vector3().crossVectors(s, thumb0).multiplyScalar(-SIDE[n]) };
+}
+const wanted = (P, g, n, F) => (g && P.handAx?.[n] ? turnedDirs(P.handAx[n], SIDE[n]) : handDirs(g, n, F));
+// does the turn in space take the forearm past half a turn somewhere in this reach? (looked at once per reach)
+const flipped = new WeakMap();
+function flips(c, g, n) {
+  const r = g?.reach; if (!r) return false; if (flipped.has(r)) return flipped.get(r); let was = null, yes = false;
+  for (const { u, P } of r.air) { const { s, thumb0, palm0 } = plainArm(P, n), want = wanted(P, { ...g, u }, n, c.standF), across = perp(want.thumb, want.fingers), pro = c.anat.twist(across.clone().multiplyScalar(want.fingers.dot(s)).addScaledVector(want.fingers, -across.dot(s)).normalize(), thumb0, palm0); if (was !== null && Math.abs(pro - was) > 180) yes = true; was = pro; }
+  flipped.set(r, yes); return yes;
+}
+
 function drawArm(c, P, n, g) {
   const { B, anat: an } = c, clav = B.clav[n], [up, low] = B[n];
   if (clav) { // the shoulder joint in its place (a computed pose has the clavicle at rest, a pose read off the model may have it raised)
     raiseClavicle(clav, B.bind.get(clav), 0); const o = wp(clav);
     rotateWorld(clav, new THREE.Quaternion().setFromUnitVectors(wp(up).sub(o).normalize(), V(P.sh[n]).sub(o).normalize()));
   }
-  const { d, s, ant, bend } = twoBones(P.sh[n], P.el[n], P.wr[n], P.elAnt?.[n], 1);
+  const { d, s, ant, thumb0, palm0 } = plainArm(P, n);
   an.setFrame(up, d, ant);
-  // forearm: thumb side and palm side for a forearm that is not rotated (as placeArm)
-  const thumb0 = perp(ant.clone().multiplyScalar(Math.cos(bend)).addScaledVector(d, -Math.sin(bend)), s), palm0 = new THREE.Vector3().crossVectors(s, thumb0).multiplyScalar(-SIDE[n]);
-  const want = g && P.handAx?.[n] ? turnedDirs(P.handAx[n], SIDE[n]) : handDirs(g, n, c.standF), z = an.zero[n];
-  const hand = want ? an.handWithin(s, thumb0, palm0, want.fingers, want.thumb, z) : an.handFrom(s, thumb0, palm0, z, 0, 0, 0); // free: straight along the forearm
+  const want = wanted(P, g, n, c.standF), z = an.zero[n], R = an.range('arm', {}), part = (k) => { const { from, to } = g.reach; return Math.max(R[k][0], Math.min(R[k][1], from[k] + (to[k] - from[k]) * progress(g.u))); };
+  const hand = flips(c, g, n) ? an.handFrom(s, thumb0, palm0, z, part('pro'), part('wflex'), part('wdev')) : want ? an.handWithin(s, thumb0, palm0, want.fingers, want.thumb, z) : an.handFrom(s, thumb0, palm0, z, 0, 0, 0); // free: straight along the forearm
   const p = PRO_SHARE * hand.pro * D;
   an.setFrame(low, s, thumb0.multiplyScalar(Math.cos(p)).addScaledVector(palm0, Math.sin(p)));
   drawHand(B[n + 'Grip'], n, hand, g, P.handAx?.[n]);
@@ -143,16 +156,10 @@ function drawLeg(c, P, n) {
   an.setFrame(up, d, ant);
   const front = perp(ant.clone().multiplyScalar(Math.cos(bend)).addScaledVector(d, Math.sin(bend)), s), inner = new THREE.Vector3().crossVectors(s, front).multiplyScalar(-SIDE[n]);
   const toe = V(P.toe[n]).sub(V(P.an[n])).normalize(), z = an.zero[n];
-  const k = (P.krot?.[n] ?? z.krot + shinTurn(an.twist(toe, front, inner) - z.krot, bend / D)) * D;
+  const line = P.footAx?.[n]?.sole ? V(P.footAx[n].sole) : an.sole(n, toe, P.footAx?.[n] ? V(P.footAx[n].r) : an.axes(foot).r).so; // (which part of the turn is in the shin: as the calculation has it)
+  const k = (P.krot?.[n] ?? z.krot + shinTurn(an.twist(line, front, inner) - z.krot, bend / D, an.joints)) * D;
   an.setFrame(low, s, front.multiplyScalar(Math.cos(k)).addScaledVector(inner, Math.sin(k)));
   an.setFrame(foot, toe, P.footAx?.[n] ? V(P.footAx[n].r) : an.axes(low).r, 'r');
-}
-
-// P only knows how far the foot is turned out of the plane of the leg (degrees, + = inward), shin and ankle together. Which part is in the shin: all of it up to the norm of the
-// knee (as anatomy.js solveLeg), then the ankle up to its norm, then both in step towards their extremes. So a turn that limitsOf allows never asks too much of the ankle alone.
-function shinTurn(turn, kflex) {
-  const { krot, fyaw } = bounds('leg', { kflex }), s = Math.sign(turn), side = s > 0 ? 'hi' : 'lo', [k0, k1] = krot[side][1], [f0, f1] = fyaw[side][1];
-  const over = Math.abs(turn) - k0 - f0; return s * (over <= 0 ? Math.min(Math.abs(turn), k0) : k0 + over * (k1 - k0) / (k1 - k0 + f1 - f0));
 }
 
 // ---- hand and fingers ----

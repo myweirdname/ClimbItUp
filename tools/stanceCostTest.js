@@ -52,7 +52,7 @@ export function anglesTest(ref) {
     return [norm(sub(K, H)), norm(sub(add(H, mul(e, d)), K))];
   };
   for (const c of ref.cs) {
-    const [d, s] = mid(c.E, 0.4437, 0.4453, c.d), a = legAngles(c.n, c.P, d, s, mul(perp(s, d), -1), c.toe, ref.zero[c.n]);
+    const [d, s] = mid(c.E, 0.4437, 0.4453, c.d), a = legAngles(c.n, c.P, d, s, mul(perp(s, d), -1), ref.zero[c.n]);
     for (const k of ['flex', 'abd', 'rot', 'kflex']) top(w, 'leg ' + k, wrap(a[k] - c.leg[k]));
     const [h, f] = mid(c.W, 0.2784, 0.2833, c.d), b = armAngles(c.m, c.P, h, f, perp(f, h), c.F, c.T, ref.zero[c.m], ref.rest[c.m]);
     for (const k of ['behind', 'elev', 'cross', 'rot', 'eflex']) top(w, 'arm ' + k, wrap(b[k] - c.arm[k]));
@@ -260,8 +260,8 @@ export function selfTest(list, n = 1500, seed = 12) {
   };
   for (let k = 0; k < n; k++) {
     const { S, role, v: v0 } = list[k % list.length], pr = makeProblem(S, role), P = stancePose(pr.situation, k % 2 ? jitter(v0, pr.scale, R, 2 * R.u()) : pr.start(R)); if (P.miss > 1e-6) continue;
-    const L = new Map([...limitsOf(pr.situation, P, pr.situation.wall)].filter(([k]) => k.startsWith('own '))), thigh = (m, s) => pts(P.hip[m], P.kn[m], C.t, s), low = (m) => [...pts(P.kn[m], P.an[m], C.s), ...pts(P.an[m], P.toe[m], C.o)], arm = (m) => [...pts(P.sh[m], P.el[m], C.u, 0.4), ...pts(P.el[m], P.wr[m], C.f)];
-    const mine = { 'own arms': deep(arm('lh'), arm('rh')) - 0.01, 'own thighs': deep(thigh('lf', 0.5), thigh('rf', 0.5)) - 0.03, 'own shins': deep(low('lf'), low('rf')) - 0.01, 'own lf shin rf thigh': deep(low('lf'), thigh('rf', 0.3)) - 0.01, 'own rf shin lf thigh': deep(low('rf'), thigh('lf', 0.3)) - 0.01,
+    const L = new Map([...limitsOf(pr.situation, P, pr.situation.wall)].filter(([k]) => k.startsWith('own '))), thigh = (m, s) => pts(P.hip[m], P.kn[m], C.t, s), top = (m) => { const r = (s) => C.t[0] + (C.t[1] - C.t[0]) * s - 0.01, at = (s) => add(P.hip[m], mul(sub(P.kn[m], P.hip[m]), s)); return pts(at(0.2), at(0.5), [r(0.2), r(0.5)]); }, low = (m) => [...pts(P.kn[m], P.an[m], C.s), ...pts(P.an[m], P.toe[m], C.o)], arm = (m) => [...pts(P.sh[m], P.el[m], C.u, 0.4), ...pts(P.el[m], P.wr[m], C.f)];
+    const mine = { 'own arms': deep(arm('lh'), arm('rh')) - 0.01, 'own thighs': Math.max(...[['lf', 'rf'], ['rf', 'lf']].map(([p, q]) => deep(top(p), thigh(q, 0.5))), deep(thigh('lf', 0.5), thigh('rf', 0.5)), deep(top('lf'), top('rf'))) - 0.03, 'own shins': deep(low('lf'), low('rf')) - 0.01, 'own lf shin rf thigh': deep(low('lf'), thigh('rf', 0.3)) - 0.01, 'own rf shin lf thigh': deep(low('rf'), thigh('lf', 0.3)) - 0.01,
       ...Object.fromEntries(['lh', 'rh'].flatMap((a) => ['lf', 'rf'].map((f) => [`own ${a} ${f}`, deep(arm(a), [...thigh(f, 0.3), ...pts(P.kn[f], P.an[f], C.s)]) - 0.02]))) };
     out.poses++; if ([...L.values()].some((x) => x > 0)) out.through++;
     for (const [q, x] of Object.entries(mine)) if (L.get(q) > -0.05) out.diff = Math.max(out.diff, Math.abs(L.get(q) - x));

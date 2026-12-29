@@ -28,6 +28,7 @@ export function nearest(x: f64, y: f64, q: usize, n: i32): void {
 
 // ---- a cone = [a, b, radius at a, radius at b] (8 numbers; a ball: a = b) ----
 export function cone(o: usize, a: V3, b: V3, r0: f64, r1: f64, t: f64): usize { s(o, 0, a.x + (b.x - a.x) * t); s(o, 1, a.y + (b.y - a.y) * t); s(o, 2, a.z + (b.z - a.z) * t); s(o, 3, b.x); s(o, 4, b.y); s(o, 5, b.z); s(o, 6, r0 + (r1 - r0) * t); s(o, 7, r1); return o; } // from part t of the way on
+export function coneTop(o: usize, a: V3, b: V3, r0: f64, r1: f64, t: f64, e: f64, less: f64): usize { cone(o, a, b, r0 - less, r1 - less, t); s(o, 3, a.x + (b.x - a.x) * e); s(o, 4, a.y + (b.y - a.y) * e); s(o, 5, a.z + (b.z - a.z) * e); s(o, 7, r0 + (r1 - r0) * e - less); return o; } // from part t to part e of the way, thinner by less
 @inline export function ball(o: usize, a: V3, r: f64): usize { s(o, 0, a.x); s(o, 1, a.y); s(o, 2, a.z); s(o, 3, a.x); s(o, 4, a.y); s(o, 5, a.z); s(o, 6, r); s(o, 7, r); return o; }
 // Where two cones are deepest in each other → deep, at s and t along both (0..1 from the first end)
 export let deep = 0.0, deepS = 0.0, deepT = 0.0; let best = 0.0;

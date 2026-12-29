@@ -100,4 +100,4 @@ export const MU = { foot: 1.0, hand: 0.96 };
 // Taken as measured, not scaled to the body [assumption]; men keep strengthOf.
 const ELBOW_EXT = 36;
 const STRONG = new WeakMap(); // (once per body: a path makes a problem for every pose)
-export function strengthFor(body) { let q = STRONG.get(body); if (!q) { const s = strengthOf(body); STRONG.set(body, q = body.sex === 'male' ? s : { ...s, elbow: { ...s.elbow, ext: ELBOW_EXT } }); } return q; }
+export function strengthFor(body) { let q = STRONG.get(body); if (!q) { const s = strengthOf(body, body.strong); STRONG.set(body, q = body.sex === 'male' ? s : { ...s, elbow: { ...s.elbow, ext: ELBOW_EXT * (body.strong?.arm ?? 1) } }); } return q; }

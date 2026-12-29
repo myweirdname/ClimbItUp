@@ -1,7 +1,7 @@
 // Slopes of everything that only depends on the joint angles of one limb or of the back: limits, tendons, ends of range, strength curves (used by slopes.ts).
 //   The values are those of limits.ts / tissue.ts for the same angles. Few numbers go in (at most 9), so their slopes are central differences on this small piece alone; angles that never meet in one answer are moved together.
 import { g, s, tan, cos, sin } from "./mem";
-import { cb, SPINE, SHOULDER, ELBOW, FOREARM, WRIST, HIP, KNEE, ANKLE, TILT, SLR, ELBOW_END, HOLLOW, ZERO, bd, D } from "./data";
+import { cb, SPINE, SHOULDER, ELBOW, FOREARM, WRIST, HIP, KNEE, ANKLE, TILT, SLR, LITHE, ELBOW_END, HOLLOW, ZERO, YAW_OUT, bd, D } from "./data";
 import * as T from "./tissue";
 import { strong, c01, share, shareOf, silderLeg, silderWithin, legCurve, backWithin, backBeyond } from "./tissue";
 
@@ -15,26 +15,33 @@ const SH = SHOULDER;
 @inline export function behindHi(e: f64, i: i32): f64 { return pw3(e, 60, SH + 12, 90, SH + 14, 150, SH + 16, i); } @inline export function crossHi(e: f64, i: i32): f64 { return e <= 100 ? cb(SH + 18 + i) : e <= 150 ? m2(SH + 18, SH + 20, (e - 100) / (150 - 100), i) : cb(SH + 20 + i); }
 @inline export function turned(x: f64, lo: f64, hi: f64): f64 { const mid = (hi - lo) / 2; return x - 360 * Math.round((x - mid) / 360); } @inline export function hold(x: f64, lo: f64, hi: f64): f64 { return Math.max(-lo, Math.min(hi, x)); }
 
+// NEAR ITS ENDS THE HIP HAS LITTLE LEFT FOR ANYTHING ELSE: spreading and turning shrink there together (anatomy.js hipRoom: source and numbers). 1 between hanging straight and bent 90°
+@inline function hipSpan(f: f64): f64 { const lo = cb(LITHE + 15), hi = cb(LITHE + 16), u = (2 * f - lo - hi) / (hi - lo); return Math.max(0.05, 1 - u * u); }
+@inline export function hipRoom(f: f64): f64 { return f > 90 ? Math.sqrt(hipSpan(f) / hipSpan(90)) : f < 0 ? Math.sqrt(hipSpan(f) / hipSpan(0)) : 1; }
+// A thigh across the body can hardly turn outward (anatomy.js hipAcross: source): factor on the end of the outward turn, end = how far across it can go
+@inline export function hipAcross(abd: f64, end: f64): f64 { const x = Math.max(0, -abd) / end; return Math.sqrt(Math.max(0.05, 1 - x * x)); }
 export const LO = memory.data(8 * 8), HI = memory.data(8 * 8); const WT = memory.data(8 * 8), HA = memory.data(8 * 9), AQ = memory.data(8 * 9);
 export function legBounds(a: usize, i: i32): void { // end of the range: i = 0 norm, 1 extreme → LO, HI
-  const t = g(a, 0) / 90, kb = Math.max(0, g(a, 3)), k = Math.min(1, kb / 90);
-  s(HI, 0, Math.min(cb(HIP + i), cb(HIP + 4 + i) + cb(SLR) * kb)); s(LO, 0, cb(HIP + 2 + i)); s(HI, 1, m2(HIP + 6, HIP + 8, t, i)); s(LO, 1, m2(HIP + 10, HIP + 12, t, i)); s(HI, 2, m2(HIP + 14, HIP + 16, t, i)); s(LO, 2, m2(HIP + 18, HIP + 20, t, i));
-  s(HI, 3, cb(KNEE + i)); s(LO, 3, Infinity); s(HI, 5, m2(ANKLE, ANKLE + 2, kb / 20, i)); s(LO, 5, cb(ANKLE + 4 + i)); s(HI, 4, cb(KNEE + 2 + i) * k + cb(ANKLE + 6 + i)); s(LO, 4, cb(KNEE + 4 + i) * k + cb(ANKLE + 6 + i));
+  const t = g(a, 0) / 90, kb = Math.max(0, g(a, 3)), k = Math.min(1, kb / 90), r = hipRoom(g(a, 0));
+  s(HI, 0, Math.min(cb(HIP + i), cb(HIP + 4 + i) + cb(SLR) * kb)); s(LO, 0, cb(HIP + 2 + i)); s(HI, 1, r * m2(HIP + 6, HIP + 8, t, i)); s(LO, 1, r * m2(HIP + 10, HIP + 12, t, i)); s(HI, 2, r * m2(HIP + 14, HIP + 16, t, i)); s(LO, 2, r * m2(HIP + 18, HIP + 20, t, i));
+  s(HI, 3, cb(KNEE + i)); s(LO, 3, Infinity); s(HI, 5, m2(ANKLE, ANKLE + 2, kb / 20, i)); s(LO, 5, cb(ANKLE + 4 + i)); s(HI, 4, cb(KNEE + 2 + i) * k + cb(ANKLE + 6 + i)); s(LO, 4, cb(KNEE + 4 + i) * k + cb(YAW_OUT + i));
 }
-@inline function yawEnds(x: f64): void { const k = Math.min(1, x / 90); s(HI, 4, cb(KNEE + 3) * k + cb(ANKLE + 7)); s(LO, 4, cb(KNEE + 5) * k + cb(ANKLE + 7)); }
+// the ends as limits: with the outward turn of a crossing thigh cut short. Not in the cost and not in lithe.ts: there the ends of legBounds count
+@inline function legEnds(a: usize): void { legBounds(a, 1); s(LO, 2, g(LO, 2) * hipAcross(g(a, 1), g(LO, 1))); }
+@inline function yawEnds(x: f64): void { const k = Math.min(1, x / 90); s(HI, 4, cb(KNEE + 3) * k + cb(ANKLE + 7)); s(LO, 4, cb(KNEE + 5) * k + cb(YAW_OUT + 1)); }
 let elastic = false, nth = 0;
 @inline function over(m: f64, p: f64, n: f64): f64 { return m / (m < 0 ? p : n); }
 // steady() of pathLimits.js: the angles of a limb that breaks one of its limits, without jumps → q, with the ends in LO, HI and how much each angle still counts in WT; then those angles held at the end of the range. false = no limit broken, q not written
 function legTurned(a: usize, q: usize): bool {
-  legBounds(a, 1); yawEnds(g(a, 3)); let broken = false; for (let k = 0; k < 6; k++) if (g(a, k) > g(HI, k) || -g(a, k) > g(LO, k)) broken = true; if (!broken) return false; for (let k = 0; k < 8; k++) s(WT, k, 1);
+  legEnds(a); yawEnds(g(a, 3)); let broken = false; for (let k = 0; k < 6; k++) if (g(a, k) > g(HI, k) || -g(a, k) > g(LO, k)) broken = true; if (!broken) return false; for (let k = 0; k < 8; k++) s(WT, k, 1);
   memory.copy(q, a, 72); if (Math.abs(g(q, 1)) > 90) { s(q, 1, (g(q, 1) > 0 ? 180.0 : -180.0) - g(q, 1)); s(q, 0, g(q, 0) - 180); s(q, 2, g(q, 2) - 180); } s(q, 0, turned(g(q, 0), cb(HIP + 3), cb(HIP + 1))); const side = Math.min(1, cos(g(q, 1) * D) / COS75); s(WT, 0, side); s(WT, 2, side);
-  legBounds(q, 1); if (side < 1) { s(HI, 1, side * g(HI, 1) + (1 - side) * cb(HIP + 9)); s(LO, 1, side * g(LO, 1) + (1 - side) * cb(HIP + 13)); }
+  legEnds(q); if (side < 1) { s(HI, 1, side * g(HI, 1) + (1 - side) * cb(HIP + 9)); s(LO, 1, side * g(LO, 1) + (1 - side) * cb(HIP + 13)); }
   yawEnds(g(q, 3)); s(q, 0, turned(g(q, 0), g(LO, 0), g(HI, 0))); s(q, 2, turned(g(q, 2), g(LO, 2), g(HI, 2))); s(q, 5, turned(g(q, 5), g(LO, 5), g(HI, 5))); s(q, 4, turned(g(q, 4), g(LO, 4), g(HI, 4))); return true;
 }
 function legHeld(q: usize): void { for (let k = 0; k < 6; k++) { const lo = k === 3 ? 0.0 : g(LO, k), hi = g(HI, k), mid = (hi - lo) / 2; s(q, k, mid + g(WT, k) * (hold(g(q, k), lo, hi) - mid)); } }
 export function steadyLeg(a: usize, q: usize): void { if (legTurned(a, q)) legHeld(q); }
 function legTerms(a: usize, out: usize): bool {
-  let q = a; for (let k = 0; k < 8; k++) s(WT, k, 1); const broken = elastic && legTurned(a, HA); if (broken) q = HA; else { legBounds(a, 1); yawEnds(g(a, 3)); }
+  let q = a; for (let k = 0; k < 8; k++) s(WT, k, 1); const broken = elastic && legTurned(a, HA); if (broken) q = HA; else { legEnds(a); yawEnds(g(a, 3)); }
   const w0 = g(WT, 0), w2 = g(WT, 2); s(out, 0, w0 * (g(q, 0) - g(HI, 0)) / 100); s(out, 1, w0 * (-g(q, 0) - g(LO, 0)) / 100); s(out, 2, (g(q, 1) - g(HI, 1)) / 100); s(out, 3, (-g(q, 1) - g(LO, 1)) / 100); s(out, 4, w2 * (g(q, 2) - g(HI, 2)) / 100); s(out, 5, w2 * (-g(q, 2) - g(LO, 2)) / 100);
   s(out, 6, (g(q, 3) - g(HI, 3)) / 100); s(out, 7, (g(q, 5) - g(HI, 5)) / 100); s(out, 8, (-g(q, 5) - g(LO, 5)) / 100); s(out, 9, (g(q, 4) - g(HI, 4)) / 100); s(out, 10, (-g(q, 4) - g(LO, 4)) / 100); s(out, 11, (g(a, 6) - cb(TILT + 1)) / 100); s(out, 12, (-g(a, 6) - cb(TILT + 3)) / 100);
   if (broken) legHeld(q);
@@ -44,7 +51,7 @@ function legTerms(a: usize, out: usize): bool {
   s(out, 22, T.twist(g(q, 4), k));
   s(out, 23, over(T.hipM - wh, strong(T.HF), strong(T.HE))); s(out, 24, over(T.kneeM - wk, strong(T.KNF), strong(T.KNE))); s(out, 25, over(T.ankleM - wa - shareOf(-d, ANKLE + 4) * strong(T.APL), strong(T.APL), strong(T.ADO)));
   s(out, 26, over(-share(g(q, 1), g(HI, 1), h1) * strong(T.HAB) + share(-g(q, 1), g(LO, 1), l1) * strong(T.HAD), strong(T.HAB), strong(T.HAD))); s(out, 27, over(-share(g(q, 2), g(HI, 2), h2) * strong(T.HIR) + share(-g(q, 2), g(LO, 2), l2) * strong(T.HER), strong(T.HIR), strong(T.HER)));
-  const kk = Math.min(1, k / 90), y0 = cb(ANKLE + 6), y1 = cb(ANKLE + 7); s(out, 28, share(g(q, 4), cb(KNEE + 2) * kk + y0, cb(KNEE + 3) * kk + y1)); s(out, 29, share(-g(q, 4), cb(KNEE + 4) * kk + y0, cb(KNEE + 5) * kk + y1));
+  const kk = Math.min(1, k / 90); s(out, 28, share(g(q, 4), cb(KNEE + 2) * kk + cb(ANKLE + 6), cb(KNEE + 3) * kk + cb(ANKLE + 7))); s(out, 29, share(-g(q, 4), cb(KNEE + 4) * kk + cb(YAW_OUT), cb(KNEE + 5) * kk + cb(YAW_OUT + 1)));
   s(out, 30, shareOf(g(a, 6), TILT)); s(out, 31, shareOf(-g(a, 6), TILT + 2)); return broken;
 }
 @inline function keep(q: usize, i: i32, lo: f64, hi: f64, w: f64): void { const mid = (hi - lo) / 2; s(q, i, mid + w * (hold(g(q, i), lo, hi) - mid)); }

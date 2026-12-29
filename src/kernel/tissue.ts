@@ -1,6 +1,6 @@
 // What tendons, the ends of the ranges and the strength of a muscle are at given joint angles (degrees). The formulas of body/passive.js and body/strengthCurves.js (sources and signs: there), with their numbers (CB, BD).
 import { g, exp, pow, cos } from "./mem";
-import { cb, bd, CB, BD, D, AT_NORM, AT_RATIO, KNEE, ANKLE, SILDER, SILDER_END, TRUNK, TRUNK_END, CUBIC, ELBOW_OWN, BACKS, CURVE, SPINE, STRONG } from "./data";
+import { cb, bd, CB, BD, D, AT_NORM, AT_RATIO, KNEE, ANKLE, SILDER, SILDER_END, TRUNK, TRUNK_END, CUBIC, ELBOW_OWN, BACKS, CURVE, SPINE, STRONG, YAW_OUT } from "./data";
 export const HF = 0, HE = 1, HAB = 2, HAD = 3, HIR = 4, HER = 5, KNF = 6, KNE = 7, APL = 8, ADO = 9, TFL = 10, TEX = 11, TLA = 12, TRO = 13, SFL = 14, SEX = 15, SAB = 16, SAD = 17, SIR = 18, SER = 19, EFL = 20, EEX = 21, TURN = 82; // strengths: hip flex ext abd add ir er · knee flex ext · ankle plantar dorsi · trunk flex ext lat rot · shoulder flex ext abd add ir er · elbow flex ext · shin (TURN_STRONG)
 @inline export function strong(i: i32): f64 { return g(BD, STRONG + i); }
 @inline export function c01(t: f64): f64 { return Math.min(1, Math.max(0, t)); }
@@ -27,7 +27,7 @@ export function silderWithin(h: f64, k: f64, q: f64): void { // every muscle gro
 // Never more than what was measured (as silderWithin).
 const TWIST = 15.5, TWIST_OUT = 0.0104, TWIST_IN = 0.0143, TWIST_END_OUT = 44.0, TWIST_END_IN = 32.0;
 export function twist(yaw: f64, k: f64): f64 {
-  const inward = yaw > 0, most = cb(inward ? KNEE + 2 : KNEE + 4), y0 = cb(ANKLE + 6), x = Math.abs(yaw) * (most + y0) / (most * Math.min(1, Math.max(0, k) / 90) + y0), q = upTo(x, inward ? TWIST_END_IN : TWIST_END_OUT), m = TWIST * (e12((inward ? TWIST_IN : TWIST_OUT) * q) - 1); return inward ? m : -m;
+  const inward = yaw > 0, most = cb(inward ? KNEE + 2 : KNEE + 4), y0 = cb(inward ? ANKLE + 6 : YAW_OUT), x = Math.abs(yaw) * (most + y0) / (most * Math.min(1, Math.max(0, k) / 90) + y0), q = upTo(x, inward ? TWIST_END_IN : TWIST_END_OUT), m = TWIST * (e12((inward ? TWIST_IN : TWIST_OUT) * q) - 1); return inward ? m : -m;
 }
 const FLOOR = 0.05;
 export function legCurve(i: i32, deg: f64): f64 { // i: hip.flex hip.ext knee.flex knee.ext ankle.plantar ankle.dorsi

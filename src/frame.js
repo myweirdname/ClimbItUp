@@ -10,7 +10,7 @@
 // On the natural wall both are the world (ident): every conversion then takes the fast path (nothing to convert).
 // The stance frame is chosen at reset and then stays; there is no switch to another frame on the way (kink, roof).
 import * as Same from './sameMath.js';
-import * as THREE from 'three';
+import * as THREE from './three.js';
 import { wall, env } from './wallShape.js';
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);

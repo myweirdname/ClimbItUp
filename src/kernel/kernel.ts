@@ -17,3 +17,5 @@ export function mathAtan2(y: f64, x: f64): f64 { return NativeMath.atan2(y, x); 
 export function mathExp(x: f64): f64 { return NativeMath.exp(x); }
 export function mathLog(x: f64): f64 { return NativeMath.log(x); }
 export function mathPow(x: f64, y: f64): f64 { return NativeMath.pow(x, y); }
+export { room as qpRoom, solveQP as qpSolve } from "./qp";
+export { room as dqpRoom, solveQP as dqpSolve } from "./dqp";

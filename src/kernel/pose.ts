@@ -99,12 +99,15 @@ function carry2(o1: V3, a1: V3, o2: V3, a2: V3, a: V3, b: V3): void { // two vec
 @inline function fw(x: f64): f64 { return x <= -90 ? x + 360 : x > 270 ? x - 360 : x; }
 @inline function ang(n: i32): usize { return PS + (<usize>(M.O_ANG + 9 * n) << 3); } @inline function zero(n: i32, i: i32): f64 { return bd(M.ZERO + 4 * n + i); }
 @inline function beyond(flex: f64, abd: f64, rot: f64): f64 { const H = M.HIP; return excess(flex, -cb(H + 2), cb(H)) + excess(abd, -cb(H + 12), cb(H + 8)) + excess(rot, -cb(H + 18), cb(H + 14)); }
-function legAngles(n: i32, d: V3, sd: V3, front: V3, toe: V3): void { // d, sd = direction of thigh, shin; front = front of the thigh; toe = ankle → ball. yaw = shin rotation + foot turn together
+// The foot under the shin (anatomy.js THE FOOT): the shin turns in the knee about its own length as far as the knee goes, the ankle does the rest; then up and down about the axis across the shin, tilt, turn about the axis square to the sole
+export function kneeTurn(turn: f64, kf: f64): f64 { const k = Math.min(1, Math.max(0, kf) / 90); return Math.max(-cb(M.KNEE + 5) * k, Math.min(cb(M.KNEE + 3) * k, turn)); }
+function legAngles(n: i32, d: V3, sd: V3, front: V3): void { // d, sd = direction of thigh, shin; front = front of the thigh; the foot: its axes in O_FOOT. yaw = shin rotation + foot turn together
   const r = psv(M.O_PELVIS), u = psv(M.O_PELVIS + 3), f = psv(M.O_PELVIS + 6), sg = side(n), df = dot(d, f), du = dot(d, u), ref = V(5), r90 = V(6), A = ang(n); let flex = fw(atan2D(df, -du)), abd = asinD(d.x * (r.x * sg) + d.y * (r.y * sg) + d.z * (r.z * sg));
   two(ref, u, df, f, -du); if (dot(ref, ref) < 1e-8) ref.copy(f); else norm(ref, ref); cross(r90, d, ref); if (r90.x * (r.x * -sg) + r90.y * (r.y * -sg) + r90.z * (r.z * -sg) < 0) times(r90, r90, -1); let rot = atan2D(dot(front, r90), dot(front, ref)); const z = zero(n, 0);
   if (!(Math.abs(abd) < 45 && flex > -60 && flex < 150)) { const x = rot + 180, f2 = fw(flex + 180), a2 = (abd >= 0 ? 180.0 : -180.0) - abd, r2 = x > 180 ? x - 360 : x <= -180 ? x + 360 : x; if (beyond(f2, a2, r2 - z) < beyond(flex, abd, rot - z)) { flex = f2; abd = a2; rot = r2; } }
-  const kf = acosD(dot(d, sd)), kr = kf * D, S = V(5), m = V(6), t = V(7); two(S, front, cos(kr), d, sin(kr)); perp(S, S, sd); cross(m, sd, S); times(m, m, -sg); norm(t, toe); const a = dot(t, S), b = dot(t, m);
-  s(A, 0, flex); s(A, 1, abd); s(A, 2, rot - z); s(A, 3, kf); s(A, 4, atan2D(b, a) - zero(n, 1) - zero(n, 2)); s(A, 5, atan2D(hypot2(a, b), dot(t, sd)) - zero(n, 3)); s(A, 6, asinD(dot(psv(M.O_FOOT + 12 * (n - 2) + 3), sd)) * sg); put(M.O_HASANG + n, 1); // (6: tilt of the foot against the shin: + = sole turned inward)
+  const kf = acosD(dot(d, sd)), kr = kf * D, S = V(5), m = V(6), so = psv(M.O_FOOT + 12 * (n - 2) + 6), U = psv(M.O_FOOT + 12 * (n - 2) + 9); two(S, front, cos(kr), d, sin(kr)); perp(S, S, sd); cross(m, sd, S); times(m, m, -sg); // S, m = front and inner side of the shin before it turns
+  const w = kneeTurn(atan2D(dot(so, m), dot(so, S)), kf), cw = cos(w * D), nw = sin(w * D), uS = dot(U, S) * cw + dot(U, m) * nw, uM = dot(U, m) * cw - dot(U, S) * nw, us = dot(U, sd), oS = dot(so, S) * cw + dot(so, m) * nw, oM = dot(so, m) * cw - dot(so, S) * nw, os = dot(so, sd);
+  s(A, 0, flex); s(A, 1, abd); s(A, 2, rot - z); s(A, 3, kf); s(A, 4, w + atan2D(oM, os * uS - oS * us) - zero(n, 1) - zero(n, 2)); s(A, 5, atan2D(-uS, -us) - zero(n, 3)); s(A, 6, -asinD(uM)); put(M.O_HASANG + n, 1); // (6: tilt of the foot against the shin: + = sole turned inward)
 }
 function armAngles(n: i32, h: V3, a: V3, ab: V3, fi: V3, th: V3): void { // h, a = direction of upper arm, forearm; ab = front of the upper arm; fi, th = direction of the fingers, the thumb
   const C = psv(M.O_CHEST), Cr = C, Cu = psv(M.O_CHEST + 3), Cf = psv(M.O_CHEST + 6), sg = side(n), A = ang(n), hb = V(10), R = bdv(M.REST + 3 * n), c1 = V(11), c2 = V(12);
@@ -112,8 +115,8 @@ function armAngles(n: i32, h: V3, a: V3, ab: V3, fi: V3, th: V3): void { // h, a
   const ef = acosD(dot(h, a)), fr = ef * D, T = V(11), P = V(12), t0 = V(13); s(A, 4, ef); two(T, ab, cos(fr), h, -sin(fr)); perp(T, T, a); cross(P, a, T); times(P, P, -sg); perp(t0, th, fi); two(t0, t0, dot(fi, a), fi, -dot(t0, a)); norm(t0, t0);
   const pro = twist(t0, T, P), p = pro * D, cp = cos(p), sp = sin(p), tr = V(13), pr = V(14), fa = dot(fi, a); two(tr, T, cp, P, sp); two(pr, P, cp, T, -sp); s(A, 5, pro - zero(n, 1)); s(A, 6, atan2D(dot(fi, pr), fa) - zero(n, 2)); s(A, 7, atan2D(dot(fi, tr), fa) - zero(n, 3)); put(M.O_HASANG + n, 1);
 }
-export const DIRS = memory.data(24 * 5); // directions for `angles`: of thigh, shin, front of the thigh, ankle → ball · of upper arm, forearm, front of the upper arm, fingers, thumb
-export function angles(n: i32): void { if (n > 1) legAngles(n, at(DIRS, 0), at(DIRS, 1), at(DIRS, 2), at(DIRS, 3)); else armAngles(n, at(DIRS, 0), at(DIRS, 1), at(DIRS, 2), at(DIRS, 3), at(DIRS, 4)); } // of limb n by itself, with the axes in PS
+export const DIRS = memory.data(24 * 5); // directions for `angles`: of thigh, shin, front of the thigh (its foot: whatever stands in O_FOOT) · of upper arm, forearm, front of the upper arm, fingers, thumb
+export function angles(n: i32): void { if (n > 1) legAngles(n, at(DIRS, 0), at(DIRS, 1), at(DIRS, 2)); else armAngles(n, at(DIRS, 0), at(DIRS, 1), at(DIRS, 2), at(DIRS, 3), at(DIRS, 4)); } // of limb n by itself, with the axes in PS
 function trunkAngles(o: i32, P: i32, C: i32): void { const Cu = psv(C + 3), f = V(5), x = V(6), Pr = psv(P), Pu = psv(P + 3), Pf = psv(P + 6); carry2(f, psv(C + 6), x, Cu, Cu, Pu); put(o, atan2D(dot(Cu, Pf), dot(Cu, Pu))); put(o + 1, asinD(dot(Cu, Pr))); put(o + 2, atan2D(dot(f, Pr), dot(f, Pf))); }
 
 // ---- limbs ----
@@ -130,7 +133,7 @@ function limbNow(L: usize, n: i32): bool { // → NOW; true = a hand that turns 
 }
 function handOn(n: i32): void { const L = M.PB + (<usize>(M.LIMB + 32 * n) << 3), on = limbNow(L, n), H = M.O_HANDAX + 18 * n; tip(n).copy(V3at(NOW, M.L_P)); end(n).copy(V3at(NOW, M.L_WRIST)); put(H, on ? 1 : 0); if (on) { put(H + 1, g(L, M.L_LEAN)); put(H + 2, part); psv(H + 3).copy(V3at(NOW, M.L_P)); psv(H + 6).copy(V3at(NOW, M.L_SIDE)); psv(H + 9).copy(V3at(NOW, M.L_UP)); psv(H + 12).copy(V3at(NOW, M.L_OUT)); psv(H + 15).copy(V3at(NOW, M.L_WRIST)); } }
 @inline function toe(n: i32): i32 { return M.O_FOOT + 12 * (n - 2); }
-function soleAxes(F: i32): void { const t = psv(F), r = psv(F + 3), n = V(15); if (!(bd(M.NPOINT) > 0)) return; cross(n, r, t); const c = bd(M.PITCH), q = bd(M.PITCH + 1); two(psv(F + 6), t, c, n, q); two(psv(F + 9), n, c, t, -q); }
+function soleAxes(F: i32): void { const t = psv(F), r = psv(F + 3), n = V(15); cross(n, r, t); const c = bd(M.PITCH), q = bd(M.PITCH + 1); two(psv(F + 6), t, c, n, q); two(psv(F + 9), n, c, t, -q); }
 // Which point of the sole stands on the contact point (stancePose.js: "the nearest to the ball for which the shoe fits in front of the wall") → soleX, soleY
 let soleX = 0.0, soleY = 0.0, topX = 0.0, topY = 0.0, reach = 0.0; const ARMS = memory.data(24 * 256);
 function onSole(a: f64, b: f64, need: f64): void { // the points at least `need` towards the wall lie beyond one straight line across the front of the sole, so the nearest is on that line
@@ -197,7 +200,7 @@ function hangingLeg(n: i32): void { // → HANG
 function shinAxes(o: usize, d: V3, front: V3, sd: V3 | null, bend: f64): void { const c = cos(bend), q = sin(bend), n = V(28); if (sd) at(o, 0).copy(sd); else at(o, 0).set(d.x * c - front.x * q, d.y * c - front.y * q, d.z * c - front.z * q); two(at(o, 1), front, c, d, q); times(n, d, -1); cross(at(o, 2), front, n); }
 function setLeg(n: i32, d: V3, front: V3, bend: f64, t: V3, r: V3): void { // thigh, knee and foot from such a description
   shinAxes(SHIN, d, front, null, bend); const sd = at(SHIN, 0), foot = V(29), h = sx(n), k = mid(n), e = end(n), F = toe(n), l1 = bd(2 * n), l2 = bd(2 * n + 1); inAxes(foot, SHIN, t); inAxes(psv(F + 3), SHIN, r); psv(F).copy(foot); plus(k, h, d, l1); plus(e, k, sd, l2); plus(tip(n), e, foot, bd(M.FOOTLEN));
-  times(psv(M.O_AXIS + 3 * n), at(SHIN, 2), -1); psv(M.O_ANT + 3 * n).copy(front); soleAxes(F); put(M.O_BEND + n - 2, bend); put(M.O_HASBEND + n - 2, 1); legAngles(n, d, sd, front, foot);
+  times(psv(M.O_AXIS + 3 * n), at(SHIN, 2), -1); psv(M.O_ANT + 3 * n).copy(front); soleAxes(F); put(M.O_BEND + n - 2, bend); put(M.O_HASBEND + n - 2, 1); legAngles(n, d, sd, front);
 }
 function between(o: usize, A: usize, B: usize, w: f64): void { // the axes A turned the part w of the way to the axes B
   let tr = 0.0; const k = V(30), c = V(31); k.set(0, 0, 0); for (let i = 0; i < 3; i++) { tr += dot(at(A, i), at(B, i)); cross(c, at(A, i), at(B, i)); k.set(k.x + c.x, k.y + c.y, k.z + c.z); } const l = len(k) / 2, a = atan2(l, (tr - 1) / 2); if (l < 1e-9) { memory.copy(o, w < 0.5 ? A : B, 72); return; } times(k, k, 0.5 / l); for (let i = 0; i < 3; i++) rotate(at(o, i), at(A, i), k, a * w);
@@ -209,8 +212,8 @@ function blendLeg(n: i32, w: f64): void { // a leg between its hold (w = 0) and 
   setLeg(n, O1, V(35), bend + (hangBend - bend) * w, O2, V(38));
 }
 function oneLeg(n: i32): void {
-  if (lm(n, M.L_LOOSE) != 0) cutOff(n); const e = V(40), d = V(41), sd = V(42), t = V(43); sub(e, end(n), sx(n)); norm(e, e); rotate(Q_, pbv(M.FN), e, -num(9 + n) * side(n)); twoBones(n, Q_); put(M.O_MISS, ps(M.O_MISS) + twoShort);
-  const X = psv(M.O_AXIS + 3 * n), B = psv(M.O_ANT + 3 * n); cross(X, OUT, E_); norm(X, X); sub(d, mid(n), sx(n)); norm(d, d); sub(sd, end(n), mid(n)); norm(sd, sd); times(B, BEND, -1); sub(t, tip(n), end(n)); legAngles(n, d, sd, B, t); // the shin bends backward
+  if (lm(n, M.L_LOOSE) != 0) cutOff(n); const e = V(40), d = V(41), sd = V(42); sub(e, end(n), sx(n)); norm(e, e); rotate(Q_, pbv(M.FN), e, -num(9 + n) * side(n)); twoBones(n, Q_); put(M.O_MISS, ps(M.O_MISS) + twoShort);
+  const X = psv(M.O_AXIS + 3 * n), B = psv(M.O_ANT + 3 * n); cross(X, OUT, E_); norm(X, X); sub(d, mid(n), sx(n)); norm(d, d); sub(sd, end(n), mid(n)); norm(sd, sd); times(B, BEND, -1); legAngles(n, d, sd, B); // the shin bends backward
   const free = lm(n, M.L_FREE); if (free > 0) blendLeg(n, free);
 }
 function freeLeg(n: i32): void { hangingLeg(n); setLeg(n, at(HANG, 0), at(HANG, 1), hangBend, at(HANG, 2), at(HANG, 3)); }
