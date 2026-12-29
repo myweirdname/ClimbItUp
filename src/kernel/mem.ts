@@ -29,3 +29,4 @@ export function alloc(bytes: usize): usize { // 16 bytes apart; filled with zero
 }
 @inline export function heapTop(): usize { if (!top) top = (__heap_base + 15) & ~15; return top; }
 export function release(p: usize): void { top = p; } // everything made after p is gone
+export function releaseAll(): void { top = (__heap_base + 15) & ~15; }

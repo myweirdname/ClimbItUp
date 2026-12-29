@@ -95,12 +95,12 @@ function show(id, passive) {
 }
 
 // the body against itself ('own …') and the loose limb against other holds, deepest first
-const near = (move, ph, e) => [...[...e.limits].filter(([k]) => k.startsWith('own ')), ...MP.extraLimits(move, ph, e.P)].sort((p, q) => q[1] - p[1]);
+const near = (move, ph, e, u) => [...[...e.limits].filter(([k]) => k.startsWith('own ')), ...MP.extraLimits(move, ph, e.P, u)].sort((p, q) => q[1] - p[1]);
 // the straight line, and how near the stances themselves are to those limits
 function line(id, passive) {
   const { move, s } = setup(id, passive), M = measure(move, MP.straightPath(s.A.v, s.R.v, s.G.v, s.B.v), 40); console.log(`${id} ${passive} STRAIGHT LINE: ${M.text}`);
   for (const [k, ph, u, v] of [['A', 0, 0, s.A.v], ['R', 0, 1, s.R.v], ['R in the air', 1, 0, s.R.v], ['G in the air', 1, 1, s.G.v], ['G', 2, 0, s.G.v], ['B', 2, 1, s.B.v]]) {
-    const e = MP.evalFrame(move, ph, u, v), x = near(move, ph, e).slice(0, 4);
+    const e = MP.evalFrame(move, ph, u, v), x = near(move, ph, e, u).slice(0, 4);
     console.log(`  ${k}: cost ${e.cost.toFixed(4)} (search ${s[k[0]].cost.toFixed(4)}) | nearest to itself or a hold: ${x.map(([n, q]) => `${n} ${(100 * q).toFixed(1)}`).join(', ')}`);
   }
 }
@@ -130,7 +130,7 @@ function check(id, passive) {
     for (const f of E) {
       for (const P of [f.P]) for (const q of [P.X, ...Object.values(P.kn), ...Object.values(P.an), ...Object.values(P.toe)]) pad = Math.min(pad, q[1] - move.before.floor);
       if (f.phase === 1) { const L = move.limb, tip = L[1] === 'f' ? f.P.toe[L] : f.P.grip[L]; for (const h of move.airObstacles.filter((q) => q.own.includes(L))) { const x = h.r - len(sub(tip, h.p)); if (x > own) { own = x; ownAt = `u ${f.u.toFixed(2)}`; } } }
-      for (const [n, x] of near(move, f.phase, f)) { const g = n.replace(/ \d+$/, ''); top[g] = Math.max(top[g] ?? -9, x); }
+      for (const [n, x] of near(move, f.phase, f, f.u)) { const g = n.replace(/ \d+$/, ''); top[g] = Math.max(top[g] ?? -9, x); }
     }
     const close = Object.entries(top).sort((x, y) => y[1] - x[1]).slice(0, 5).map(([n, x]) => `${n} ${(100 * x).toFixed(1)}`).join(', ');
     console.log(`     lowest joint ${(100 * pad).toFixed(0)} cm above the pad; middle of the moving hand / ball of the foot at most ${(100 * own).toFixed(1)} cm inside its own old or new hold ${ownAt}; nearest to itself or a hold (cm): ${close}`);

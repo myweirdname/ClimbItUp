@@ -108,6 +108,7 @@ export function takePose({ S }, v) {
   }
   P.ang.spine = trunkAt(F, o + L.O_SPINE); return poseNow = P;
 }
+export function takeTorso() { poseNow = null; const F = view(), o = at(K.PS), r = (i) => three(F, o + L.O_ROOT + 3 * i); return { X: three(F, o + L.O_X), lh: r(0), rh: r(1), lf: r(2), rf: r(3) }; } // hip bone, shoulders, hip joints
 export function takeFoot(n) { poseNow = null; const F = view(), o = at(K.PS), a3 = (i) => [F[o + i], F[o + i + 1], F[o + i + 2]], j = 3 * LIMBS.indexOf(n); return [a3(L.O_END + j), a3(L.O_TIP + j)]; } // ankle, ball
 // Angles of one limb by itself: A = axes of pelvis or chest, dirs as DIRS in kernel/pose.ts
 export function limbAngles(n, A, dirs, zero, rest = null) {

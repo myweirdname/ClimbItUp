@@ -8,6 +8,7 @@
 // WHAT    the ladder (vert-1) from start to top with its saved moves, and per kind of wall in MOVES a start and a short move, worked out again from nothing (no browser storage).
 // RED     measured in every frame (limits: tools/plannedTest.js LIMITS): the body, a limb or a shoe through the wall, the mat or a hold, a joint beyond what a human can, a hand or foot off
 //         its hold, a jump, the drawn model not in the computed pose; a move that is refused or not found; an error message on the console.
+//         The hand or foot that moves against the hold it leaves and the one it goes to (OWN): palm, every finger and the shoe as they are drawn, in the real mesh of the hold, not deeper on the way than at rest before or after.
 //         Body = the measured shape of trunk, thighs and head that the calculation keeps out of the wall (not the old, thicker sausages of rig.js, which have the clothing in them). Loose cloth,
 //         hands and fingers are NOT measured here: that takes the drawn skin itself.
 // PRINT   the fingerprint: the start, the path and every drawn frame as numbers. The search gives the same answer to the last decimal every time, so any difference means that something in the
@@ -37,10 +38,11 @@ export const MOVES = [
   ['inside corner', 'corner-2', 'rf:e'], ['volumes', 'vol-2', 'rf:e'], ['arete', 'arete-2', 'rh:e'], ['natural wall', null, 'rf:7'],
   ['volumes 1', 'vol-1', 'rf:e'], ['arete 1', 'arete-1', 'rf:e'],
 ];
-// Faults that are known and not solved yet: shown as KNOWN, not counted as red. `most`: the limit that is passed and how far it was when it was written down; worse, or another part of the
+// Faults that are known and not solved yet: shown as KNOWN, not counted as red. `own`: hand or shoe in its own hold, cm deeper than at rest. `most`: the limit that is passed and how far it was when it was written down; worse, or another part of the
 // body, is red. Take a line away as soon as its fault is gone (the table says so). Never add one without the reason, and never raise a number to get green.
 export const KNOWN = {
   'arete 1': { notFound: true, why: 'the search finds no way from the start stance (2026-12-25)' },
+  'arete': { own: { 'rh Index in b': 0.5, 'rh Pinky in b': 0.95, 'rh Pinky in e': 0.35 }, why: 'the fingers are drawn 1 to 2 cm in an edge while she simply holds it, and the little finger rolls further into it as the hand tilts on the hold: how a hand is drawn on a hold, not its way (2026-12-29)' },
 };
 export let progress = '';
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms)), round = (x) => Math.round(x / NEAR), r2 = (x) => Math.round(100 * x) / 100;
@@ -54,6 +56,23 @@ async function climberOn(wall, isHall, workers) {
 }
 
 // one frame: as measure() of plannedTest.js, but with the real shape of the body (see RED)
+// THE LIMB THAT MOVES IN ITS OWN HOLDS. `penetration` leaves those out, so until 2026-12-29 nobody saw that shoe and hand went right through the hold they came to. Measured apart from the rule of the search (ownHold.js): the drawn
+// bones of the hand with the thickness of a finger, and the points of the shoe with points between them and its middle line, in the mesh itself. A part may be in the hold as far as it is before or after the move.
+const OWN = 0.3, FINGER = 0.008, PALM = 0.012; // cm it may be deeper on the way · m: half a finger, half a palm [measured on the drawn skin, rounded down: a deeper answer is certainly real]
+const BOX = { edge: [0.08, 0.0175, 0.03], crimp: [0.045, 0.011, 0.0175], top: [0.25, 0.04, 0.05] }, BALL = { jug: [0.09375, 0.0525, 0.0675], sloper: [0.12, 0.055, 0.045] }; // half sizes of the meshes (holdShapes.js)
+const _in = new THREE.Vector3();
+export function depthIn(hold, p) { // m, > 0 = in the mesh
+  hold.mesh.worldToLocal(_in.copy(p)); const b = BOX[hold.type], e = BALL[hold.type]; if (b) return Math.min(b[0] - Math.abs(_in.x), b[1] - Math.abs(_in.y), b[2] - Math.abs(_in.z));
+  const s = Math.hypot(_in.x / e[0], _in.y / e[1], _in.z / e[2]); return s < 1e-9 ? Math.min(...e) : (1 - s) * _in.length() / s; // (along the line from the middle: 0 on the skin, right to a few mm near it)
+}
+function ownParts(c, n) { // name → points [place, thickness]
+  const out = {}, line = (k, a, b, r) => { const m = Math.max(2, Math.ceil(a.distanceTo(b) / 0.007)); for (let i = 0; i <= m; i++) (out[k] ??= []).push([a.clone().lerp(b, i / m), r]); };
+  if (n[1] === 'f') { const P = c.pose0, A = P.footAx[n], V = (q) => new THREE.Vector3(...q), t = V(P.toe[n]), so = V(A.sole), up = V(A.up); for (const q of shoePoints(P, n, c.data.key).map(V)) { const x = Math.max(-0.12, Math.min(0.08, q.clone().sub(t).dot(so))); line('shoe', q, t.clone().addScaledVector(so, x).addScaledVector(up, 0.012), 0); } return out; }
+  const side = n[0] === 'l' ? 'Left' : 'Right', bone = (k) => c.character.getObjectByName(`mixamorig${side}Hand${k}`), hand = wp(bone(''));
+  for (const f of ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb']) { const q = [1, 2, 3, 4].map((i) => bone(f + i)).filter(Boolean).map(wp); if (f !== 'Thumb') line('palm', hand, q[0], PALM); for (let i = 1; i < q.length; i++) line(f, q[i - 1], q[i], FINGER); }
+  return out;
+}
+export function ownDepths(c, n, holds) { const out = {}; for (const [k, list] of Object.entries(ownParts(c, n))) for (const h of holds) if (h) out[`${n} ${k} in ${h.displayName?.split('/')[1] ?? h.id}`] = 100 * Math.max(...list.map(([p, r]) => depthIn(h, p) + r)); return out; } // cm
 const SOLID = new Set(['upperArm', 'forearm', 'shin']);
 function measure(c) {
   const q = T.measure(c), m = c.move, B = bodyOf(c.pose0, c.data), V = (b) => new THREE.Vector3(b[0], b[1], b[2]), out = { ...q, wall: 0, hold: 0, mat: 0, wallAt: '', holdAt: '', matAt: '' };
@@ -73,15 +92,16 @@ async function move(c, limb, hold, fault = null, known = null) {
   const said = c.startMove(limb, hold); if (!said.ok) { bad(`refused: ${said.reason}`); return row; }
   while (c.next && !c.next.answer) { if (performance.now() - t0 > 1000 * LONG) { c.stopThinking(); bad(`not found in ${LONG} s`); return row; } await nap(50); } if (!c.next && !c.move) { bad(`not found: ${c.notice}`, known?.notFound); return row; }
   row.search = r2((performance.now() - t0) / 1000); if (!c.move) c.begin(); if (!c.move) { bad(c.notice); return row; }
-  const paths = []; let now = null, frames = 0;
+  const paths = [], own = {}, mine = c.move && [c.move.holds[limb], c.move.hold], look = (rest) => { if (!mine) return; for (const [k, x] of Object.entries(ownDepths(c, limb, mine))) { const q = (own[k] ??= { rest: 0, way: -99, at: 0 }); if (rest) q.rest = Math.max(q.rest, x); else if (x > q.way) { q.way = x; q.at = frames; } } }; let now = null, frames = 0; look(true);
   for (let k = 0; k < 60 * RATE; k++) {
     if (c.move && c.move !== now) { now = c.move; paths.push([now.answer.path.C, now.answer.path.spans, now.answer.time]); if (!fault) { const j = T.jumpOf(c); if (j.jump > (worst.jump ?? 0)) { worst.jump = j.jump; worst.jumpAt = j.jumpAt; } } }
-    const going = !!c.move; c.update(1 / RATE); fault?.(c, k); const q = measure(c), J = joints(c); trace.push(J.map((p) => p.map(round))); frames++;
+    const going = !!c.move; c.update(1 / RATE); fault?.(c, k); if (c.move && c.move.limb === limb) look(false); const q = measure(c), J = joints(c); trace.push(J.map((p) => p.map(round))); frames++;
     if (trace.length > 2) { const at = (i, j) => Math.hypot(...trace.at(i)[j].map((x, d) => x - trace.at(i - 1)[j][d])) * NEAR * RATE; q.speed = Math.max(...J.map((_, j) => at(-1, j))); }
     for (const id of Object.keys(T.LIMITS)) if (q[id] > (worst[id] ?? 0)) { worst[id] = q[id]; worst[id + 'At'] = `${q[id + 'At'] || ''} ${r2(k / RATE)} s`; }
     if (!going && !c.queue.length) break;
   }
   for (const [id, most] of Object.entries(T.LIMITS)) if (worst[id] > most) bad(`${id} ${r2(worst[id])} ${worst[id + 'At'] || ''}`, known?.most?.[id] && worst[id] <= known.most[id][0] && worst[id + 'At'].startsWith(known.most[id][1]));
+  look(true); for (const [k, q] of Object.entries(own)) { const x = q.way - q.rest; if (x > (row.own ?? 0)) row.own = r2(x); if (x > OWN) bad(`own hold ${k}: ${r2(q.way)} cm, at rest ${r2(q.rest)} ${r2(q.at / RATE)} s`, x <= known?.own?.[k]); }
   return Object.assign(row, { frames, seconds: r2(frames / RATE), end: c.rest.v, print: { path: hash(JSON.stringify(paths)), drawn: hash(JSON.stringify(trace)) } });
 }
 
@@ -130,6 +150,10 @@ export async function proof() {
     const good = await run_('nothing wrong', () => {}); rows.push({ fault: 'none', red: good.red, print: good.print, ok: !good.red.length });
     const one = async (fault, name, spoil) => { const r = await run_(name, spoil); rows.push({ fault: name, red: r.red.slice(0, 4), print: r.print, ok: r.red.some((t) => t.includes(fault)) && r.print !== good.print }); };
     await one('wall', 'body 10 cm towards the wall', () => shift(0, 0, -0.1));
+    { // the hold it goes to, put for a moment where the shoe is halfway its reach (only the hold moves, so the print of the body stays the same)
+      let m = null, home = null; const r = await run_('a hold in the way of its own shoe', () => { const v = c.move; if (v?.hold && !m) { m = v.hold.mesh; home = m.position.clone(); } if (!m) return; m.position.copy(home); if (v?.at?.phase === 1 && v.at.u > 0.4 && v.at.u < 0.6) { const p = new THREE.Vector3(...c.pose0.toe[v.limb]); m.position.copy(m.parent ? m.parent.worldToLocal(p) : p); } m.updateMatrixWorld(true); });
+      rows.push({ fault: 'a hold in the way of its own shoe', red: r.red.slice(0, 4), ok: r.red.some((t) => t.includes('own hold')) });
+    }
     await one('speed', 'one frame 20 cm aside', (_, k) => { if (k === 20) shift(0.2, 0, 0); });
     await one('joint', 'elbow bent 200 degrees', () => { c.B.lh[1].rotateOnAxis(new THREE.Vector3(0, 0, 1), 3.5); c.character.updateMatrixWorld(true); });
     { // a stance that is one thousandth of a degree different: nothing you can see, only the print may notice

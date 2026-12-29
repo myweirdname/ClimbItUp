@@ -15,6 +15,7 @@ import { evalFrame, stepTime, turnOf, HEAD_RATE, RATE, LIMBS } from './movePath.
 import { massPose } from './stancePose.js';
 import { segmentsOf } from './body/mass.js';
 import { paceOf } from './makeRoom.js';
+import { Q, claim } from './workKernel.js';
 
 export const TAU = 0.05;   // s: how slowly a muscle lets go (0.015 to switch on, 0.050 to switch off: Thelen 2003, doi 10.1115/1.1531112); the slower one for both [assumption]
 export const PRICE = 1.0;  // effort per second that a second is worth: the one free number. 8 moves of vert-1: a hand is off the wall for 0.52 s (Low 2005: 0.47), its highest acceleration is 20 m/s² (16–19 ± 5),
@@ -35,10 +36,11 @@ export function* loadsOf(move, list, rates = PACE) {
   const one = list.filter((f, i) => !i || f.t > list[i - 1].t + 1e-9), got = yield ['load', list.map(({ phase, u, v }) => ({ phase, u, v }))], T = list.at(-1).t, n = Math.round(T / one[1].t), dt = T / n;
   const segs = got.map((q) => q.com), S = segs[0].length;
   // centres of mass at even times (borders fall between), then their first and second derivative along the path
-  const even = []; let j = 0; for (let i = 0; i <= n; i++) { const t = Math.min(T, i * dt); while (j < list.length - 2 && list[j + 1].t <= t) j++; const a = list[j], b = list[j + 1], k = b.t > a.t ? Math.min(1, (t - a.t) / (b.t - a.t)) : 1; even.push(segs[j].map((c, s) => c.map((x, d) => x + (segs[j + 1][s][d] - x) * k))); }
-  const get = (i, s, d) => (i < 0 ? 2 * even[0][s][d] - even[-i][s][d] : i > n ? 2 * even[n][s][d] - even[2 * n - i][s][d] : even[i][s][d]);
-  const W = 2, D1 = even.map((c, i) => c.map((q, s) => q.map((_, d) => (get(i + W, s, d) - get(i - W, s, d)) / (2 * W * dt)))), D2 = even.map((c, i) => c.map((q, s) => q.map((x, d) => (get(i + W, s, d) - 2 * x + get(i - W, s, d)) / Same.sq(W * dt))));
-  const C = list.map((f) => { const x = Math.min(n - 1e-9, f.t / dt), a = Math.floor(x), k = x - a; return [D1, D2].map((D) => D[a].map((q, s) => q.map((y, d) => y + (D[a + 1][s][d] - y) * k))); });
+  const m = 3 * S, laid = new Float64Array(list.length * m); segs.forEach((q, i) => q.forEach((c, s) => laid.set(c, i * m + 3 * s))); // (all flat: pose by pose, segment by segment, x y z)
+  const even = new Float64Array((n + 1) * m); let j = 0; for (let i = 0; i <= n; i++) { const t = Math.min(T, i * dt); while (j < list.length - 2 && list[j + 1].t <= t) j++; const a = list[j], b = list[j + 1], k = b.t > a.t ? Math.min(1, (t - a.t) / (b.t - a.t)) : 1, o = j * m; for (let d = 0; d < m; d++) { const x = laid[o + d]; even[i * m + d] = x + (laid[o + m + d] - x) * k; } }
+  const get = (i, d) => (i < 0 ? 2 * even[d] - even[-i * m + d] : i > n ? 2 * even[n * m + d] - even[(2 * n - i) * m + d] : even[i * m + d]);
+  const W = 2, D1 = new Float64Array((n + 1) * m), D2 = new Float64Array((n + 1) * m), w1 = 2 * W * dt, w2 = Same.sq(W * dt); for (let i = 0; i <= n; i++) for (let d = 0; d < m; d++) { const hi = get(i + W, d), lo = get(i - W, d); D1[i * m + d] = (hi - lo) / w1; D2[i * m + d] = (hi - 2 * even[i * m + d] + lo) / w2; }
+  const C = list.map((f) => { const x = Math.min(n - 1e-9, f.t / dt), a = Math.floor(x), k = x - a, o = a * m; return [D1, D2].map((D) => Array.from({ length: S }, (_, s) => [0, 1, 2].map((e) => { const y = D[o + 3 * s + e]; return y + (D[o + m + 3 * s + e] - y) * k; }))); });
   const more = yield ['moving', list.map(({ phase, u, v }, i) => ({ phase, u, v, u0: got[i].u0, c1: C[i][0], c2: C[i][1] }))];
   return { loads: { T, frames: list.map((f, i) => { const u0 = got[i].u0, [ua, ub] = more[i], zero = () => new Array(u0?.length || 0).fill(0); return { t: f.t, phase: f.phase, u0: u0 || [], ua: ua || zero(), ub: ub || zero() }; }) }, caps: capsOf(move, list.map((f, i) => ({ ...f, ...got[i].e })), rates) };
 }
@@ -52,47 +54,12 @@ function capsOf(move, E, rates) {
 }
 export function tempo(move, list, { loads, caps, price = PRICE, tau = TAU, knots = KNOTS, log = null }) {
   const F = loads.frames, S = loads.T, N = knots, K = N + 1, M = Math.max(...F.map((f) => f.u0.length));
-  // Everything in flat tables: this is computed hundreds of times, one after the other, by one worker. (NaN: a pose with fewer numbers than its neighbour)
-  const flat = (key) => { const A = new Float64Array(F.length * M).fill(NaN); F.forEach((f, i) => A.set(f[key], i * M)); return A; }, U0 = flat('u0'), UA = flat('ua'), UB = flat('ub'), size = Int32Array.from(F, (f) => f.u0.length);
-  let fa = 0, fb = 0, fk = 0; // the two poses around a place on the path, and how far between them
-  const find = (s) => { let a = 0, b = F.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (F[m].t <= s) a = m; else b = m; } fk = 0; if (F[b].t - F[a].t < 1e-9) { fa = fb = a; return; } if (F[a].phase === F[b].phase && (!move.room || size[a] === size[b])) { fa = a; fb = b; fk = Math.max(0, Math.min(1, (s - F[a].t) / (F[b].t - F[a].t))); } else fa = fb = b; };
-  const mix = (T, out, o) => { const n = size[fa], a = fa * M, b = fb * M; if (fa === fb) for (let m = 0; m < n; m++) out[o + m] = T[a + m]; else for (let m = 0; m < n; m++) { const x = T[a + m]; out[o + m] = x + (T[b + m] - x) * fk; } return n; };
-  const wall = 300; // price of going faster than a cap (per square of the excess share) and of going back [numerical]
-  const room = () => ({ J: 0, n: new Int32Array(K), v: new Float64Array(K), w: new Float64Array(K), c: new Float64Array(K), over: new Float64Array(K), under: new Float64Array(K), u0: new Float64Array(K * M), ua: new Float64Array(K * M), ub: new Float64Array(K * M), ud: new Float64Array(K * M) });
-  const value = (s, h, R) => { // cost and, per knot, what the linear steps need (in R)
-    const { ua, ub, u0, ud } = R; let J = price * N * h;
-    for (let i = 0; i <= N; i++) {
-      const s0 = i ? s[i - 1] : s[0], s1 = i < N ? s[i + 1] : s[N], v = (s1 - s0) / (2 * h), a = (s1 - 2 * s[i] + s0) / (h * h), o = i * M, p = o - M; find(s[i]); const n = mix(U0, u0, o), c = Math.min(caps[fa], caps[fb]), w = (i && i < N ? 1 : 0.5) * h; mix(UA, ua, o); mix(UB, ub, o); for (let m = 0; m < n; m++) ud[o + m] = ua[o + m] * a + ub[o + m] * v * v;
-      let e = 0, r = 0; const like = !i || R.n[i - 1] === n; for (let m = 0; m < n; m++) { e += Same.sq(u0[o + m] + ud[o + m]); if (like) { const d = ud[o + m] - (i ? ud[p + m] : 0); r += d * d; } } if (i === N) for (let m = 0; m < n; m++) r += ud[o + m] * ud[o + m];
-      const over = Math.max(0, v / c - 1), under = Math.max(0, -v); J += w * e + tau * tau / h * r + w * wall * (over * over + under * under); R.n[i] = n; R.v[i] = v; R.w[i] = w; R.c[i] = c; R.over[i] = over; R.under[i] = under;
-    } R.J = J; return R;
-  };
-  let now = room(), next = room(); const BAND = 4, WB = BAND + 1, A = new Float64Array(K * WB), L = new Float64Array(K * WB), b = new Float64Array(K), x = new Float64Array(K), du = new Float64Array(K * M * 3), ds = new Float64Array(K * M), P = new Float64Array(M), Q = new Float64Array(M), ks = new Int32Array(6), js = new Float64Array(6); // (A, L: element (i, j) at [i · WB + i − j], the lower half only)
-  const put = (n, res, w) => { for (let p = 0; p < n; p++) { const r = ks[p], f = w * js[p]; b[r] -= f * res; for (let q = 0; q < n; q++) { const c = ks[q]; if (c <= r) A[r * WB + r - c] += f * js[q]; } } };
-  const solve = (mu) => { // (A with a heavier diagonal, without the two ends that stay) · x = b
-    const n = N - 1; for (let i = 0; i < n; i++) { const o = (i + 1) * WB; for (let j = Math.max(0, i - BAND); j <= i; j++) { let s = A[o + i - j]; if (i === j) s = s * (1 + mu) + 1e-9; for (let k = Math.max(0, i - BAND); k < j; k++) s -= L[i * WB + i - k] * L[j * WB + j - k]; L[i * WB + i - j] = i === j ? Math.sqrt(Math.max(s, 1e-14)) : s / L[j * WB]; } }
-    for (let i = 0; i < n; i++) { let s = b[i + 1]; for (let k = Math.max(0, i - BAND); k < i; k++) s -= L[i * WB + i - k] * x[k]; x[i] = s / L[i * WB]; } for (let i = n - 1; i >= 0; i--) { let s = x[i]; for (let k = i + 1; k <= Math.min(n - 1, i + BAND); k++) s -= L[k * WB + k - i] * x[k]; x[i] = s / L[i * WB]; }
-  };
-  const improve = (s, h, rounds) => { // Gauss-Newton with a line search
-    value(s, h, now); let mu = 1e-6; const e1 = (S / N) * 1e-3, d0 = -1 / (2 * h), d2 = 1 / (2 * h), a0 = 1 / h / h, a1 = -2 / h / h, near = (i, j) => { const k = i - 1 + j; return k < 0 ? 0 : k > N ? N : k; };
-    for (let it = 0; it < rounds; it++) {
-      A.fill(0); b.fill(0); const { ua, ub, u0, ud } = now;
-      for (let i = 0; i <= N; i++) { // d(ud)/ds of the knots i−1, i, i+1; d(u)/ds
-        const n = now.n[i], v = now.v[i], o = i * M, hi = Math.min(S, s[i] + e1), lo = Math.max(0, s[i] - e1), l = hi - lo; find(hi); const n1 = mix(U0, P, 0); find(lo); const like = mix(U0, Q, 0) === n1 && n1 === n;
-        for (let m = 0; m < n; m++) { const y = ua[o + m], z = 2 * ub[o + m] * v, q = 3 * (o + m); du[q] = y * a0 + z * d0; du[q + 1] = y * a1 + z * 0; du[q + 2] = y * a0 + z * d2; ds[o + m] = like ? (P[m] - Q[m]) / l : 0; }
-      }
-      for (let i = 0; i <= N; i++) {
-        const n = now.n[i], o = i * M, w = now.w[i], r = tau * tau / h, like = i && now.n[i - 1] === n; for (let j = 0; j < 3; j++) { ks[j] = near(i, j); ks[j + 3] = near(i - 1, j); }
-        for (let m = 0; m < n; m++) { const q = 3 * (o + m), p = q - 3 * M, y = ud[o + m]; js[0] = du[q]; js[1] = du[q + 1] + ds[o + m]; js[2] = du[q + 2]; put(3, u0[o + m] + y, w); js[1] = du[q + 1];
-          if (!i) put(3, y, r); else if (like) { js[3] = -du[p]; js[4] = -du[p + 1]; js[5] = -du[p + 2]; put(6, y - ud[o - M + m], r); } if (i === N) put(3, y, r); }
-        if (now.over[i]) { js[0] = d0 / now.c[i]; js[1] = 0 / now.c[i]; js[2] = d2 / now.c[i]; put(3, now.over[i], w * wall); } if (now.under[i]) { js[0] = -d0; js[1] = -0; js[2] = -d2; put(3, now.under[i], w * wall); }
-      }
-      let ok = false; for (let t = 0; t < 8 && !ok; t++) {
-        solve(mu); const y = s.slice(); for (let i = 1; i < N; i++) y[i] = Math.max(0, Math.min(S, s[i] + x[i - 1])); value(y, h, next);
-        if (next.J < now.J) { const gain = now.J - next.J, old = now; s = y; now = next; next = old; mu = Math.max(1e-9, mu / 5); ok = true; if (gain < 1e-6 * now.J) return { s, J: now.J }; } else mu = Math.max(1e-6, mu * 10);
-      } if (!ok) break;
-    } return { s, J: now.J };
-  };
+  // The rounds themselves are src/kernel/tempo.ts (WebAssembly): this is computed hundreds of times, one after the other. Here the poses are laid flat in its memory. (NaN: a pose with fewer numbers than its neighbour)
+  claim('tempo'); const many = F.length, places = Q.tempoRoom(many, M, N, move.room ? 1 : 0, S, price, tau), mem = Q.memory.buffer, [p0, pa, pb, pt, pf, pn, pc] = new Int32Array(mem, places, 7);
+  for (const [key, p] of [['u0', p0], ['ua', pa], ['ub', pb]]) { const A = new Float64Array(mem, p, many * M).fill(NaN); F.forEach((q, i) => A.set(q[key], i * M)); }
+  new Float64Array(mem, pt, many).set(F.map((q) => q.t)); new Int32Array(mem, pf, many).set(F.map((q) => q.phase)); new Int32Array(mem, pn, many).set(F.map((q) => q.u0.length)); new Float64Array(mem, pc, many).set(caps);
+  const times = () => new Float64Array(mem, new Int32Array(mem, places + 28, 1)[0], K);
+  const improve = (s, h, rounds) => { times().set(s); const J = Q.tempoImprove(h, rounds); return { s: times().slice(), J }; }; // Gauss-Newton with a line search
   // the duration: a parabola through three, smaller each time
   const soft = (x) => x * x * x * (10 - 15 * x + 6 * x * x); let s = Float64Array.from({ length: N + 1 }, (_, i) => S * soft(i / N)), T = S * 1.2, best = { ...improve(s, T / N, 40), T }, f = 0.8; const look = (T2) => { const from = [best.s]; const q = improve(from[0].slice(), T2 / N, 25); if (q.J < best.J) { best = { ...q, T: T2 }; return true; } return false; };
   // standing still at the ends: squeezing the whole movement never takes that away, cutting it off does

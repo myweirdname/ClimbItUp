@@ -110,7 +110,7 @@ async function fastOnce(job, move, run, note, hints) {
 }
 const ONCE = new Set(['down', 'jump', 'start', 'warm', 'sided', 'crosses', 'guess', 'more', 'full']); // (the large tasks; the answer of a task only depends on the task)
 function remember(run) { // the same run, but a task that was asked before is not computed again
-  const known = new Map(), key = (t) => (ONCE.has(t.do) ? JSON.stringify(t) : null);
+  const known = new Map(), key = (t) => (ONCE.has(t.do) ? JSON.stringify(t.do === 'guess' && !t.noise ? { ...t, k: 0 } : t) : null); // (k of a first guess only seeds its noise)
   return Object.assign(async (list) => {
     const keys = list.map(key), old = keys.map((k) => known.has(k)), fresh = list.filter((_, i) => !old[i]), out = fresh.length ? await run(fresh) : []; let n = 0;
     return keys.map((k, i) => { if (old[i]) return structuredClone(known.get(k)); const r = out[n++]; if (k) known.set(k, structuredClone(r)); return r; });
@@ -121,8 +121,8 @@ const fast = {
   open: path.open,
   task: (move, t) => (t.do === 'finish' ? Paths.task(move, t) : fastTask(move, t)),
   async plan(job, move, run, note = () => {}) { // (a guess of the net never costs a move: what fails with the guesses is worked out again without them, and that answer counts)
-    const hints = guessStances(move, job.A); if (!hints.length) return fastOnce(job, move, run, note, []);
-    const twice = remember(run), a = await fastOnce(job, move, twice, note, hints); return a.ok || a.why === 'length' ? a : fastOnce(job, move, twice, note, []);
+    const twice = remember(run), hints = guessStances(move, job.A); if (!hints.length) return fastOnce(job, move, twice, note, []); // (twice: the second try of fastMove.js asks many of the same stances again)
+    const a = await fastOnce(job, move, twice, note, hints); return a.ok || a.why === 'length' ? a : fastOnce(job, move, twice, note, []);
   },
 };
 

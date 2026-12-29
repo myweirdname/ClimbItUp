@@ -17,7 +17,8 @@
 //   impossible move.
 // 20 NUMBERS: a path has three more than a stance, for the limb that moves (widen()). From hold to hold: how far it leaves its fixed way (m, along side, up, out of the hold; nothing at both
 //   holds). 'on' / 'off': the numbers of the free leg (FREE LEG in stancePose.js), next to those of the foot on its hold: in the air the leg turns from the one to the other.
-// ITS OWN HOLDS: a foot may never be deeper in the hold it leaves or goes to than when it stands on it (OWN_PLAY more): so it comes from above or from outside. (A hand closes round its hold.)
+// ITS OWN HOLDS (ownHold.js): no part of the hand or shoe may be in the hold it leaves or goes to, except as deep as that part is in it when it is on the hold (OWN_PLAY more), and that depth comes only while the hand closes. The fixed
+//   way swings round the hold (move.swing): it comes from the front and from above.
 // EXTRA LIMIT (only here, not in the stance cost): the loose hand / foot against other holds. The body against itself is in the stance cost (selfLimits in stancePose.js).
 import * as Same from './sameMath.js';
 import { deepest, depthSlope, DEEP, addAlong } from './poseSlopes.js';
@@ -25,6 +26,7 @@ import { makeProblem, SCALE, handScale, fistDepth, duoOf } from './stanceCost.js
 import { depthOf, cone, footAt, legSlots, HAND_AT } from './stancePose.js';
 import { makeRng, cmaRun } from './stanceSearch.js';
 import { roomOf, partnerAt, paceOf, ROOM_SPANS } from './makeRoom.js';
+import { holdOf, footParts, handParts, deepIn, swingOf, bump } from './ownHold.js';
 import { add, sub, mul, dot, len, norm, lerp } from './body/mass.js';
 
 const D = Math.PI / 180, TAU = 2 * Math.PI;
@@ -41,7 +43,10 @@ export const SPREAD = 0.05; // path cost per typical step of all numbers: keeps 
 const RUN_UP = 0.2; // s: from standing still to full speed [assumption]
 const FOOT_R = [0.053, 0.04], HAND_R = 0.04; // m: radius ankle, ball of the foot (with the shoe) · hand [assumption]
 const HOLD_HIT = 0.015; // m: as stanceCost.js
-const OWN_PLAY = 0.002; // m: how much deeper in its own hold a foot may be on its way than standing on it [assumption]
+const OWN_PLAY = 0.002; // m: how much deeper in its own hold a part of a hand or foot may be on its way than on the hold [assumption]
+const SHY = 0.002;      // m: a shoe that is not on its hold stays this far away from it: the drawn shoe reaches up to 0.35 cm further into the edge of a hold than the sausages of ownHold.js [measured on the skin of 2 moves; assumption for the others]
+const playAt = (move, i, u) => (move.kind === 'f' ? OWN_PLAY - (OWN_PLAY + SHY) * (1 - shutAt(i, u)) : OWN_PLAY); // (goes over smoothly from standing to in the air)
+const OWN_FAR = 0.4; // m: a hold further from the limb than this is not looked at (hand 17 cm, shoe 16 cm, half a hold 12 cm)
 const SAME = 5e-4; // m: with two carrying contacts the balance shifts the body; where another phase begins it may not shift it further than this (else the picture jumps) [assumption]
 const MORE = { hold: [0.05, 0.05, 0.05], leg: [20 * D, 25 * D, 8 * D] }; // typical steps of the three extra numbers (as the hip bone; as the numbers of a free leg in SCALE)
 export const LEAN_AT = 20; // from here on the angles of the two hands (stancePose.js HAND), if there are any: 17 numbers, 3 extra ones, then these
@@ -66,9 +71,20 @@ export function makeMove({ limb, before, after }, { passive = 'measured', extra 
   before = wide(before); after = wide(after);
   const duo = ['h', 'f'].filter((k) => duoOf(before).includes(k) || duoOf(after).includes(k)).join(''); if (duo) { before = { ...before, duo }; after = { ...after, duo }; } // (two on one hold, before or after: they keep clear of each other during the whole move)
   const room = roomOf(before, after, limb); // the partner on the same hold makes room, or takes the middle again (null = no shared hold)
-  return { ...(room ? { room } : {}), how, n: scale.length, scale, lean, spare, limb, kind: limb[1], before, after, passive, extra, from: a, to: b, airObstacles: own, seen: new Map(),
+  const move = { ...(room ? { room } : {}), how, n: scale.length, scale, lean, spare, limb, kind: limb[1], before, after, passive, extra, from: a, to: b, airObstacles: own, seen: new Map(),
     look: { a: hands, goal: how === 'off' ? hands : before.next.at, b: mean(handsOf(after)) } };
+  move.own = [a, b].map((c, i) => { const h = c && (i ? after : before).obstacles.find((q) => q.own.includes(limb)); return h ? { c, p: h.p, hold: holdOf(c, h.p) } : null; }); // the hold it leaves, the hold it goes to
+  if (how === 'hold') move.swing = move.own.map((o, i) => o && swingFor(move, o, i));
+  // The same move as if its own holds were air, for a first path only (refinePath: a rough one, or one with SLACK): first solve an easier problem next to it, then the real one from there (continuation, Nocedal & Wright 2006, §11.3). The swing brings a
+  // foot that goes high right past the hip, and a rough path that starts there turns the leg the wrong way round. The full path and all checks use the move itself
+  if (move.own.some(Boolean)) move.rough = { ...move, swing: null, own: [null, null], seen: new Map() }; return move;
 }
+// How much of its depth on the hold a part may have at u: as much as the hand is closed (a foot the same [assumption])
+const shutAt = (i, u) => 1 - openAt(i ? Math.max(0.5, u) : Math.min(0.5, u));
+const partsOn = (move, o, v) => (move.kind === 'f' ? footParts(...footAt(o === move.own[0] ? move.before : move.after, v, move.limb, o.c), o.c.up, move.limb === 'lf' ? 1 : -1) : handParts(o.c.wrist, o.c.p, o.c.side, move.limb === 'lh' ? -1 : 1));
+// The stance is not known yet: the foot as it stands most often, straight ahead with the heel up (rad; the middle one of 1255 feet in 636 stances: turn 0.06 and 0.08, heel 0.40; half of the heels between 0.23 and 0.59) [measured]
+const HEEL_UP = 0.4;
+function swingFor(move, o, i) { const straight = { ...move, swing: null }, usual = new Float64Array(move.n); if (move.kind === 'f') usual[move.limb === 'lf' ? 15 : 16] = HEEL_UP; return swingOf(partsOn(move, o, usual), o.hold, o.c, (u) => sub(limbAt(straight, u).p, o.c.p), (u) => (i ? progress(u) : 1 - progress(u)), (u) => shutAt(i, u)); }
 // Hand or foot in the air at u = 0..1: contact data as a situation wants them
 export function limbAt(move, u) {
   const { from: a, to: b, kind } = move, w = progress(u); if (move.how !== 'hold') return { ...(a || b), loose: true, free: a ? w : 1 - w };
@@ -79,7 +95,8 @@ export function limbAt(move, u) {
   // A hand that comes to a small hold is there (within 1 mm) before its fingers have closed: as long as they are open the fist needs up to 1 cm more room than the hand on the hold (`spare`). So it stays out by that much.
   // Without it only a swing of 7-8 cm outward kept the fist out of the wall in the last tenth of the reach, for less than 1.5 mm: no hand came on a crimp.
   const wait = kind === 'h' ? openAt(u) * (move.spare[0] * (1 - w) + move.spare[1] * w) : 0;
-  const lift = mul(out, 4 * w * (1 - w) * ARC[kind] + wait), at = (k) => add(lerp(a[k], b[k], w), lift);
+  let lift = mul(out, 4 * w * (1 - w) * ARC[kind] + wait); if (move.swing) move.swing.forEach((q, i) => { if (q) lift = add(lift, mul(q.by, bump(q.k, i ? w : 1 - w))); });
+  const at = (k) => add(lerp(a[k], b[k], w), lift);
   return { type: w < 0.5 ? a.type : b.type, p: at('p'), ...(kind === 'h' ? { wrist: at('wrist') } : {}), side, up, out, ...lean, ...(kind === 'h' ? { spare: (1 - openAt(u)) * move.spare[u < (OPENED + CLOSING) / 2 ? 0 : 1] } : {}), loose: true, nudge: [4 * w * (1 - w), 17], ...(kind === 'f' ? { sole: { on: [a, b], way: w } } : {}) };
 }
 // The problem (stanceCost.js) at a place of the path. The head turns from the hands to the goal before letting go, and back after grabbing
@@ -98,14 +115,23 @@ export function problemAt(move, phase, u) {
 
 
 // ---- extra limits ----
+// The limb against one of its own holds: the part that is too deep by most → { deep, part, i } (m; i = 0 the old hold, 1 the new one) or null (far away)
+const limbParts = (move, u, an, tip) => (move.kind === 'f' ? footParts(an, tip, limbAt(move, u).up, move.limb === 'lf' ? 1 : -1) : handParts(an, tip, limbAt(move, u).side, move.limb === 'lh' ? -1 : 1));
+function roomIn(move, o, i, u, v, an, tip) { // how deep every part may be; null = not at all (a hand: turned about the edge of the hold as it is now)
+  const s = shutAt(i, u); if (!s) return null; const parts = move.kind === 'f' ? partsOn(move, o, v) : limbParts(move, u, add(an, sub(o.c.p, tip)), o.c.p); return deepIn(parts, o.hold).map((x) => Math.max(0, x) * s);
+}
+function inOwn(move, u, P, h) {
+  const L = move.limb, an = move.kind === 'f' ? P.an[L] : P.wr[L], tip = move.kind === 'f' ? P.toe[L] : P.grip[L], i = move.own.findIndex((o) => o && o.p.every((x, k) => Math.abs(x - h.p[k]) < 1e-9)), o = move.own[i]; if (!o || len(sub(tip, h.p)) > OWN_FAR) return null;
+  const all = deepIn(limbParts(move, u, an, tip), o.hold), play = playAt(move, i, u), room = Math.max(...all) > -OWN_PLAY ? roomIn(move, o, i, u, P.v, an, tip) : null; let part = 0, deep = -Infinity; all.forEach((x, k) => { const e = x - (room ? room[k] : 0) - play; if (e > deep) { deep = e; part = k; } });
+  return { deep, part, i, an, tip, room };
+}
 // → Map(name → excess, ≤ 0 = fine; m)
-export function extraLimits(move, phase, P) {
+export function extraLimits(move, phase, P, u) {
   const out = new Map(), L = move.limb; if (phase !== 1) return out;
   const part = L[1] === 'f' ? cone(P.an[L], P.toe[L], FOOT_R) : cone(P.wr[L], P.grip[L], [HAND_R, HAND_R]);
   for (const [i, h] of move.airObstacles.entries()) {
-    const ball = cone(h.p, h.p, [h.r, h.r]), deep = depthOf(part, ball), own = h.own.includes(L); let most = HOLD_HIT; if (deep < -0.3 || (own && L[1] === 'h')) continue;
-    if (own && deep > -0.02) for (const c of [move.from, move.to]) if (c && len(sub(c.p, h.p)) < h.r + 0.1) most = Math.max(most, depthOf(cone(...footAt(problemAt(move, 1, 0.5).situation, P.v, L, c), FOOT_R), ball) + OWN_PLAY);
-    out.set(`${L} against hold ${i}`, deep - most);
+    if (h.own.includes(L)) { if (u <= 0 || u >= 1) continue; /* (it is on the hold there: 'limb on its hold') */ const x = inOwn(move, u, P, h); if (x) out.set(`${L} against hold ${i}`, x.deep); continue; }
+    const deep = depthOf(part, cone(h.p, h.p, [h.r, h.r])); if (deep >= -0.3) out.set(`${L} against hold ${i}`, deep - HOLD_HIT);
   }
   return out;
 }
@@ -122,20 +148,23 @@ export function sameBody(move, phase, u, P, out) {
 // ---- one pose of the path ----
 // → { cost, ok, limits, P, forces, w }: cost as stanceCost.js (≥ 300 = not balanced, ≥ 1e4 = a broken limit), w = the 17 numbers with the place where the hip bone really is
 export function evalFrame(move, phase, u, v, { open = false, light = false, elastic = false, only = false, acc = null, turn = null } = {}) { // turn: of the head, see headTrack.js
-  const e = problemAt(move, phase, u).eval(v, { open, light, elastic, only, acc, turn }), w = v.slice(), more = move.extra ? extraLimits(move, phase, e.P) : new Map();
+  const e = problemAt(move, phase, u).eval(v, { open, light, elastic, only, acc, turn }), w = v.slice(), more = move.extra ? extraLimits(move, phase, e.P, u) : new Map();
   w[0] = e.P.xy[0]; w[1] = e.P.xy[1];
   if (phase === 1 && touches(move, u)) more.set('limb on its hold', 100 * e.P.lag - 1e-3); // letting go and grabbing happen on the holds
   sameBody(move, phase, u, e.P, more);
   return { ...withLimits(e, more, open), w, leg: move.how !== 'hold', lean: move.lean };
 }
 // Slopes of extraLimits and of 'limb on its hold' → [[name, slopes per typical step]] (J, K = of slopesOf in poseSlopes.js)
-export function extraSlopes(move, P, J, limits, least) {
+export function extraSlopes(move, P, J, limits, least, u) {
   const L = move.limb, foot = L[1] === 'f', K = J.X.length / 3, out = [], per = (a) => { for (let j = 0; j < K; j++) a[j] *= move.scale[j]; return a; };
   const part = foot ? { c: cone(P.an[L], P.toe[L], FOOT_R), a: J.end[L], b: J.tip[L] } : { c: cone(P.wr[L], P.grip[L], [HAND_R, HAND_R]), a: J.end[L], b: J.tip[L] };
   if (move.extra) for (const [i, h] of move.airObstacles.entries()) {
-    const name = `${L} against hold ${i}`, x = limits.get(name); if (!(x > least)) continue; const ball = cone(h.p, h.p, [h.r, h.r]), deep = deepest(part.c, ball), g = depthSlope(part, { c: ball, a: null, b: null }, DEEP[1], DEEP[2]), most = deep - x;
-    if (h.own.includes(L) && most > HOLD_HIT + 1e-12) for (const c of [move.from, move.to]) if (c && len(sub(c.p, h.p)) < h.r + 0.1) { // the room follows the turn and the heel of the foot
-      const S = problemAt(move, 1, 0.5).situation, room = (v) => depthOf(cone(...footAt(S, v, L, c), FOOT_R), ball) + OWN_PLAY, m0 = room(P.v); if (Math.abs(m0 - most) > 1e-9) continue; for (const j of L === 'lf' ? [13, 15] : [14, 16]) { const v = P.v.slice(); v[j] += 1e-6; g[j] -= (room(v) - m0) / 1e-6; } break; }
+    const name = `${L} against hold ${i}`, x = limits.get(name); if (!(x > least)) continue;
+    if (h.own.includes(L)) { // the deepest part, moved along with ankle and ball (wrist and fingers); its room follows the turn and the heel of the foot, or the turn of the hand
+      const q = inOwn(move, u, P, h), o = move.own[q.i], e = 1e-6, room = q.room?.[q.part] || 0, turns = L === 'lf' ? [13, 15] : [14, 16], step = (A, p, j) => [p[0] + e * A[j], p[1] + e * A[K + j], p[2] + e * A[2 * K + j]], at = (an, tip) => deepIn([limbParts(move, u, an, tip)[q.part]], o.hold)[0], d0 = at(q.an, q.tip), g = new Float64Array(K);
+      for (let j = 0; j < K; j++) { const an = step(J.end[L], q.an, j), tip = step(J.tip[L], q.tip, j); g[j] = (at(an, tip) - d0) / e; if (room > 0 && (!foot || turns.includes(j))) { const v = P.v.slice(); v[j] += e; g[j] -= (roomIn(move, o, q.i, u, v, an, tip)[q.part] - room) / e; } }
+      out.push([name, per(g)]); continue; }
+    const ball = cone(h.p, h.p, [h.r, h.r]); deepest(part.c, ball); const g = depthSlope(part, { c: ball, a: null, b: null }, DEEP[1], DEEP[2]);
     out.push([name, per(g)]);
   }
   const x = limits.get('limb on its hold'); if (x > least) { let g = J.lag[L]; if (g) g = g.slice(); else { g = new Float64Array(K); const a = foot ? P.hip[L] : P.sh[L], b = foot ? P.an[L] : P.wr[L], d = norm(sub(b, a)); addAlong(g, J.end[L], d); addAlong(g, J.root[L], d, -1); } out.push(['limb on its hold', per(g)]); }
@@ -156,8 +185,8 @@ export function stanceProblem(move, key) {
   if (!move.extra || move.how !== 'hold') return pb; const side = key === 'R' ? 0 : 1, wide = (v) => [...v.slice(0, 17), 0, 0, 0, ...(move.lean ? [v[17] ?? 1, v[18] ?? 1] : [])], placed = (v, P) => [P.xy[0], P.xy[1], ...v.slice(2)]; // (placed: the hip bone where this limb lets it be; the air frame does not know that limb)
   return { ...pb, eval: (v, opt = {}) => { const e = pb.eval(v, opt); if (!e.limits) return e; const air = evalFrame(move, 1, side, wide(opt.elastic ? placed(v, e.P) : v), { open: true, light: true, only: true }); return withLimits(e, new Map([...air.limits].filter(([k, x]) => x > 0 && !(e.limits?.get(k) > 0))), opt.open); },
     slopes: (v, e, opt = {}) => { const q = pb.slopes(v, e, opt); if (!q) return q; const more = [...e.limits.keys()].filter((k) => !q.L.has(k) && e.limits.get(k) > (opt.least ?? -Infinity)); if (!more.length) return q; // (the limits that come from the air frame: its own slopes, without the three numbers it has more)
-      const air = problemAt(move, 1, side), w = wide(placed(v, e.P)), a = air.eval(w, { open: true, light: true, elastic: true }); if (!a.u) return q; const s = air.slopes(w, a, { steady: true, plain: true }); if (!s) return q; const own = extraLimits(move, 1, a.P); own.set('limb on its hold', 100 * a.P.lag - 1e-3);
-      for (const [k, g] of extraSlopes(move, a.P, s.J, own, -Infinity)) s.L.set(k, k === 'limb on its hold' ? g.map((x) => 100 * x) : g); for (const k of more) if (s.L.has(k)) { const a = s.L.get(k), g = new Float64Array(q.K); for (let j = 0; j < q.K; j++) g[j] = j < 17 ? a[j] : a[j + 3] * pb.scale[j] / move.scale[j + 3]; q.L.set(k, g); } return q; } };
+      const air = problemAt(move, 1, side), w = wide(placed(v, e.P)), a = air.eval(w, { open: true, light: true, elastic: true }); if (!a.u) return q; const s = air.slopes(w, a, { steady: true, plain: true }); if (!s) return q; const own = extraLimits(move, 1, a.P, side); own.set('limb on its hold', 100 * a.P.lag - 1e-3);
+      for (const [k, g] of extraSlopes(move, a.P, s.J, own, -Infinity, side)) s.L.set(k, k === 'limb on its hold' ? g.map((x) => 100 * x) : g); for (const k of more) if (s.L.has(k)) { const a = s.L.get(k), g = new Float64Array(q.K); for (let j = 0; j < q.K; j++) g[j] = j < 17 ? a[j] : a[j + 3] * pb.scale[j] / move.scale[j + 3]; q.L.set(k, g); } return q; } };
 }
 
 // The numbers of a stance for a problem that has the angles of the hands (stancePose.js HAND) and the stance not, or the other way round. A hand without a number (null or absent: it had another hold

@@ -10,14 +10,14 @@
 // A hand on a cut-in hold of an overhang can turn about its edge: the arc of its wrist is divided in pieces, and every piece has to be impossible.
 // Collisions, angles and balance are left out: they can only make less possible. So no feasible move is refused.
 import * as Same from './sameMath.js';
-import { stancePose, GRIP_AT } from './stancePose.js';
+import { torsoPoints, GRIP_AT } from './stancePose.js';
 import { SHOE } from './thickness.js';
 const D = Math.PI / 180, SPINE = { flex: [-45, 75], lat: [-45, 45], rot: [-50, 50] }, STEP = 5, SPARE = 0.01, DEPTH = 6; // the ranges and the spare of 1 cm on top of what the sampling misses: as the length rule of moveRules.js [assumption there]
 const P5 = ['X', 'lf', 'rf', 'lh', 'rh'], RANGE = new Map(); // (by what the body is, not by which object: every job brings its own copy)
 export function torsoRange(body) { // smallest and largest distance between the five points over all bends of the spine
-  const { torso, sex } = body, key = JSON.stringify([torso, sex]); let R = RANGE.get(key); if (R) return R; R = new Map(); const frame = { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] };
+  const { torso, sex } = body, key = JSON.stringify([torso, sex]); let R = RANGE.get(key); if (R) return R; R = new Map(); const S = { body, frame: { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] }, limbs: {} };
   for (let a = SPINE.flex[0]; a <= SPINE.flex[1]; a += STEP) for (let b = SPINE.lat[0]; b <= SPINE.lat[1]; b += STEP) for (let c = SPINE.rot[0]; c <= SPINE.rot[1]; c += STEP) {
-    const P = stancePose({ body, frame, limbs: {} }, [0, 0, 0.3, 0, 0, 0, a * D, b * D, c * D, 0, 0, 0, 0, 0, 0, 0, 0]), at = [P.X, P.hip.lf, P.hip.rf, P.sh.lh, P.sh.rh];
+    const P = torsoPoints(S, [0, 0, 0.3, 0, 0, 0, a * D, b * D, c * D, 0, 0, 0, 0, 0, 0, 0, 0]), at = [P.X, P.lf, P.rf, P.lh, P.rh];
     for (let i = 0; i < 5; i++) for (let j = 0; j < i; j++) { const d = Same.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1], at[i][2] - at[j][2]), k = `${j}-${i}`, r = R.get(k); if (!r) R.set(k, [d, d]); else { r[0] = Math.min(r[0], d); r[1] = Math.max(r[1], d); } }
   }
   for (const r of R.values()) { const s = r[1] - r[0] > 1e-6 ? SPARE : 1e-6; r[0] = Math.max(0, r[0] - s); r[1] += s; } RANGE.set(key, R); return R;

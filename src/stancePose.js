@@ -61,7 +61,7 @@ import * as Same from './sameMath.js';
 import { add, sub, mul, dot, HEAD_UP } from './body/mass.js';
 import { wall } from './wallShape.js';
 import { K } from './kernel.js';
-import { useProblem, usePose, useNumbers, useSpot, takePose, takeFoot, limbAngles } from './kernelData.js';
+import { useProblem, usePose, useNumbers, useSpot, takePose, takeTorso, takeFoot, limbAngles } from './kernelData.js';
 import { forBodyOf, pointsOf } from './bodyPlan.js';
 
 const D = Math.PI / 180, LIMBS = ['lh', 'rh', 'lf', 'rf'];
@@ -164,6 +164,8 @@ const CTX = new WeakMap(); export const setContext = (S, ctx) => CTX.set(S, ctx)
 function contextOf(S) { let q = CTX.get(S); if (!q) CTX.set(S, q = { S, shape: S.wall || wall.shape, role: 'rest', scale: [], leanAt: -1, neck: true, hooked: [], forBody: forBodyOf(S.body) }); return q; }
 // turn: the head is held at this turn instead of the best one (headTrack.js)
 export function stancePose(S, v, turn = null) { const ctx = contextOf(S); useProblem(ctx); useNumbers(v, turn); K.pose(turn ? 1 : 0); return takePose(ctx, v); }
+// Only the hip bone X, the shoulders (lh, rh) and the hip joints (lf, rf) of the pose of a situation without holds: the same points as stancePose, without head, arms and legs
+export function torsoPoints(S, v) { useProblem(contextOf(S)); useNumbers(v); K.torsoOnly(); return takeTorso(); }
 // The same pose with only the elbow / knee swivel, foot turn or heel of ONE limb changed and the hip bone where it was: only that limb is computed again. (Only for limbs with a hold or
 // a place in the air, and only when no other limb hangs against it: a free arm lies against the legs.)
 export function turnLimb(S, v, P, n) { const ctx = contextOf(S); useProblem(ctx); usePose(P); useNumbers(v); K.turnLimb(LIMBS.indexOf(n)); useNumbers(P.v); return takePose(ctx, P.v); }

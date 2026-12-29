@@ -18,7 +18,7 @@
 //   After a "no" of 2 or 3: the same with one foot off the wall first, the lowest foot first, never a hand.
 import * as Same from './sameMath.js';
 import { makeSituation, moveSituations, pathSituations } from './situation.js';
-import { stancePose, GRIP_AT } from './stancePose.js';
+import { torsoPoints, GRIP_AT } from './stancePose.js';
 import { SHOE } from './thickness.js';
 import { jointsFor } from './anatomy.js';
 import { PAIR } from './util.js';
@@ -62,14 +62,14 @@ export function reachRadii(body) {
   let R = RADII.get(body);
   if (R) return R;
   const far = (a) => Same.size(a);
-  const frame = { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] };
+  const S = { body, frame: { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] }, limbs: {} };
   // the farthest a shoulder gets from the hip bone, over all bends of the spine: with the same code that builds the stances
   let shoulder = 0; const SPINE = spineOf(body);
   for (let flex = SPINE.flex[0]; flex <= SPINE.flex[1]; flex += SPINE_STEP) for (let lat = SPINE.lat[0]; lat <= SPINE.lat[1]; lat += SPINE_STEP) {
     for (let rot = SPINE.rot[0]; rot <= SPINE.rot[1]; rot += SPINE_STEP) {
       const v = [0, 0, 0.3, 0, 0, 0, flex * D, lat * D, rot * D, 0, 0, 0, 0, 0, 0, 0, 0];
-      const P = stancePose({ body, frame, limbs: {} }, v);
-      for (const n of ['lh', 'rh']) shoulder = Math.max(shoulder, far(P.sh[n].map((x, i) => x - P.X[i])));
+      const P = torsoPoints(S, v);
+      for (const n of ['lh', 'rh']) shoulder = Math.max(shoulder, far(P[n].map((x, i) => x - P.X[i])));
     }
   }
   const hip = Math.max(far(body.torso.hip.l), far(body.torso.hip.r));

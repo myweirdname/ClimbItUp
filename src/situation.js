@@ -64,7 +64,7 @@ export function gripsOf(holds, foot) {
   return Object.fromEntries(holds.map((hold) => {
     const F = hold.frame || IDENT;
     return [hold.id, {
-      id: hold.id, type: hold.type, pos: arr(hold.pos), r: HOLD_RADIUS[hold.type], side: arr(F.side), up: arr(F.up), out: arr(F.n),
+      id: hold.id, type: hold.type, pos: arr(hold.pos), r: HOLD_RADIUS[hold.type], side: arr(F.side), up: arr(F.up), out: arr(F.n), ...(hold.rot ? { turn: tidy(hold.rot) } : {}), // (turn: how far its shape is turned in its panel (radians), for a hand or foot that comes to it, ownHold.js)
       hand: variants((side, shared) => arr(wristTarget(hold, side, shared))),
       foot: variants((side, shared) => {
         const t = footTargets(hold, side, shared, size);
@@ -89,7 +89,7 @@ function gripOf(grips, id) {
 }
 // The limb n on its hold of `on`
 function limbOn(grips, on, n) {
-  const g = gripOf(grips, on[n]), v = variantOf(on, n), L = { type: g.type, side: g.side.slice(), up: g.up.slice(), out: g.out.slice() };
+  const g = gripOf(grips, on[n]), v = variantOf(on, n), L = { type: g.type, side: g.side.slice(), up: g.up.slice(), out: g.out.slice(), ...(g.turn ? { turn: g.turn } : {}) };
   if (n[1] === 'h') {
     L.wrist = g.hand[v].slice(); L.p = contactOf(L.wrist, L.up, L.out); const lean = leanOf(g.type, L.out); if (lean) L.lean = lean; if (v !== '0' && FINGERS_ON[g.type]) L.part = FINGERS_ON[g.type]; // (wrist = with the hand along the wall)
   } else { L.p = g.foot[v].ball.slice(); if (INCUT[g.type] && overhangOf(g.out) > 1e-9) L.hook = 2; } // (hook: the toes can pull over the edge of this hold, stanceCost.js; nothing is added on any other hold, so those keys stay)
@@ -194,6 +194,7 @@ export function situationKey(S, { role = 'rest', passive = 'balance', wall, vers
   if (!wall) throw new Error('situation: no wall key');
   let body = BODY_HASH.get(S.body);
   if (!body) BODY_HASH.set(S.body, body = bodyKey(S.body));
-  const { limbs, floor, frame, next, obstacles, stand } = S; // (stand: how far standing feet may turn, footStance.js; absent = nothing in the key · room: two on one hold, makeRoom.js: answers from before that are not used again; raise it when the making of room changes)
+  const { limbs: whole, floor, frame, next, obstacles, stand } = S, limbs = Object.fromEntries(Object.entries(whole).map(([n, { turn, ...L }]) => [n, L])); // (the turn of a hold belongs to its place, and no stance looks at it: not in the key)
+  // (stand: how far standing feet may turn, footStance.js; absent = nothing in the key · room: two on one hold, makeRoom.js: answers from before that are not used again; raise it when the making of room changes)
   return [version, passive, S.body.key, body, wall, role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles, ...(stand && Object.keys(stand).length ? { stand } : {}), ...(duoOf(S) ? { room: 1 } : {}) }))].join('|');
 }

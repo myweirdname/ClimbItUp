@@ -50,9 +50,9 @@ function* finished(move, { C, spans }, { seen = null, jump = false } = {}) { // 
     const shown = function* (E, now, more) { return { ...now, more, time: E.map((f) => f.t), ...(yield* headOf(E, now.head, more)) }; };
     const headOf = function* (E, head, more) { for (const part of SLOWER) { if (head <= 1.1 * HEAD_RATE) break; const turns = headTrack(E, part)?.map((x) => x.map((y) => Math.round(y * 1e7) / 1e7)); if (!turns) break; // (a tenth: the tempo keeps its speed limits only nearly, pathTempo.js)
       const now = yield* judge(yield* pose(E.map((f, i) => ({ t: f.t, phase: f.phase, u: f.u, v: f.v, turn: turns[i] })))); if (!now.wrong && now.head < head) { head = now.head; more.turns = turns; } } return { head }; };
-    // as it is shown: judged the same way; when it breaks a limit the path is shown with the old clock
-    const play = yield* playOf(move, E), F = play && (yield* pose(play.map(([t, phase, u, ...v]) => ({ t, phase, u, v })))), now = F && (yield* judge(F)); if (!now || now.wrong) return yield* shown(E, old, path.more);
-    return yield* shown(F, now, { ...path.more, play });
+    // as it is shown: judged the same way, also between its poses; when it breaks a limit there it is smoothed less, and only when no smoothing is allowed is the path shown with the old clock
+    for (let p = yield* playOf(move, E); p; p = yield* playOf(move, E, p.sigma)) { const { play } = p, F = yield* pose(play.map(([t, phase, u, ...v]) => ({ t, phase, u, v }))), now = yield* judge(F); if (!now.wrong) return yield* shown(F, now, { ...path.more, play }); }
+    return yield* shown(E, old, path.more);
   }
 }
 

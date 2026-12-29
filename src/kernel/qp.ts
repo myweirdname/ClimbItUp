@@ -1,4 +1,6 @@
-// The quadratic problem of a path (pathQP.js has the explanation). It runs in an instance of its own, so its memory can grow without touching that of the poses.
+// The quadratic problem of a path (path.ts): min ½xᵀBx + g·x with row·x ≥ b, one limit at a time (Goldfarb & Idnani 1983, dense B, sparse rows). The rows that were active in a similar problem go
+// first (FIRST): the answer is the same, the way shorter. It runs in an instance of its own, so its memory can grow without touching that of the poses. The first nv unknowns belong together (control points), every
+// later one is on its own; only used to skip work.
 // Same operations in the same order with or without 128-bit vectors: same bits.
 import { g, s, alloc, release, heapTop, hypot2 } from "./mem";
 
@@ -24,15 +26,19 @@ import { g, s, alloc, release, heapTop, hypot2 } from "./mem";
 @inline function truthy(x: f64): bool { return x != 0 && x == x; }
 
 let mark: usize = 0;
-let n: i32, m: i32, nv: i32, wide: i32, count: i32, way: f64;
-let B: usize, G: usize, RHS: usize, FIRST: usize, FROM: usize, ID: usize, VA: usize, X: usize, U: usize;
-let J: usize, Z: usize, R: usize, D: usize, SIZE: usize, ON: usize, AK: usize, AU: usize, LO: usize;
+let n: i32, m: i32, nv: i32, count: i32, way: f64;
+export let wide: i32 = 0;
+export let B: usize = 0, G: usize = 0, RHS: usize = 0, FIRST: usize = 0, FROM: usize = 0, ID: usize = 0, VA: usize = 0, X: usize = 0, U: usize = 0, J: usize = 0;
+let Z: usize, R: usize, D: usize, SIZE: usize, ON: usize, AK: usize, AU: usize, LO: usize;
 let SEEN: usize, FAR: usize, LONE: usize, LA: usize, CA: usize, ROOM: usize, X0: usize, W: usize, UU: usize, PULL: usize;
 let PLACES: usize = 0;
+export function bottom(): usize { if (!PLACES) { PLACES = alloc(48); mark = heapTop(); } return PLACES + 48; } // where the memory of others may begin (path.ts) …
+export function forget(): void { PLACES = 0; }
+export function setMark(p: usize): void { mark = p; } // … and where it ends
 
 // room for n unknowns, m rows with nz numbers together → the places to fill: B (n×n), g, from (m + 1, whole numbers), id (nz, whole numbers), a (nz), b (m), first (m bytes), x, u
 export function room(nn: i32, mm: i32, nz: i32, nvv: i32): usize {
-  if (!PLACES) { PLACES = alloc(48); mark = heapTop(); } release(mark); n = nn; m = mm; nv = nvv; wide = n + n % 2;
+  bottom(); release(mark); n = nn; m = mm; nv = nvv; wide = n + n % 2;
   B = alloc(8 * n * n); G = alloc(8 * n); FROM = alloc(4 * (m + 1)); ID = alloc(4 * nz); VA = alloc(8 * nz); RHS = alloc(8 * m); FIRST = alloc(m); X = alloc(8 * n); U = alloc(8 * m);
   J = alloc(8 * (n + 1) * wide); Z = J + 8 * n * wide; R = alloc(8 * n * n); D = alloc(8 * n); SIZE = alloc(8 * m); ON = alloc(m); AK = alloc(4 * (n + 1)); AU = alloc(8 * (n + 1)); LO = alloc(4 * n);
   SEEN = alloc(8 * m); FAR = alloc(8 * (n - nv + 1)); LONE = alloc(4 * m); LA = alloc(8 * m); CA = alloc(8 * m); ROOM = alloc(8 * m); X0 = alloc(8 * n); W = alloc(8 * n); UU = alloc(8 * n); PULL = alloc(4 * n);
@@ -69,9 +75,8 @@ function look(k: i32): f64 {
 }
 
 let rounds: i32 = 0;
-// → 1 answered · 0 no answer · −1 a row with two lone unknowns
-export function solveQP(hasFirst: i32): i32 {
-  count = 0; way = 0; rounds = 0;
+// Everything that only depends on B and g: L⁻ᵀ in J, the lowest point without rows in X
+export function factor(): void {
   const step = <usize>wide << 3;
   for (let i = 0; i < n; i++) { let c = 0; while (c < i && g(B, i * n + c) == 0) c++; si(LO, i, c); } // (left of its first number a line stays empty)
   for (let i = 0; i < n; i++) { const Li = i * n, li = gi(LO, i); for (let j = li; j <= i; j++) { const Lj = j * n; let t = g(B, Li + j); const lj = gi(LO, j); for (let k = li > lj ? li : lj; k < j; k++) t -= g(B, Li + k) * g(B, Lj + k); s(B, Li + j, i == j ? Math.sqrt(Math.max(t, 1e-12)) : t / g(B, Lj + j)); } }
@@ -81,6 +86,11 @@ export function solveQP(hasFirst: i32): i32 {
     s(o, c, 1); const f = 1 / g(B, Lc + c); for (let i = 0; i <= c; i++) s(o, i, g(o, i) * f);
   }
   for (let c = 0; c < n; c++) { let t: f64 = 0; const o = J + <usize>c * step; for (let i = 0; i <= c; i++) t += g(o, i) * g(G, i); for (let i = 0; i <= c; i++) s(X, i, g(X, i) - t * g(o, i)); }
+}
+export function again(): void { memory.fill(U, 0, <usize>m << 3); memory.fill(ON, 0, m); memory.fill(FAR, 0, <usize>(n - nv + 1) << 3); memory.fill(R, 0, <usize>(n * n) << 3); } // (as after `room`, for a second run on the same J and X)
+// → 1 answered · 0 no answer · −1 a row with two lone unknowns
+export function run(hasFirst: i32): i32 {
+  count = 0; way = 0; rounds = 0; const step = <usize>wide << 3;
   for (let k = 0; k < m; k++) { let t: f64 = 0; const f0 = gi(FROM, k), f1 = gi(FROM, k + 1); for (let j = f0; j < f1; j++) { const y = g(VA, j); t += y * y; } let l = Math.sqrt(t); if (!truthy(l)) l = 1; s(SIZE, k, l); s(RHS, k, g(RHS, k) / l); for (let j = f0; j < f1; j++) s(VA, j, g(VA, j) / l); } // (rows scaled to length 1)
   if (hasFirst) { // start with all of those rows held at once; let go of the ones that would have to pull, until all push. Then it is a valid place for the method below to go on from
     memory.copy(X0, X, <usize>n << 3);
@@ -119,3 +129,5 @@ export function solveQP(hasFirst: i32): i32 {
   }
   return 0;
 }
+export function qpRounds(): i32 { return rounds; }
+export function qpActive(): i32 { return count; }

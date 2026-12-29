@@ -333,6 +333,11 @@ export function pose(held: bool): void {
   nearest(v0, v1, DISCS, limbs); const x = nx, y = ny, gap = ngap; bodyOn(F.x + u.x * x + v.x * y + nn.x * v2, F.y + u.y * x + v.y * y + nn.y * v2, F.z + u.z * x + v.z * y + nn.z * v2, held, heldP, heldQ);
   put(M.O_MISS, ps(M.O_MISS) + gap); put(M.O_OFF, 0); put(M.O_SHIFT, hypot2(x - v0, y - v1)); put(M.O_XY, x); put(M.O_XY + 1, y);
 }
+// Only the hip bone, the hip joints and the shoulders of a pose without holds (its numbers as for `pose`): what the length rules ask for thousands of bends of the back. No head, arms or legs
+export function torsoOnly(): void {
+  const F = pbv(M.FO), u = pbv(M.FU), v = pbv(M.FV), nn = pbv(M.FN), x = num(0), y = num(1), z = num(2); torso(); sameTorso(); aim = 0; XB.set(F.x + u.x * x + v.x * y + nn.x * z, F.y + u.y * x + v.y * y + nn.y * z, F.z + u.z * x + v.z * y + nn.z * z);
+  psv(M.O_X).copy(XB); for (let i = 0; i < 4; i++) onX(M.O_ROOT + 3 * i, at(T_ROOT, i));
+}
 export function turnLimb(n: i32): void {
   if (lm(n, M.L_ON) == 0) freeLeg(n); else if (n < 2) { handOn(n); oneArm(n, false); } else { footOn(n, M.PB + (<usize>(M.LIMB + 32 * n) << 3)); oneLeg(n); } if (n > 1 && bd(M.NHULL) > 0) { torso(); hull(psv(M.O_X), n); }
 }

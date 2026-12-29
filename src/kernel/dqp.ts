@@ -1,5 +1,5 @@
 // The small dense quadratic problem of the pose search (src/denseQP.js has the explanation): Goldfarb & Idnani 1983.
-// The same sums in the same order as the JavaScript it replaces, so the same answer to the last bit. It runs in an instance of its own (its own memory).
+// The same sums in the same order as the JavaScript it replaces, so the same answer to the last bit. It takes turns with the other solvers in one memory (src/workKernel.js).
 import { g, s, alloc, release, heapTop } from "./mem";
 
 @inline function gi(p: usize, i: i32): i32 { return load<i32>(p + (<usize>i << 2)); }
@@ -8,13 +8,16 @@ import { g, s, alloc, release, heapTop } from "./mem";
 
 let PLACES: usize = 0, mark: usize = 0;
 let n: i32, m: i32, cap: i32;
-let B: usize, G: usize, A: usize, RHS: usize, D: usize, U: usize;
+export let B: usize = 0, G: usize = 0, A: usize = 0, RHS: usize = 0, D: usize = 0;
+let U: usize;
+export function bottom(): usize { if (!PLACES) { PLACES = alloc(32); mark = heapTop(); } return PLACES + 32; } // where the memory of others may begin (step.ts) …
+export function forget(): void { PLACES = 0; }
+export function setMark(p: usize): void { mark = p; } // … and where it ends
 let AT: usize, LEN: usize, ON: usize, AI: usize, AU: usize, GN: usize, GRAM: usize, TO: usize, T: usize, R: usize, Z: usize, NEW: usize;
 
 // room for n unknowns and m rows → the places to fill: B (n×n), g, rows (m×n), b (m), the answer d, u
 export function room(nn: i32, mm: i32): usize {
-  if (!PLACES) { PLACES = alloc(32); mark = heapTop(); }
-  release(mark); n = nn; m = mm; cap = (m < 200 ? m : 200) + 1;
+  bottom(); release(mark); n = nn; m = mm; cap = (m < 200 ? m : 200) + 1;
   B = alloc(8 * n * n); G = alloc(8 * n); A = alloc(8 * m * n); RHS = alloc(8 * m); D = alloc(8 * n); U = alloc(8 * m);
   AT = alloc(4 * m * n); LEN = alloc(4 * m); ON = alloc(m); AI = alloc(4 * cap); AU = alloc(8 * cap); GN = alloc(8 * cap * n); GRAM = alloc(8 * cap * cap); TO = alloc(8 * cap); T = alloc(8 * cap * (cap + 1)); R = alloc(8 * cap); Z = alloc(8 * n); NEW = alloc(8 * n);
   si(PLACES, 0, <i32>B); si(PLACES, 1, <i32>G); si(PLACES, 2, <i32>A); si(PLACES, 3, <i32>RHS); si(PLACES, 4, <i32>D); si(PLACES, 5, <i32>U);
