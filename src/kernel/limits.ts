@@ -3,7 +3,7 @@
 //   limits(role, most, only) → how many (LIM_ID: which, LIM_X: by how much, > 0 = broken, in the order of the names in the page), BAD = the sum of what is broken; -1 = certainly more than `most` broken: given up
 //     role 1 = also the reach of the next hold (A') · only = one limb: just what depends on it, -1 = all
 import { g, s, V3, v3, at, dot, cross, sub, atan2, acos, asin, sin, cos, hypot3 } from "./mem";
-import { c01 } from "./tissue"; import { together } from "./lithe"; import { cone, coneTop, ball, norm, depthOf } from "./geo"; import { twistEnd, hipRoom, hipAcross, rotHi, rotLo, behindHi, crossHi, behindOver } from "./angles";
+import { c01 } from "./tissue"; import { shoulderOut, REACH } from "./shoulder"; import { together } from "./lithe"; import { cone, coneTop, ball, norm, depthOf } from "./geo"; import { twistEnd, hipRoom, hipAcross } from "./angles";
 import * as W_ from "./wall"; import * as M from "./data"; import { cb, bd, pb, lm, lmv, ps, psv, side, D, BSHAPE, BHULL, BSKIN, BLINK, BPOINT, OB } from "./data";
 import { I_BACK, I_NECK, I_MISS, I_KNEE, I_HIPJ, I_ANKLE, I_SHOE, I_ELBOW, I_SHOULDER, I_HAND, I_BELOW, I_PAST, I_FINGERS, I_OWN, I_SKIN, I_PART } from "./slopes";
 // A FOOT CANNOT ROLL OVER: the angle between its left-right axis and the hinge of the knee. The angles of the ankle look at the direction ankle – ball and at how far the foot is tilted (asin), and neither knows on
@@ -92,7 +92,7 @@ function legJoints(n: i32, i: i32): void {
 @inline function PS_ANG(n: i32): usize { return M.PS + (<usize>(M.O_ANG + 9 * n) << 3); }
 @inline function m2(p: i32, q: i32, t: f64): f64 { const a = cb(p); return a + (cb(q) - a) * c01(t); }
 function armJoints(n: i32, i: i32): void {
-  const a = PS_ANG(n), e = g(a, 1), W = M.WRIST; high(i, g(a, 3), rotHi(e, 1)); low(i + 1, g(a, 3), rotLo(e, 1)); if (isFinite(g(a, 0))) put(i + 2, behindOver(g(a, 0), g(a, 2), behindHi(e, 1)) / 100); high(i + 3, g(a, 2), crossHi(e, 1)); high(i + 4, g(a, 4), cb(M.ELBOW + 1)); high(i + 5, g(a, 5), cb(M.FOREARM + 1)); low(i + 6, g(a, 5), cb(M.FOREARM + 3));
+  const a = PS_ANG(n), W = M.WRIST, o = shoulderOut(g(a, 0), g(a, 1), g(a, 2), g(a, 3)); if (isFinite(o)) put(i + 2, (o - REACH) / 100); high(i + 4, g(a, 4), cb(M.ELBOW + 1)); high(i + 5, g(a, 5), cb(M.FOREARM + 1)); low(i + 6, g(a, 5), cb(M.FOREARM + 3));
   high(i + 7, g(a, 6), cb(W + 1)); low(i + 8, g(a, 6), cb(W + 3)); high(i + 9, g(a, 7), cb(W + 5)); low(i + 10, g(a, 7), cb(W + 7)); put(i + 11, (g(a, 4) - cb(M.ELBOW_END)) / 100);
 }
 @inline function trunk4(i: i32, p: i32, c: i32): void { const f = ps(p), l = Math.abs(ps(p + 1)), r = Math.abs(ps(p + 2)); high(i, f, cb(c + 1)); low(i + 1, f, cb(c + 3)); high(i + 2, l, cb(c + 5)); high(i + 3, r, cb(c + 7)); }

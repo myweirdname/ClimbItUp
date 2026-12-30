@@ -162,7 +162,9 @@ export async function run() {
     say(same(h.result, a) && same(h.job, job('a')) && h.note.rounds === 3 && h.ms > 0, 'history: question, answer, note and time are kept'); one.stop();
     const two = make({ store: name }); await two.ready; say(same(two.get(two.keyOf(job('a'))), a) && two.count.computed === 0, 'browser storage: a new service knows the answer'); two.stop();
     const v2 = { KINDS: { toy: { ...toy, version: 'v2' } } }, three = make({ store: name, jobs: v2 }); await three.ready; await three.request(job('a')); say(three.count.computed === 1, 'browser storage: another version computes again'); await later(100); three.stop();
-    const four = make({ store: name }); await four.ready; say(four.get(four.keyOf(job('a'))) === null, 'browser storage: answers of an old version are gone'); say((await four.history()).map((x) => x.version).sort().join() === 'v1,v2', 'history: both versions are still there'); four.stop(); indexedDB.deleteDatabase(name);
+    const four = make({ store: name }); await four.ready; say(four.get(four.keyOf(job('a'))) === null, 'browser storage: answers of an old version are gone'); say((await four.history()).every((x) => x.version === 'v1'), 'history: entries of another version are gone'); four.stop();
+    const five = make({ store: name, historyMax: 2 }); await five.ready; for (const k of ['a', 'b', 'c']) { await five.request(job(k)); await later(20); } await later(100); five.stop();
+    const six = make({ store: name, historyMax: 2 }); await six.ready; say((await six.history()).map((x) => x.job.name).sort().join() === 'b,c' && six.get(six.keyOf(job('a'))) !== null, 'history: no more than the limit, the oldest go, the answers stay'); six.stop(); indexedDB.deleteDatabase(name);
   }
 
   // one address for three.js

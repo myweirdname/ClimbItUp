@@ -22,6 +22,7 @@
 //
 // Place in the chain: the yardstick for joints – stanceCost.js, pathLimits.js and body/passive.js take their limits from it, poseRig.js sets the bones with it,
 // tools/plannedTest.js and tools/regress.js check the drawn body with violations().
+import { shoulderOut, REACH } from './shoulder.js';
 import * as Same from './sameMath.js';
 import * as THREE from './three.js';
 import { SIDE } from './util.js';
@@ -200,12 +201,9 @@ export function bounds(part, a, J = STANDARD) { // J = the table of the body (jo
     };
   }
   if (part === 'arm') {
-    const S = lim.shoulder, W = lim.wrist, e = a.elev ?? 90;
+    const W = lim.wrist;
     return {
-      rot: { x: a.rot, hi: ['shoulder.externalRotation', pw(e, [[30, S.er0], [90, S.er90], [120, S.erUp]])],
-        lo: ['shoulder.internalRotation', pw(e, [[30, S.ir0], [90, S.ir90], [150, S.ir150]])] },
-      behind: { x: a.behind, hi: ['shoulder.extension', pw(e, [[60, S.ext0], [90, S.ext90], [150, S.ext150]])] },
-      cross: { x: a.cross, hi: ['shoulder.crossing', pw(e, [[100, S.cross], [150, S.crossUp]])] },
+      shoulder: { x: Number.isFinite(a.behind) ? shoulderOut(a) : NaN, hi: ['shoulder.range', [0, REACH]] }, // direction and turn together: shoulder.js
       eflex: { x: a.eflex, hi: ['elbow.flexion', lim.elbow.flex] },
       ehinge: { x: a.ehinge, hi: ['elbow.sideways', lim.elbow.hinge] },
       pro: { x: a.pro, hi: ['forearm.pronation', lim.forearm.pro], lo: ['forearm.supination', lim.forearm.sup] },
@@ -220,9 +218,6 @@ export function bounds(part, a, J = STANDARD) { // J = the table of the body (jo
     rot: { x: Math.abs(a.rot), hi: [nm + '.twist', R.rot] },
   };
 }
-// The arm behind the body: degrees past the end, without folding back, and the joint itself behind the plane of the shoulder blade (explanation, sources, the same numbers: kernel/angles.ts)
-const JOINT_TOO = true, BLADE = 31.5, JOINT_END = 52, whole = (b, across) => Same.asin(b > 0 && across > 0 ? Math.min(1, Math.sqrt(b * b + across * across)) : Math.max(-1, Math.min(1, b))) * D;
-export const behindOver = (a, end) => { const b = Same.sin(a.behind / D), c = Same.sin(a.cross / D), f = Same.cos(BLADE / D), s = Same.sin(BLADE / D), own = whole(b, c) - end; return JOINT_TOO ? Math.max(own, whole(b * f - c * s, c * f + b * s) - JOINT_END) : own; };
 // How many degrees a limb pose lies beyond the EXTREME range (largest excess over the joints in `a`; angles
 // that are missing do not count). > TOL = "impossible" (violations level 2). Independent of flexibility: the
 // extreme limit is the most a human can do.

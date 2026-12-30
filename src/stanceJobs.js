@@ -18,7 +18,7 @@
 import * as Same from './sameMath.js';
 import { makeProblem, COST_VERSION } from './stanceCost.js';
 import * as Search from './stanceSearch.js';
-import { makeMove } from './movePath.js';
+import { makeMove, aimed } from './movePath.js';
 import * as Paths from './pathPlanner.js';
 import { fastMove, doTask as fastTask } from './fastMove.js';
 import { guessStances, NET_MARK } from './poseNet.js';
@@ -105,8 +105,8 @@ const first = {
 };
 async function fastOnce(job, move, run, note, hints) {
   const r = await fastMove(move, Array.from(job.A), run, { log: (stage) => note({ stage }), hints }), { level, mark } = r; if (!r.ok) return { ok: false, why: r.why, blocked: [...new Set((r.blocked || []).flatMap(([, list]) => list || []))], level, mark };
-  const { C, spans, S, J, canB, costB, bestB, weak, seconds } = r, t = await Paths.finish(move, { C, spans }, run, { seen: r.seen, jump: true });
-  return { ok: !t.wrong, why: t.wrong ? 'path' : null, C, spans, more: t.more, S, J, frames: Paths.FRAMES, time: t.time, wrong: t.wrong, worst: t.worst, jump: t.jump, jumpAt: t.jumpAt, level, mark, canB, costB, bestB, weak, seconds };
+  const { C, spans, S, J, canB, costB, bestB, weak, seconds, aim } = r, looks = aim ? Object.assign((l) => run(l.map((q) => ({ ...q, aim }))), { workers: run.workers }) : run, t = await Paths.finish(aim ? aimed(move, aim) : move, { C, spans }, looks, { seen: r.seen, jump: true });
+  return { ok: !t.wrong, why: t.wrong ? 'path' : null, C, spans, more: t.more, S, J, frames: Paths.FRAMES, time: t.time, wrong: t.wrong, worst: t.worst, jump: t.jump, jumpAt: t.jumpAt, level, mark, canB, costB, bestB, weak, seconds, ...(aim ? { aim } : {}) };
 }
 const ONCE = new Set(['down', 'jump', 'start', 'warm', 'sided', 'crosses', 'guess', 'more', 'full']); // (the large tasks; the answer of a task only depends on the task)
 function remember(run) { // the same run, but a task that was asked before is not computed again
@@ -119,7 +119,7 @@ function remember(run) { // the same run, but a task that was asked before is no
 const fast = {
   version: `${COST_VERSION}+fast-12${NET_MARK}`, lead: true,
   open: path.open,
-  task: (move, t) => (t.do === 'finish' ? Paths.task(move, t) : fastTask(move, t)),
+  task: (move, t) => (t.do === 'finish' ? Paths.task(t.aim ? aimed(move, t.aim) : move, t) : fastTask(move, t)),
   async plan(job, move, run, note = () => {}) { // (a guess of the net never costs a move: what fails with the guesses is worked out again without them, and that answer counts)
     const twice = remember(run), hints = guessStances(move, job.A); if (!hints.length) return fastOnce(job, move, twice, note, []); // (twice: the second try of fastMove.js asks many of the same stances again)
     const a = await fastOnce(job, move, twice, note, hints); return a.ok || a.why === 'length' ? a : fastOnce(job, move, twice, note, []);

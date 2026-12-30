@@ -153,7 +153,7 @@ export function sqpExact(problem, v0, { iters = 60, trust = 1.5, tol = 1e-4, wal
     if (quiet >= 2) { if (best || raised >= 2) break; raised++; rho *= 10; quiet = 0; D = Math.max(D, 0.3); } // (still over a limit: is it the price, or is there no way?)
     if (enough && enough(best, it)) break;
   }
-  if (!best) return { ok: false, cost: Infinity, v: v0, evals }; return { ok: true, cost: best.cost, v: best.v, evals };
+  if (!best) return { ok: false, cost: Infinity, v: v0, end: c.v, bad: c.bad, evals }; return { ok: true, cost: best.cost, v: best.v, evals }; // (end, bad: where it stopped and how far over the limits)
 }
 
 // ---- SQP; wall = extra border on one number: { i, side: ±1, at } keeps side·v[i] ≥ side·at ----

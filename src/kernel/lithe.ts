@@ -1,13 +1,13 @@
 // ONE BODY HAS ONE FLEXIBILITY: how much all joints together ask of the same person. Numbers, sources and why: anatomy.js (LITHE).
 //   Every angle beyond what an average woman reaches counts in standard deviations: t = (angle - mean) / SD. together() = √Q, Q = the squared distance from the average person to the nearest one who reaches all of them at
 //   once: Σ t², where the same direction left and right goes along and different joints do not. litheSlope() = its slope to one angle.
-import { g, s } from "./mem"; import { rotHi, rotLo, behindHi, crossHi, legBounds, HI, LO } from "./angles"; import * as M from "./data"; import { cb, ps } from "./data";
+import { g, s } from "./mem"; import { shoulderOut, REACH } from "./shoulder"; import { legBounds, HI, LO } from "./angles"; import * as M from "./data"; import { cb, ps } from "./data";
 const NT = 11, T = memory.data(8 * 11 * 4), DT = memory.data(8 * 11 * 4), BT = memory.data(8 * 4), H = 1e-4; // T: per limb, DT: slope of Q to T, BT: the back
 @inline function over(x: f64, p0: f64, p1: f64): f64 { return Math.max(0, 2 * (x - p0) / (p1 - p0)); } // [mean, mean + 2 SD]
 @inline function own(x: f64, i: i32): f64 { return over(x, cb(M.LITHE + 2 * i), cb(M.LITHE + 2 * i + 1)); } // hip flexion, hip extension, knee, plantar flexion, elbow, pronation
 const L0 = memory.data(8 * 8), H0 = memory.data(8 * 8);
 function ask(n: i32, a: usize, t: usize): void {
-  if (n < 2) { const e = g(a, 1); s(t, 0, over(g(a, 3), rotHi(e, 0), rotHi(e, 1))); s(t, 1, over(-g(a, 3), rotLo(e, 0), rotLo(e, 1))); s(t, 2, over(g(a, 0), behindHi(e, 0), behindHi(e, 1))); s(t, 3, over(g(a, 2), crossHi(e, 0), crossHi(e, 1))); s(t, 4, own(g(a, 4), 4)); s(t, 5, own(g(a, 5), 5)); return; }
+  if (n < 2) { s(t, 0, over(shoulderOut(g(a, 0), g(a, 1), g(a, 2), g(a, 3)), 0, REACH)); s(t, 1, 0); s(t, 2, 0); s(t, 3, 0); s(t, 4, own(g(a, 4), 4)); s(t, 5, own(g(a, 5), 5)); return; }
   legBounds(a, 0); memory.copy(L0, LO, 64); memory.copy(H0, HI, 64); legBounds(a, 1); const kb = cb(M.SLR) * Math.max(0, g(a, 3)), f = g(a, 0);
   s(t, 0, Math.max(own(f, 0), over(f, cb(M.HIP + 4) + kb, cb(M.HIP + 5) + kb))); s(t, 1, own(-f, 1)); for (let k = 1; k < 3; k++) { s(t, 2 * k, over(g(a, k), g(H0, k), g(HI, k))); s(t, 2 * k + 1, over(-g(a, k), g(L0, k), g(LO, k))); }
   s(t, 6, own(g(a, 3), 2)); s(t, 7, own(-g(a, 5), 3)); s(t, 8, over(g(a, 4), g(H0, 4), g(HI, 4))); s(t, 9, over(-g(a, 4), g(L0, 4), g(LO, 4))); s(t, 10, Math.max(over(g(a, 6), cb(M.TILT), cb(M.TILT + 1)), over(-g(a, 6), cb(M.TILT + 2), cb(M.TILT + 3))));

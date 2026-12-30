@@ -8,7 +8,7 @@
     { const t = new URLSearchParams(location.search).get('touch');
       if (t === '1' || (t !== '0' && matchMedia('(pointer: coarse)').matches)) document.documentElement.classList.add('touch'); }
   </script>
-  <title>ClimbItUp – prototype</title>
+  <title>ClimbItUp</title>
   <link rel="stylesheet" href="style.css" />
   <script type="importmap">
     {
@@ -30,7 +30,7 @@
       <label class="charpick" id="problemPick" style="display:none">Problem <select id="problem"></select></label>
       <label class="charpick" title="The force each hold gives her: orange = hands, green = feet, 1 m = her body weight. Red = centre of mass."><input type="checkbox" id="showForces"> Show forces</label>
       </div>
-      <div class="row hallrow" id="hallRow" style="display:none"><button id="betaBtn" title="Play the fixed moves of this problem">▶ play beta</button></div>
+      <div class="row hallrow" id="hallRow" style="display:none"><button id="betaBtn" title="She climbs one set way up this route">▶ show me</button></div>
       <div class="row"><span>Height</span><span id="height">0.0 m</span></div>
       <div class="row"><span>Best</span><span id="best">0.0 m</span></div>
       <div class="row"><span>Time</span><span id="time">0.0 s</span></div>
@@ -45,16 +45,14 @@
 
     <div class="panel help" id="help">
       <div class="help-touch">
-      <b>Tap</b> a hold → the best limb goes to it<br />
-      <b>L/R hand, L/R foot</b> (top right) pick a limb yourself, then tap a hold<br />
-      <span class="arrows"><b>Arrows</b> (bottom right): later, to shift your body</span><br />
-      <b>Drag with one finger</b> rotate camera · <b>two fingers</b> zoom · <b>↺</b> restart
+      <b>Tap a hold</b> and she reaches for it<br />
+      To choose yourself, first tap a hand or foot (top right); tap the hold a foot is on to let go<br />
+      <b>Drag</b> to look around · <b>two fingers</b> zoom · <b>↺</b> start again
       </div>
       <div class="help-desk">
-      <b>Click</b> a hold → the best limb goes to it<br />
-      <b>Q E A D</b> pick a limb yourself (highlighted holds = reachable); a chosen foot on its own hold lets go<br />
-      <span class="arrows"><b>Arrow keys</b>: later, to shift your body</span><br />
-      <b>Right mouse</b> rotate camera · <b>scroll</b> zoom · <b>R</b> restart
+      <b>Click a hold</b> and she reaches for it<br />
+      To choose yourself, first press <b>Q E</b> (hands) or <b>A D</b> (feet); click the hold a foot is on to let go<br />
+      <b>Drag with the right mouse button</b> to look around · <b>scroll</b> zooms · <b>R</b> starts again
       </div>
       <div class="legend" id="legend"></div>
       <div class="shapes" id="shapes"></div>

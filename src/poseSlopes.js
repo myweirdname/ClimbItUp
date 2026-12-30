@@ -52,12 +52,13 @@ class Places {
 export { deepest, DEEP, addAlong };
 export const known = (S) => !S.carry && S.body.torso.seg?.length === 3 && S.body.torso.neck && LIMBS.every((n) => S.limbs[n] && S.limbs[n].free === undefined);
 export function slopesOf(ctx, v, e, { steady = false, plain = !steady, least = -Infinity, limitsToo = true } = {}) { // plain: 'miss' as limitsOf gives it (× 100)
-  const { P, limits } = e, K = v.length, row = K + (K & 1), g = ctx.geometry; const { names } = ctx.forBody.plan; useProblem(ctx); usePose(P, v); KN.fillAims(); const weight = ctx.forBody.body.mass * 9.81; useContacts(g, weight); const F = view(); F.set(e.f, A.FC);
+  const { P, limits } = e, K = v.length, row = K + (K & 1), g = ctx.geometry; const { names } = ctx.forBody.plan; useProblem(ctx); usePose(P, v); KN.fillAims(); const weight = ctx.forBody.body.mass * 9.81; useContacts(g, weight); let F = view(); F.set(e.f, A.FC);
   // the limits that are asked for: everything above `least`
   let holds = 0; if (limitsToo) { const want = at(KN.WANT), list = new Int32Array(F.buffer, KN.HOLDS, 2048); F.fill(NaN, want, want + A.I_COUNT); for (const [k, x] of limits) { const i = names.idOf(k); if (i < 0) continue; if (i < HOLD) F[want + i] = x; else if (x > least) list[holds++] = i - HOLD; } }
   const own = !!e.missed, done = KN.slopesA(steady, limitsToo, least, g.n, g.nf, g.m, g.hooks, own ? 1 : 0, e.slack || 0, weight); if (!done) return null;
   if (done === 2) { const least = KN.looser(INSIDE); if (Number.isNaN(least) || !KN.second(row, g.n, g.m, least, INSIDE)) return null; }
-  const r = KN.slopesB(own || done === 2, limitsToo, plain, holds), nu = r & 65535, rows = r >>> 16, L = new Map(), fl = {}, xy = new Float64Array(2 * K);
+  const r = KN.slopesB(own || done === 2, limitsToo, plain, holds); F = view(); // (the kernel can have asked for more memory: the old view is empty then)
+  const nu = r & 65535, rows = r >>> 16, L = new Map(), fl = {}, xy = new Float64Array(2 * K);
   // Two copies of the memory instead of a list of its own for every limit (making one costs more than filling it): `keep` = what goes on to the search and between workers, `work` = what is read once
   const lr = rows * row, keep = new Float64Array(lr + 5 * K), un = nu * K, jn = A.R_ROWS * row, work = new Float64Array(jn + un), part = (i, n) => keep.subarray(i, i + n), copy = (to, i, p, n) => to.set(F.subarray(at(p), at(p) + n), i); copy(keep, 0, KN.LROW, lr); copy(keep, lr, KN.GOUT, K); copy(keep, lr + K, KN.FLOUT, 4 * K); copy(work, 0, KN.JM, jn); copy(work, jn, KN.UOUT, un); const J = new Places(work.subarray(0, jn), K);
   if (rows) { const list = new Int32Array(F.buffer, KN.LIST, rows), hold = new Int32Array(F.buffer, KN.HOLDS, holds); for (let i = 0; i < rows; i++) { const k = list[i], h = k < 1000 ? 0 : hold[k - 1000]; L.set(k < 1000 ? names.names[k] : names.holdName(h), part(i * row, K)); } }

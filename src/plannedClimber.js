@@ -162,7 +162,7 @@ export class PlannedClimber extends ClimberState {
   step() { // the next movement of the queue; false = it does not belong to these holds
     const answer = this.queue.shift(), { limb } = answer, hold = this.byId.get(answer.to) || null, { before, after } = pathSituations(this.data, this.grips, this.rest.on, { n: limb, hold: answer.to }, this.options());
     if (this.key(before, 'R', answer.version) !== answer.keyR || this.key(after, 'G', answer.version) !== answer.keyG) return false;
-    const move = makeMove({ limb, before: { ...before, wall: wall.shape }, after: { ...after, wall: wall.shape } }, { passive: this.moves.passive });
+    const move = makeMove({ limb, before: { ...before, wall: wall.shape }, after: { ...after, wall: wall.shape } }, { passive: this.moves.passive, aim: answer.path.aim });
     // (a path from before the moving limb had numbers of its own, movePath.js: it keeps exactly to its fixed way = zeros)
     const more = Math.max(0, (move.n || 0) - answer.path.C[0].length), path = more && move.how === 'hold' ? { ...answer.path, C: answer.path.C.map((q) => [...q, ...new Array(more).fill(0)]) } : answer.path;
     const clocked = frames(path, answer.frames).map((f, i) => ({ ...f, t: answer.time[i] })); // (the times were computed with the path: clock() takes too long for one frame)

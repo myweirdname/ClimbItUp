@@ -78,11 +78,16 @@ export function gravityIn(F, g = env.g) {
 // (horizontal: ⊥ gravity and ⊥ n), v = n × u (up along the wall), o = point of that tangent plane closest to the
 // origin of the world (so heights in the frame stay comparable with the world: there is a floor). Natural
 // wall: exactly the world (IDENT). Under a roof (n ∥ gravity) "sideways" is undefined: then world x (step e: along the lip).
+const SAME_WALL = Math.cos(10 * Math.PI / 180); // up to 10 degrees apart is the same wall [assumption: the sections of the hall differ by 15 degrees or more, the natural wall bends gradually]
 export function standFrame(points, g = env.g) {
   const m = new THREE.Vector3();
   for (const p of points) m.add(p);
   if (points.length) m.divideScalar(points.length);
   const c = wall.closest(m), n = wall.normal(c);
+  // The wall in the middle may be a part that no hand or foot is on: a volume that sticks out between hands and feet (vol-1: its slanted underside, 40 degrees off the wall she climbs). In that frame "away from the wall" is wrong,
+  // and a stance higher up is looked for a metre from the wall. Then the wall at the contacts themselves counts: the mean of their normals, at the mean of their places
+  const at = points.map((p) => wall.closest(p)), ns = at.map((p) => wall.normal(p));
+  if (ns.length && ns.every((q) => q.dot(n) < SAME_WALL)) { const sum = new THREE.Vector3(); for (const q of ns) sum.add(q); if (sum.lengthSq() > 0.25) { n.copy(sum.normalize()); c.set(0, 0, 0); for (const p of at) c.add(p); c.divideScalar(at.length); } }
   const u = new THREE.Vector3().crossVectors(n, g);
   if (u.lengthSq() < 1e-12) u.copy(X).addScaledVector(n, -n.x); // (roof: world x, made perpendicular to n)
   u.normalize();

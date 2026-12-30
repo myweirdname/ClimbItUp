@@ -32,6 +32,8 @@ const STORE_WAIT = 3000; // ms to wait for the browser storage, then go on witho
 const PREFETCH = 10; // default priority of prefetch
 const SILENCE = 60000; // ms without a sign of life before a busy (or not yet started) worker is given up: far above the seconds between two beats, also on a slow phone [assumption]
 const LOADS = 2; // times a worker that does not say it is ready is started before this browser is taken to have no workers
+const HISTORY_MAX = 500; // entries of the history that the browser keeps, the oldest go [assumption]
+const HISTORY_EVERY = 50; // answers between two clean-ups of the history within one visit [assumption]
 const CANCELLED = Symbol('cancelled');
 
 const freeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(freeze); } return o; }; // (an answer is shared by everyone who asks)
@@ -48,8 +50,8 @@ const KEYS = {
 
 export class StanceService {
   // jobs, jobsUrl: another module with KINDS (tests) · store: name of the browser database, or null · spawn(url): makes a worker (Node)
-  constructor({ wall, workers = defaultWorkers(), saved = [], store = 'climbitup-stances', jobs = Jobs, jobsUrl = null, spawn = null, silence = SILENCE, beat = null }) {
-    Object.assign(this, { wall, kinds: jobs.KINDS, jobsUrl, spawn, saved, storeName: store, silence, beat });
+  constructor({ wall, workers = defaultWorkers(), saved = [], store = 'climbitup-stances', historyMax = HISTORY_MAX, jobs = Jobs, jobsUrl = null, spawn = null, silence = SILENCE, beat = null }) {
+    Object.assign(this, { wall, kinds: jobs.KINDS, jobsUrl, spawn, saved, storeName: store, historyMax, silence, beat, puts: 0 });
     this.memory = new Map(); // key → { key, kind, version, wall, result }
     this.work = new Map(); //   key → what is waiting or being computed
     this.tasks = []; //         tasks that no worker has yet
@@ -239,12 +241,13 @@ export class StanceService {
   #keep(e, result) {
     const a = { key: e.key, kind: e.job.kind, version: this.kinds[e.job.kind].version, wall: this.wall?.id ?? null, result: freeze(result) };
     this.memory.set(e.key, a);
-    this.db?.then((d) => { if (!d) return; const put = (store, x) => d.transaction(store, 'readwrite').objectStore(store).put(x); put('answers', a); put('history', { ...a, job: e.job, note: e.note, evals: e.evals, ms: Math.round(e.ms), at: new Date().toISOString() }); })
+    this.db?.then((d) => { if (!d) return; const put = (store, x) => d.transaction(store, 'readwrite').objectStore(store).put(x); put('answers', a); put('history', { ...a, job: e.job, note: e.note, evals: e.evals, ms: Math.round(e.ms), at: new Date().toISOString() }); if (++this.puts % HISTORY_EVERY === 0) this.#prune(d); })
       .catch((x) => console.warn('stance service: not stored', x));
   }
   async history() { const d = await this.db; return d ? new Promise((ok, no) => { const q = d.transaction('history').objectStore('history').getAll(); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); }) : []; }
   async #load() {
     if (globalThis.indexedDB && this.storeName) this.db = this.#open();
+    this.db?.then((d) => { if (d) this.#prune(d); }).catch((x) => console.warn('stance service: history not cleaned up', x)); // (nobody waits for it)
     const kept = this.db ? await this.#stored() : [];
     for (const a of kept) this.memory.set(a.key, { ...a, result: freeze(a.result) });
     for (const s of this.saved) { // (after the storage: the file counts when both have the answer)
@@ -259,6 +262,16 @@ export class StanceService {
       q.onupgradeneeded = () => { for (const s of ['answers', 'history']) if (!q.result.objectStoreNames.contains(s)) q.result.createObjectStore(s, { keyPath: 'key' }); };
       q.onsuccess = () => ok(q.result); q.onerror = none; q.onblocked = none; // (private window, no room: then without)
     });
+  }
+  // The history has a limit: entries of another version go, and of the rest the oldest above historyMax
+  #prune(d) {
+    const store = d.transaction('history', 'readwrite').objectStore('history'), q = store.openCursor(), kept = [];
+    q.onsuccess = () => {
+      const c = q.result;
+      if (c) { if (this.kinds[c.value.kind]?.version !== c.value.version) c.delete(); else kept.push([c.value.at || '', c.primaryKey]); c.continue(); return; }
+      kept.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      for (const [, key] of kept.slice(0, Math.max(0, kept.length - this.historyMax))) store.delete(key);
+    };
   }
   // The answers for this wall; those of another version are thrown away (they can never be used again)
   async #stored() {

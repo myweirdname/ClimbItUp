@@ -48,7 +48,7 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 #msg {
   position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%);
   font-size: 34px; font-weight: 800; color: #fff; text-align: center;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6); display: none;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6); display: none; width: max-content; max-width: 92vw; text-wrap: balance;
 }
 #msg small { display: block; font-size: 16px; font-weight: 500; margin-top: 6px; }
 #toast {
@@ -57,21 +57,30 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
   font-size: 14px; opacity: 0; transition: opacity 0.25s;
 }
 #toast.show { opacity: 1; }
+#toast { width: max-content; max-width: min(440px, 90vw); text-align: center; }
+#toast small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.4; opacity: 0.85; }
+#newVersion {
+  position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 15; white-space: nowrap; cursor: pointer; touch-action: manipulation;
+  padding: 9px 18px; border: 0; border-radius: 9px; background: #ffe08a; color: #1d2430; font: 600 14px system-ui, sans-serif; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+.touch #newVersion { bottom: max(228px, calc(env(safe-area-inset-bottom) + 218px)); }
 
 /* ---------- Touch controls (phone/tablet) ----------
    Everything below only applies with the class "touch" on <html> (index.html: pointer: coarse or ?touch=1).
    On desktop the touch buttons are hidden and nothing changes. */
 .gear, .tside, .help-touch { display: none; }
-/* The arrows do nothing yet (later: more control over the body), they stay in view as a reminder, grey */
+/* The arrows do nothing yet (later: more control over the body): hidden until they do */
 .tpad {
-  display: grid; position: absolute; right: 12px; bottom: 12px; opacity: 0.4; filter: grayscale(1); pointer-events: none;
+  display: none; position: absolute; right: 12px; bottom: 12px; opacity: 0.4; filter: grayscale(1); pointer-events: none;
   grid-template: "x u y" 34px "l z r" 34px "w d v" 34px / 34px 34px 34px; gap: 3px;
 }
-.arrows { opacity: 0.4; }
+.times:not([open]) { width: auto; }
 .times { top: 100px; right: 12px; width: 300px; max-height: 40vh; overflow: auto; font-size: 11px; line-height: 1.45; pointer-events: auto; font-variant-numeric: tabular-nums; }
 .times summary { cursor: pointer; font-weight: 600; }
 .times div { white-space: pre-line; -webkit-user-select: text; user-select: text; }
-.touch .times { top: max(96px, calc(env(safe-area-inset-top) + 88px)); right: max(8px, env(safe-area-inset-right)); width: min(300px, 60vw); }
+/* under the hand and foot buttons and right of the stats (148 px): closed only its title, open as wide as the room there is */
+.touch .times { top: max(110px, calc(env(safe-area-inset-top) + 102px)); right: max(8px, env(safe-area-inset-right)); width: auto; }
+.touch .times[open] { width: min(300px, calc(100vw - 172px - env(safe-area-inset-left) - env(safe-area-inset-right))); }
 #app canvas { touch-action: none; }
 
 .touch body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
@@ -113,12 +122,12 @@ kbd { background: #1d2430; color: #fff; border-radius: 4px; padding: 0 5px; font
 
 /* Help + legend: closed until you tap ? */
 .touch .help { display: none; left: 70px; right: 180px; bottom: max(10px, env(safe-area-inset-bottom)); max-width: 460px; line-height: 1.45; pointer-events: auto; }
-@media (max-width: 560px) { .touch .help { right: 10px; bottom: 180px; } }
+@media (max-width: 560px) { .touch .help { right: 10px; bottom: 130px; left: 10px; } }
 .touch .help.open { display: block; }
 .touch .help-touch { display: block; }
 .touch .help-desk { display: none; }
 
 .touch #msg { font-size: 26px; }
 .touch #msg small { font-size: 14px; }
-.touch #toast { bottom: max(176px, calc(env(safe-area-inset-bottom) + 166px)); font-size: 13px; max-width: 80vw; text-align: center; }
+.touch #toast { bottom: max(176px, calc(env(safe-area-inset-bottom) + 166px)); font-size: 13px; max-width: 86vw; text-align: center; }
 @media (orientation: landscape) and (max-height: 500px) { .touch #toast { bottom: 12px; max-width: 50vw; } }

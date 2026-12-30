@@ -240,6 +240,7 @@ export function createHall(scene) {
   for (const s of secs) {
     const body = new THREE.Mesh(sectionBody(s), M.body);
     body.castShadow = body.receiveShadow = true;
+    body.userData.backing = true; // (behind the panels: not a surface that is seen)
     group.add(body);
     for (const P of s.panels) {
       const m = new THREE.Mesh(panelGeometry(P), M.face);

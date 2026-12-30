@@ -2,6 +2,7 @@
 export { solve, second } from "./poseForces";
 export { ON, wallsClear, wallRoom, wallAdd, wallDist, wallNormal, wallSeg, wallDepth, wallDeepest } from "./wall";
 export { CB, BD, BSHAPE, BHULL, BSKIN, BLINK, BPOINT, BFRONT, PB, OB, PS } from "./data";
+export { SHOULDER_FIELD } from "./shoulder";
 export { limits, LIM_ID, LIM_X, BAD } from "./limits";
 export { discs, DISCS, DISC_AT } from "./reach";
 export { slopesA, slopesB, WANT, HOLDS, LIST, LROW, JM, UOUT, QOUT, GOUT, FLOUT } from "./slopes";

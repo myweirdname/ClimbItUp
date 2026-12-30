@@ -1,0 +1,47 @@
+// Makes src/shoulderField.js: how far any position of the upper arm lies outside what people reach, as ONE field over the direction of the arm and its turn together.   node tools/shoulderField.js
+// Measured: Haering et al. 2014 (doi 10.1115/1.4027665; 8 women, 8 men, optical motion capture, elbow about 90 degrees). Read from the figures, so a few degrees uncertain. Per plane of elevation (0 = out to the side, 90 = in front,
+// -90 = straight back, -135 and 180 = behind / in front of the body to the other side): top = highest arm, at = its turn there, turn = { elevation: [furthest outward, furthest inward] } (0 = as the hanging arm turned, + = inward).
+// Turns from fig. 4. Highest arm: fig. 4; behind the back fig. 5, what half of the people reach (51 straight back, 25 toward the spine). Rows in which the figure could not be read are left out.
+// -53 and 137 = the arm level, backward and across the chest (Haering shows no plane there): Moromizato et al. 2016 (doi 10.1186/s40101-016-0112-8, table 1, 36 women of 20-25, pushed), 58.3 +- 8.5 and 137.1 +- 9.2.
+// Ordinary backward = 58.3 less 5.3 (what pushing adds, women of Vairo). Their turns: between those of the planes beside them.
+// THE END, END below: how many degrees beyond the ordinary = pushed mean + 2 SD of young women, less the ordinary. Turn: Vairo et al. 2012 (doi 10.1186/1758-2555-4-33, table 3, 74 women, dominant arm): outward 106.6 + 2 x 12.2 - 100.1 = 31
+// (85.2 + 2 x 12.3 - 79.2 = 31 with the arm at the side), inward 60.2 + 2 x 10.6 - 56.0 = 25. Height: in front 172.9 + 2 x 8.5 - 168.1 = 22 (Vairo); out to the side 181 - 160, straight back 82 - 51, level backward 75 - 53,
+// level across 155 - 137 (Moromizato). Measured highest arm at the end: 82 straight back, level at -75 and at 155, 181 out to the side, 178 in front; the others [derived: 18 to 27 beyond the ordinary, from the planes beside them]. So there are two outlines, that of the ordinary (0) and that of the end (20); between them the field goes by how near each of them is.
+// Checked against McCully et al. 2005 (doi 10.1016/j.jse.2005.05.005; 8 women, 8 men, magnets), arm out to the side at 90: 107 outward and 73 inward there, 114 and 75 here.
+import { writeFileSync } from 'node:fs'; import { fileURLToPath } from 'node:url';
+const T = {
+  '-135': { top: 25, at: 29, turn: { 10: [-2, 53], 20: [-6, 62], 30: [1, 53] } },
+  '-90': { top: 51, at: 5, turn: { 10: [-37, 76], 20: [-58, 83], 30: [-70, 77], 40: [-76, 71], 50: [-75, 63], 60: [-67, 56], 70: [-45, -13] } },
+  '-45': { top: 127, at: -80, turn: { 10: [-57, 93], 20: [-76, 86], 30: [-88, 86], 40: [-96, 82], 50: [-102, 77], 60: [-107, 74], 70: [-109, 62], 80: [-112, 56], 90: [-113, 47], 100: [-111, 28], 110: [-107, 12], 120: [-99, -20] } },
+  '-53': { top: 90, at: -61, turn: { 10: [-53, 89], 20: [-72, 85], 30: [-84, 84], 40: [-92, 80], 50: [-96, 74], 60: [-98, 70], 70: [-95, 45], 80: [-98, 33] } },
+  0: { top: 160, at: -33, turn: { 10: [-69, 91], 20: [-81, 94], 30: [-91, 91], 40: [-98, 90], 50: [-102, 88], 60: [-108, 86], 70: [-111, 84], 80: [-114, 80], 90: [-114, 75], 100: [-113, 68], 110: [-111, 57], 120: [-109, 49], 130: [-105, 41], 140: [-100, 28], 150: [-87, 8] } },
+  45: { top: 162, at: -9, turn: { 10: [-62, 103], 20: [-71, 100], 30: [-75, 99], 40: [-78, 103], 50: [-81, 102], 60: [-83, 101], 70: [-85, 100], 100: [-87, 93], 120: [-90, 87], 130: [-90, 83], 140: [-89, 71], 150: [-81, 56] } },
+  90: { top: 156, at: 19, turn: { 10: [-33, 97], 40: [-51, 116], 50: [-47, 115], 60: [-48, 115], 90: [-48, 115], 100: [-48, 115], 110: [-46, 111], 120: [-39, 103], 130: [-33, 93], 140: [-25, 82], 150: [-10, 55] } },
+  135: { top: 126, at: 74, turn: { 10: [-8, 97], 20: [-21, 107], 30: [-24, 113], 40: [-25, 114], 50: [-21, 113], 60: [-16, 113], 70: [-11, 113], 80: [-4, 113], 90: [1, 113], 100: [9, 113], 110: [24, 110], 120: [48, 100] } },
+  137: { top: 90, at: 73, turn: { 10: [-7, 95], 20: [-19, 105], 30: [-21, 111], 40: [-22, 112], 50: [-18, 111], 60: [-13, 111], 70: [-8, 111], 80: [-1, 111] } },
+  180: { top: 25, at: 57, turn: { 10: [20, 58], 20: [26, 63] } }
+};
+const END = { out: 31, in: 25, top: [[-180, 47], [-135, 52], [-90, 82], [-75, 90], [-45, 149], [0, 181], [45, 184], [90, 178], [135, 144], [155, 90], [180, 47]] }; // top: [plane, highest arm at the end]
+const RAD = Math.PI / 180, PLANES = [-180, -135, -90, -53, -45, 0, 45, 90, 135, 137, 180], STEP = 0.1, HALF = 22, TURNS = 36, FINE = 4; // STEP: radians on the map · FINE: degrees between the measured positions that are laid out
+const row = (p) => T[p === -180 ? 180 : p], keys = (R) => Object.keys(R.turn).map(Number).sort((a, b) => a - b);
+function turnAt(R, e) { const k = keys(R), last = k[k.length - 1]; if (e <= k[0]) return R.turn[k[0]]; if (e >= last) { const t = Math.min(1, (e - last) / Math.max(1, R.top - last)); return R.turn[last].map((x) => x + (R.at - x) * t); } const i = k.findIndex((x) => x > e), t = (e - k[i - 1]) / (k[i] - k[i - 1]); return R.turn[k[i - 1]].map((x, j) => x + (R.turn[k[i]][j] - x) * t); }
+const mul = (a, b) => [a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2], a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1], a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]];
+const measured = (p, e, r) => { const a = p * RAD / 2, b = -e * RAD / 2, c = (r - p) * RAD / 2; return mul(mul([Math.cos(a), 0, 0, Math.sin(a)], [Math.cos(b), 0, Math.sin(b), 0]), [Math.cos(c), 0, 0, Math.sin(c)]); }; // a right arm (out, front, up), from hanging with the forearm forward
+const topEnd = (p) => { const L = END.top, i = Math.max(1, L.findIndex((x) => x[0] >= p)), [a, b] = [L[i - 1], L[i]]; return a[1] + (b[1] - a[1]) * (p - a[0]) / (b[0] - a[0]); };
+// all positions within an outline: `far` false = the ordinary one, true = the end. edge = those on the outline itself. The end has the same shape, stretched to its own highest arm and wider in turn; both narrow to one turn at the highest arm (not behind the back).
+function lay(far) { const inside = [], edge = [], wide = far ? [END.out, END.in] : [0, 0], range = (R, e) => { const last = keys(R).at(-1), [x, y] = turnAt(R, Math.min(e, last, R.top)), t = last >= R.top ? 0 : Math.max(0, Math.min(1, (e - last) / (R.top - last))), lo = x - wide[0], hi = y + wide[1]; return [lo + (R.at - lo) * t, hi + (R.at - hi) * t]; };
+  for (let i = 0; i < PLANES.length - 1; i++) for (let k = 0, w = PLANES[i + 1] - PLANES[i], m = Math.max(1, w / FINE | 0); k < m; k++) { const t = k / m, A = row(PLANES[i]), B = row(PLANES[i + 1]), p = PLANES[i] + w * t, own = A.top + (B.top - A.top) * t, top = far ? topEnd(p) : own;
+    for (let e = 0; ; e = Math.min(top, e + FINE)) { const s = e * own / top, x = range(A, s * (far ? A.top / own : 1)), y = range(B, s * (far ? B.top / own : 1)), lo = x[0] + (y[0] - x[0]) * t, hi = x[1] + (y[1] - x[1]) * t, n = Math.max(1, Math.ceil((hi - lo) / FINE)); for (let j = 0; j <= n; j++) { const q = measured(p, e, lo + (hi - lo) * j / n); inside.push(q); if (e >= top || j === 0 || j === n) edge.push(q); } if (e >= top) break; } }
+  return { inside, edge }; }
+// a place on the map: the arm carried from "out to the side" to (u, v) by the smallest turn, then turned `rot` about itself (the notation of the game: + = outward, forearm forward = 0)
+export function place(u, v, rot) { const s = (u * u + v * v) / 4, k = Math.sqrt(Math.max(0, 1 - s)), h = [1 - 2 * s, u * k, v * k], w = [0, -h[2], h[1]], c = 1 + h[0], q = c < 1e-9 ? [0, 0, 0, 1] : (() => { const l = Math.hypot(c, ...w); return [c / l, w[0] / l, w[1] / l, w[2] / l]; })();
+  const t = rot * RAD / 2, spin = [Math.cos(t), Math.sin(t), 0, 0]; return mul(mul(q, spin), [Math.cos(45 * RAD), 0, -Math.sin(45 * RAD), 0]); }
+const near = (list, [w, x, y, z]) => { list.flat4 ??= Float64Array.from(list.flat()); const g = list.flat4; let m = 0; for (let i = 0; i < g.length; i += 4) { const d = w * g[i] + x * g[i + 1] + y * g[i + 2] + z * g[i + 3]; if (d > m) m = d; else if (-d > m) m = -d; } return 2 * Math.acos(Math.min(1, m)) / RAD; };
+export function make() {
+  const N = 2 * HALF + 1, nodes = [], out = new Int8Array(N * N * TURNS).fill(100);
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const u = (i - HALF) * STEP, v = (j - HALF) * STEP, r = Math.hypot(u, v); if (r > 2.25) continue; const f = r > 1.98 ? 1.98 / r : 1; for (let k = 0; k < TURNS; k++) { const q = place(u * f, v * f, k * 360 / TURNS); nodes.push({ at: (i * N + j) * TURNS + k, q: place(u * f, v * f, k * 360 / TURNS) }); } }
+  const ordinary = lay(false).inside, end = lay(true), HIT = FINE / 2 + 1, off = [];
+  for (const n of nodes) { const a = near(ordinary, n.q); if (a <= HIT) continue; off.push(n.q); const b = near(end.inside, n.q), x = a - FINE / 4; out[n.at] = Math.round(Math.min(120, b > HIT ? 20 + b - FINE / 4 : 20 * x / (x + near(end.edge, n.q)))); n.out = true; }
+  for (const n of nodes) if (!n.out) out[n.at] = Math.round(Math.min(0, 3 - near(off, n.q))); return out;
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) writeFileSync(fileURLToPath(new URL('../src/shoulderField.js', import.meta.url)), `// Made by tools/shoulderField.js (source and measure there), do not edit: degrees outside what half of the people reach, per place on the map and turn.\nexport const FIELD = { step: ${STEP}, half: ${HALF}, turns: ${TURNS}, data: '${Buffer.from(make().buffer).toString('base64')}' };\n`);

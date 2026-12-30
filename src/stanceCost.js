@@ -7,7 +7,7 @@
 //
 // HARD LIMITS (limits: Map(name → excess), ≤ 0 = fine; metres, or degrees / 100, so that 1 cm weighs as much as 1°):
 //   miss: every limb reaches its hold · body not through the wall, not through a hold · joints within "extreme" (LIM in anatomy.js, coupled) ·
-//   all joints together ask no more than one flexible person has (LITHE in anatomy.js) · toes not to the back of the pelvis (TOES_OUT in anatomy.js) · upper arm not behind the back (behindOver in anatomy.js) ·
+//   all joints together ask no more than one flexible person has (LITHE in anatomy.js) · toes not to the back of the pelvis (TOES_OUT in anatomy.js) · upper arm where people reach (shoulder.js) ·
 //   heel ≤ 45° · shoe not in the wall or the crash pad (its own hold it may touch) · body not through itself ('own …', selfLimits) · only two contacts carry, or one: 'two contacts' (centre of mass above their line / straight above or below the one, solved in stancePose.js; one name for both, moveRules.js reads it). And equilibrium inside the friction cones and the hand capacity (not a number: ok / not ok).
 // ROLES, one cost: 'rest' = all contacts carry (a limb marked `loose` is in the air and is no contact). Letting go and grabbing are two stances with the same
 //   carrying contacts (Bretl 2006), and the body may move between them:
@@ -53,7 +53,7 @@ import { shoeOf, forBodyOf } from './bodyPlan.js';
 import { K, LAYOUT as L, view, at } from './kernel.js';
 
 export { strengthFor };
-export const COST_VERSION = 'step1-6.4'; // raise it when the cost of a given stance changes (stored with every saved stance)
+export const COST_VERSION = 'step1-7.0'; // raise it when the cost of a given stance changes (stored with every saved stance)
 const D = Math.PI / 180, LIMBS = ['lh', 'rh', 'lf', 'rf'];
 
 // ---- choices (all metres unless said otherwise; the same as the research prototype) ----

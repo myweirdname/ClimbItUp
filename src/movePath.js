@@ -61,7 +61,7 @@ const mean = (a) => mul(a.reduce(add), 1 / a.length);
 const handsOf = (S) => ['lh', 'rh'].filter((n) => S.limbs[n]).map((n) => S.limbs[n].p);
 
 // ---- the move: which contacts when ----
-export function makeMove({ limb, before, after }, { passive = 'measured', extra = true } = {}) {
+export function makeMove({ limb, before, after }, { passive = 'measured', extra = true, aim = null } = {}) {
   const how = !before.limbs[limb] ? 'on' : !after.limbs[limb] ? 'off' : 'hold'; if (how !== 'hold' && (limb[1] !== 'f' || (!before.limbs[limb] && !after.limbs[limb]))) throw new Error(`${limb} has no old or no new hold`);
   const a = before.limbs[limb], b = after.limbs[limb], held = (S) => (h) => S.obstacles.find((q) => q.p.every((x, i) => Math.abs(x - h.p[i]) < 1e-9))?.own.includes(limb), hands = mean(handsOf(before));
   const [here, there] = how === 'off' ? [after, before] : [before, after], own = here.obstacles.map((h) => (held(there)(h) && !h.own.includes(limb) ? { ...h, own: [...h.own, limb] } : h)); // in the air: shin / forearm may touch both holds
@@ -77,7 +77,12 @@ export function makeMove({ limb, before, after }, { passive = 'measured', extra 
   if (how === 'hold') move.swing = move.own.map((o, i) => o && swingFor(move, o, i));
   // The same move as if its own holds were air, for a first path only (refinePath: a rough one, or one with SLACK): first solve an easier problem next to it, then the real one from there (continuation, Nocedal & Wright 2006, §11.3). The swing brings a
   // foot that goes high right past the hip, and a rough path that starts there turns the leg the wrong way round. The full path and all checks use the move itself
-  if (move.own.some(Boolean)) move.rough = { ...move, swing: null, own: [null, null], seen: new Map() }; return move;
+  if (move.own.some(Boolean)) move.rough = { ...move, swing: null, own: [null, null], seen: new Map() }; return aim ? aimed(move, aim) : move;
+}
+// The same move with the eyes on another point on the way (aim: [x, y, z]) than on the hold it goes to. Only where the head turns changes, no limit; the stances at both ends stay what they are
+export function aimed(move, aim) {
+  const key = 'aim ' + aim.join(), known = move.seen.get(key); if (known) return known; const look = { ...move.look, goal: aim }, m = { ...move, look, seen: new Map() }; if (move.rough) m.rough = { ...move.rough, look, seen: new Map() };
+  move.seen.set(key, m); return m;
 }
 // How much of its depth on the hold a part may have at u: as much as the hand is closed (a foot the same [assumption])
 const shutAt = (i, u) => 1 - openAt(i ? Math.max(0.5, u) : Math.min(0.5, u));

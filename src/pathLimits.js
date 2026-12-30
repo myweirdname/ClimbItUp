@@ -10,7 +10,7 @@
 //   - an angle that passes ±180°: far too much one way becomes far too much the other way. Here the excess is measured to the nearest end of the range, over whichever side
 //   - upper arm straight across the chest to the other side (rotation), fingers square to the forearm (the other wrist angle): the same as the thigh
 import * as Same from './sameMath.js';
-import { bounds, boundsOf, jointsFor, behindOver } from './anatomy.js';
+import { bounds, boundsOf, jointsFor } from './anatomy.js';
 import { K, view, at } from './kernel.js';
 
 const D = Math.PI / 180, ACROSS = 1 - Same.cos(30 * D), SQUARE = Same.sin(10 * D); // where the angles start to count less: outside what is allowed [30° and 10°: assumption]
@@ -42,13 +42,13 @@ function steady(P, body, n) {
     if (Math.abs(a.abd) > 90) { a.abd = (a.abd > 0 ? 180 : -180) - a.abd; a.flex -= 180; a.rot -= 180; } // back to the notation with abduction up to 90°
     a.flex = turned(a.flex, lim.hip.ext[1], lim.hip.flex[1]); side = w.flex = w.rot = Math.min(1, Same.cos(a.abd * D) / Same.cos(lim.hip.abd90[1] * D)); // (from the furthest it can be spread on)
   } else {
-    const h = P.el[n].map((x, i) => (x - P.sh[n][i])), r = body.rest[n], C = P.chest, hb = [0, 1, 2].map((i) => C.r[i] * r[0] + C.u[i] * r[1] + C.f[i] * r[2]); w.rot = Math.min(1, (1 + (h[0] * hb[0] + h[1] * hb[1] + h[2] * hb[2]) / (Same.size(h) * Same.size(hb))) / ACROSS);
+    const h = P.el[n].map((x, i) => (x - P.sh[n][i]));
     const z = body.zero[n], f = (a.wflex + z.wflex) * D, v = (a.wdev + z.wdev) * D, along = 1 / Math.sqrt(1 + Same.sq(Same.tan(f)) + Same.sq(Same.tan(v))); w.wflex = Math.min(1, along / Math.abs(Same.cos(f)) / SQUARE); w.wdev = Math.min(1, along / Math.abs(Same.cos(v)) / SQUARE);
   }
   B = bounds(part, a, J);
   for (const k in B) {
     const q = B[k]; if (!Number.isFinite(q.x)) continue; let hi = q.hi?.[1][1], lo = q.lo?.[1][1]; if (k === 'abd' && side < 1) { hi = side * hi + (1 - side) * lim.hip.abd90[1]; lo = side * lo + (1 - side) * lim.hip.add90[1]; }
-    if (hi !== undefined && lo !== undefined && k !== 'abd') a[k] = turned(a[k], lo, hi); ends[k] = [lo, hi, q];
+    if (hi !== undefined && lo !== undefined && k !== 'abd') a[k] = turned(a[k], lo, hi); if (k === 'shoulder') a[k] = q.x; ends[k] = [lo, hi, q];
   }
   if (!hand) { const [lo, hi] = yaw(a); a.yaw = turned(a.yaw, lo, hi); ends.yaw = [lo, hi, null]; }
   return { a, w, ends };
@@ -56,7 +56,7 @@ function steady(P, body, n) {
 export function steadyJoints(P, body, limits) {
   for (const n of ['lh', 'rh', 'lf', 'rf']) {
     const s = steady(P, body, n); if (!s) continue;
-    for (const k in s.ends) { const [lo, hi, q] = s.ends[k], x = s.a[k], f = (s.w[k] ?? 1) / 100; if (hi !== undefined) limits.set(q ? `${n} ${q.hi[0]}` : `${n} foot in`, f * (k === 'behind' ? behindOver(s.a, hi) : x - hi)); if (lo !== undefined) limits.set(q ? `${n} ${q.lo[0]}` : `${n} foot out`, f * (-x - lo)); }
+    for (const k in s.ends) { const [lo, hi, q] = s.ends[k], x = s.a[k], f = (s.w[k] ?? 1) / 100; if (hi !== undefined) limits.set(q ? `${n} ${q.hi[0]}` : `${n} foot in`, f * (x - hi)); if (lo !== undefined) limits.set(q ? `${n} ${q.lo[0]}` : `${n} foot out`, f * (-x - lo)); }
   }
 }
 // The pose with the angles of a limb (or back) that breaks its limits held at the end of the range: tendons and strength have no meaning beyond it (their moment grows like eˣ there and would drown

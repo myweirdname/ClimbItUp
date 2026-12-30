@@ -5,6 +5,7 @@
 //   useContacts(q), useWay(w)  what the forces of a problem need · useParts, useNeck  a body that no kernel made (tests, a body in motion)
 //   usePose(P, v)  a pose that was made by stancePose.js (nothing to do when it is still there) · useNumbers(v) only its numbers · takePose(ctx, v) → the pose as an object
 // LIMITS: the names of all limits with their number in the kernel (kernel/slopes.ts)
+import { field } from './shoulder.js';
 import * as Same from './sameMath.js';
 import { STANDARD, jointsFor } from './anatomy.js';
 import { DE_LEVA, HEAD_UP, HAND_AT, FOOT_AT, lumbarFraction, lerp, cross, mul } from './body/mass.js';
@@ -28,7 +29,7 @@ export function useJoints(J = STANDARD) {
   put(L.SPINE, flat(lim.spine, ['flex', 'ext', 'lat', 'rot'])); put(L.NECK, flat(lim.neck, ['flex', 'ext', 'lat', 'rot'])); put(L.SHOULDER, flat(S, ['er0', 'er90', 'erUp', 'ir0', 'ir90', 'ir150', 'ext0', 'ext90', 'ext150', 'cross', 'crossUp'])); put(L.ELBOW, lim.elbow.flex); put(L.FOREARM, flat(lim.forearm, ['pro', 'sup'])); put(L.WRIST, flat(lim.wrist, ['flex', 'ext', 'rad', 'uln']));
   put(L.HIP, flat(H, ['flex', 'ext', 'slr', 'abd0', 'abd90', 'add0', 'add90', 'ir0', 'ir90', 'er0', 'er90'])); put(L.KNEE, flat(lim.knee, ['flex', 'ir', 'er'])); put(L.ANKLE, flat(A, ['dorsiStraight', 'dorsiBent', 'plantar', 'yawIn'])); put(L.YAW_OUT, A.yawOut); put(L.TILT, [...tilt.inv, ...tilt.ev]); put(L.HOOKW, [...hook.back, ...hook.palm]); put(L.TOES_OUT, toes);
   put(L.LITHE, [...lithe.hipFlex, ...lithe.hipExt, ...lithe.knee, ...lithe.plantar, ...lithe.elbow, ...lithe.pro, lithe.sides, lithe.most, lithe.degrees, ...ends]); put(L.SLR, [H.slrSlope, ELBOW_END]);
-  if (known) return; known = true; const flex = curveOf('female', 'elbow.flex').cubic, ext = curveOf('female', 'elbow.ext').cubic; // (the elbow curves are the same for everybody)
+  if (known) return; known = true; new Int8Array(K.memory.buffer, K.SHOULDER_FIELD.value ?? K.SHOULDER_FIELD, field.length).set(field); const flex = curveOf('female', 'elbow.flex').cubic, ext = curveOf('female', 'elbow.ext').cubic; // (the elbow curves are the same for everybody)
   put(L.SILDER, flat(SILDER, ['RF', 'HAM', 'GAS', 'HF', 'HE', 'KF', 'KE', 'PF'])); put(L.SILDER_END, flat(SILDER_END, ['HAM', 'RF', 'GAS', 'HF', 'HE', 'KF', 'KE', 'PF'])); const dirs = ['flex', 'ext', 'lat', 'rot']; put(L.TRUNK, dirs.flatMap((d) => [TRUNK[d].a, TRUNK[d].b])); put(L.TRUNK_END, flat(TRUNK_END, dirs));
   [flex, ext].forEach((c, i) => put(L.CUBIC + 8 * i, [...c.k, ...c.range, c.top])); put(L.ELBOW_OWN, [AT130, ELBOW_OWN, ELBOW_STEP]); put(L.BACKS, [BACK.flexed, BACK.extended, BACK.range, BACK.end]);
   put(L.AT_NORM, [AT_NORM, AT_EXTREME / AT_NORM, HAND_AT, FOOT_AT]); F[o + L.HEAD_UP] = HEAD_UP;
@@ -164,7 +165,7 @@ export function useNeck(body, strength, P, head) {
 }
 // ---- names of the limits ----
 export const LEG_LIMITS = [' hip.flexion', ' hip.extension', ' hip.abduction', ' hip.adduction', ' hip.internalRotation', ' hip.externalRotation', ' knee.flexion', ' ankle.dorsiflexion', ' ankle.plantarflexion', ' foot in', ' foot out', ' foot tilt in', ' foot tilt out'];
-export const ARM_LIMITS = [' shoulder.externalRotation', ' shoulder.internalRotation', ' shoulder.extension', ' shoulder.crossing', ' elbow.flexion', ' forearm.pronation', ' forearm.supination', ' wrist.flexion', ' wrist.extension', ' wrist.radial', ' wrist.ulnar', ' elbow end'];
+export const ARM_LIMITS = [' shoulder a', ' shoulder b', ' shoulder.range', ' shoulder c', ' elbow.flexion', ' forearm.pronation', ' forearm.supination', ' wrist.flexion', ' wrist.extension', ' wrist.radial', ' wrist.ulnar', ' elbow end'];
 const hands = (k) => ['lh ' + k, 'rh ' + k], feet = (k) => ['lf ' + k, 'rf ' + k];
 const FIXED = [...['lh', 'rh'].flatMap((n) => ARM_LIMITS.map((k) => n + k)), ...['lf', 'rf'].flatMap((n) => LEG_LIMITS.map((k) => n + k)), ...feet('heel'), 'back.flexion', 'back.extension', 'back.lateral', 'back.twist', 'twist of a hollow back', 'neck.flexion', 'neck.extension', 'neck.lateral', 'neck.twist', 'equilibrium', 'miss',
   ...['knee wall', 'hip joint wall', 'ankle wall', 'shoe wall'].flatMap(feet), ...['elbow wall', 'shoulder wall', 'hand wall', 'hand below the wall', 'hand past upright', 'fingers wall'].flatMap(hands),

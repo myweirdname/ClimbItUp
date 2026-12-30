@@ -1,18 +1,24 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { nearestHold, NEAR_TOUCH, NEAR_MOUSE } from './tapAssist.js';
 import { HOLD_TYPES, TOP_Y } from './holds.js';
 import { LIMBS } from './limbNames.js';
+import { softLight } from './light.js';
 import { VERSION } from './version.js';
 import { keepFresh } from './fresh.js';
 import { createHall } from './hall/hall.js';
+import { RouteIntro } from './routeIntro.js';
 import { loadFixedWall } from './fixedWall.js';
 import { PlannedClimber } from './plannedClimber.js';
+import { ContactShadows } from './contactShadow.js';
 import { loadMoves } from './plannedMoves.js';
 import { wall as wallShape } from './wallShape.js';
 import { ForceView } from './body/forceView.js';
+import { explain } from './why.js';
 
-// Newer version online? Then reload fresh (especially for phones, see fresh.js).
-keepFresh();
+// Newer version online? Then reload fresh (especially for phones, see fresh.js). Not once a move has been asked for: that would throw the climb away.
+let used = false; // a move asked for or made since the last (re)start
+keepFresh(() => !used, () => !used && !window.game?.climber.thinking);
 
 const CHARACTER = 'ErikaArcher.glb'; // (another one: see bodies.js)
 // Walls: the test hall (fixed problems, src/hall/) and the natural wall (free climbing, saved as data: fixedWall.js). An address with an unknown wall opens the hall.
@@ -49,7 +55,7 @@ controls.minAzimuthAngle = -1.2;
 controls.maxAzimuthAngle = 1.2;
 controls.target.set(0, 1.5, 0);
 
-scene.add(new THREE.HemisphereLight(0xdfefff, 0x5a6b3a, 1.1));
+const hemi = new THREE.HemisphereLight(0xdfefff, 0x5a6b3a, 1.1); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(4, 10, 8);
 sun.castShadow = true;
@@ -60,6 +66,7 @@ sun.shadow.camera.top = 4;
 sun.shadow.camera.bottom = -4;
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
+softLight(renderer, scene, hemi, sun);
 
 const wall = isHall ? createHall(scene) : await loadFixedWall(scene, NATURAL_SEED);
 // shape of the wall for the body: the hall has its own, otherwise the plane z = 0
@@ -106,6 +113,8 @@ if (isHall) {
     restart();
     aimCamera();
     hallLegend();
+    showRoute();
+    probSel.blur(); // (else the next key goes to the list)
   };
   document.getElementById('betaBtn').addEventListener('click', () => playBeta());
 }
@@ -113,17 +122,17 @@ if (isHall) {
 for (const el of [wallSel, probSel]) el.addEventListener('keydown', (e) => e.stopPropagation());
 const dot = (color) => `<i style="background:#${color.toString(16).padStart(6, '0')}"></i>`;
 // What is said about clicking on holds, on both walls
-const HOW = 'With a limb picked, a bright hold can certainly be reached, a faint one may be tried, a dark one cannot. She works out every new move (usually some seconds, a hard one up to minutes; Esc, right-click or ✕ Stop stops it).';
+const HOW = 'Choose a hand or foot to see what it can reach: bright = yes, faint = maybe, dark = no. She needs a moment to work out a move, now and then minutes; ✕ Stop cancels.';
 if (!isHall) {
   document.getElementById('legend').innerHTML = Object.values(HOLD_TYPES).map((t) => `<span>${dot(t.color)}${t.label}</span>`).join('');
-  document.getElementById('shapes').textContent = `Natural wall, free climbing: all holds allowed. Colour = hold type (jug = easy, crimp and sloper = hard). ${HOW} She does not always get to the top yet: higher up she may find no way on, then try other holds or restart.`;
+  document.getElementById('shapes').textContent = `Climb to the top, any hold is allowed. Colour = type of hold (jug = easy, crimp and sloper = hard). ${HOW} Higher up she may find no way on: try other holds or start again.`;
 }
 // Test hall: legend = the problems of this section (colour = problem)
 function hallLegend() {
   const p = wall.problem;
   document.getElementById('legend').innerHTML = wall.problems.filter((q) => q.sectionId === p.sectionId)
     .map((q) => `<span>${dot(q.colorId)}${q === p ? '<b>' + q.displayName + '</b>' : q.displayName}</span>`).join('');
-  document.getElementById('shapes').textContent = `Test hall – ${p.displayName}: ${p.goalText}. Colour = problem (grey = linking hold, no problem), shape = hold type. Free climbing: every hold of the hall may be used. ${HOW} ▶ plays the fixed moves.`;
+  document.getElementById('shapes').textContent = `${p.displayName}: ${p.goalText}. Each colour is one route (grey = extra hold), but you may use any hold. ${HOW} ▶ show me plays one way up.`;
 }
 if (isHall) hallLegend();
 const holdMeshes = wall.holds.map((h) => h.mesh);
@@ -134,13 +143,15 @@ const limbEls = Object.fromEntries([...document.querySelectorAll('.limb')].map((
 let toastTimer = 0;
 function toast(text) {
   if (!text) return;
-  $('toast').textContent = text;
-  $('toast').classList.add('show');
-  toastTimer = 1.8;
+  const more = explain(text, document.documentElement.classList.contains('touch')), el = $('toast'); // (a "no" gets a sentence under it, why.js)
+  el.textContent = more ? text.replace(/ \(.*\)$/, '') : text; // (the bracket is said in the sentence)
+  if (more) el.appendChild(document.createElement('small')).textContent = more;
+  el.classList.add('show');
+  toastTimer = more ? Math.min(9, 2 + more.length / 18) : 1.8; // s: time to read it [assumption]
 }
 // What every click on a hold that had to be computed has taken, newest first. The text can be selected and copied.
 const timesEl = document.createElement('details');
-timesEl.className = 'panel times'; timesEl.open = !document.documentElement.classList.contains('touch');
+timesEl.className = 'panel times'; // (closed until opened)
 timesEl.innerHTML = '<summary>Waiting times</summary><div></div>'; $('hud').appendChild(timesEl);
 let timesShown = '';
 function showTimes() {
@@ -203,11 +214,22 @@ function aimCamera() {
   controls.update();
 }
 
+// The whole route (hall: the holds of the problem, natural wall: up to the top) before play, see routeIntro.js
+const followPoint = () => (isHall ? climber.hip.clone().add(new THREE.Vector3(0, 0.35, 0)) : new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0));
+const intro = new RouteIntro(camera, controls, renderer.domElement, followPoint);
+function showRoute() {
+  const points = isHall ? wall.problem.holds.map((h) => h.pos) : [wall.top.pos, new THREE.Vector3(0, 0, 0), ...Object.values(startHolds()).filter(Boolean).map((h) => h.pos)];
+  const c = isHall ? wall.cameraFor() : null, dir = c ? c.pos.clone().sub(c.target) : new THREE.Vector3(0.08, 0.05, 1);
+  dir.y *= 0.4; // (more level than the playing view: the route reads better)
+  intro.start(points, dir, document.documentElement.classList.contains('touch') ? { top: 190, bottom: 70 } : { top: 30, bottom: 30 });
+}
+
 function restart() {
   clearTimeout(topMsgTimer);
   topMsgTimer = 0;
   auto = null;
   topShown = false;
+  used = false;
   climber.reset(startHolds());
   best = 0;
   selected = null;
@@ -230,7 +252,7 @@ renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 // otherwise every one-finger camera move would grab a hold.
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'touch' || e.button !== 0) return;
-  grabAt(e.clientX, e.clientY);
+  grabAt(e.clientX, e.clientY, NEAR_MOUSE);
 });
 
 // Right click (without dragging, that turns the camera) stops a computation
@@ -262,16 +284,16 @@ const fingerUp = (e) => {
   fingers.delete(e.pointerId);
   const t = tap;
   tap = null;
-  if (e.type === 'pointerup' && t && t.id === e.pointerId && performance.now() - t.t < TAP_TIME) grabAt(t.x, t.y);
+  if (e.type === 'pointerup' && t && t.id === e.pointerId && performance.now() - t.t < TAP_TIME) grabAt(t.x, t.y, NEAR_TOUCH);
   if (!fingers.size) mouse.set(9, 9); // no "hovering" with a finger: highlight gone after release
 };
 cvs.addEventListener('pointerup', fingerUp);
 cvs.addEventListener('pointercancel', fingerUp);
 
-function grabAt(x, y) {
+function grabAt(x, y, near) { // near: how far from a hold a miss still counts (px)
   if (climber.state !== 'climbing' || climber.ready === false) return;
   mouse.set((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1);
-  const hold = pickHold();
+  const hold = pickHold(near);
   if (!hold) return;
   let limb = selected;
   if (!limb) {
@@ -300,10 +322,10 @@ if (isTouch) {
   for (const el of document.querySelectorAll('.tbtn, .limb')) el.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-function pickHold() {
+function pickHold(near = NEAR_MOUSE) {
   raycaster.setFromCamera(mouse, camera);
   const hit = raycaster.intersectObjects(holdMeshes, false)[0];
-  return hit ? hit.object.userData.hold : null;
+  return hit ? hit.object.userData.hold : nearestHold(wall.holds, camera, mouse, near, innerWidth, innerHeight);
 }
 
 addEventListener('resize', () => {
@@ -314,6 +336,7 @@ addEventListener('resize', () => {
 
 // ---------- Debug screen (click 3x top right) ----------
 // Force arrows (menu): drawing only, off by default
+const contactShadows = new ContactShadows(scene);
 const forceView = new ForceView(scene); forceView.on = $('showForces').checked;
 $('showForces').onchange = (e) => { forceView.on = e.target.checked; };
 let debugClicks = 0, debugClickTimer = 0, debugRefresh = 0, fps = 60;
@@ -376,7 +399,7 @@ function reportError(e) {
 }
 function guard(part) { try { part(); } catch (e) { reportError(e); } }
 // A problem without a computed start: the message stays on screen (it is also given as a short notice)
-const noStartMsg = () => (climber.noStart ? `${climber.noStart}<small>${climber.starting ? (isHall ? 'Another problem can be chosen meanwhile.' : '') : isHall ? 'Choose another problem.' : ''}</small>` : '');
+const noStartMsg = () => (climber.noStart ? `${climber.noStart.replace(/ (\d+) s$/, ' <span style="white-space:nowrap">$1 s</span>')}<small>${climber.starting ? (isHall ? 'Another problem can be chosen meanwhile.' : '') : isHall ? 'Choose another problem.' : ''}</small>` : '');
 let shownNoStart = '';
 const clock = new THREE.Clock();
 let overview = false;
@@ -399,15 +422,16 @@ function simulate(dt) {
   wasLoading = loading;
   climber.setSelected(selected);
   climber.update(dt);
+  if (climber.next || climber.move) used = true;
   if (climber.state === 'climbing' && !loading) time += dt;
 
   if (wasState !== climber.state && climber.state === 'top') showMsg(`🏔️ Top reached!<small>${time.toFixed(1)} s · ${againKey} to climb again</small>`);
 }
 function view(dt) {
   // Camera follows the climber (not in the overview of the whole wall, see game.overview)
-  if (!overview) {
-    const desired = isHall ? climber.hip.clone().add(new THREE.Vector3(0, 0.35, 0))
-      : new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);
+  if (intro.active) intro.update(climber.ready !== false);
+  else if (!overview) {
+    const desired = followPoint();
     const newTarget = controls.target.clone().lerp(desired, 1 - Math.exp(-3 * dt));
     camera.position.add(newTarget.clone().sub(controls.target));
     controls.target.copy(newTarget);
@@ -428,6 +452,7 @@ function view(dt) {
   }
   if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').classList.remove('show');
   forceView.update(climber);
+  contactShadows.update(climber);
   updateDebug(dt);
 }
 // What she has to say, the waiting times and what she is thinking about
@@ -464,17 +489,18 @@ function hallFrame(dt) {
   }
 }
 if (isHall) aimCamera();
+showRoute();
 frame();
 
 // handy for debugging in the console
 window.game = {
   climber, wall, scene, camera, controls, isHall, playBeta, aimCamera, showThinking, frameErrors, charFile: CHARACTER,
   // test hall: choose another problem without reloading (for the measuring tools; see also the select)
-  problem: (id) => { wall.setProblem(id); probSel.value = wall.problem.id; restart(); aimCamera(); hallLegend(); return wall.problem; },
+  problem: (id) => { intro.cancel(); wall.setProblem(id); probSel.value = wall.problem.id; restart(); aimCamera(); hallLegend(); return wall.problem; },
   render: () => renderer.render(scene, camera),
   // whole wall in view (for screenshots); game.overview(false) = follow the climber again
   overview: (on = true) => {
-    overview = on;
+    intro.cancel(); overview = on;
     controls.maxDistance = on ? 30 : 12;
     if (on && isHall) {
       camera.position.set(16, 6.5, 19);
@@ -488,6 +514,7 @@ window.game = {
   },
   // point the camera straight at the climber (for testing)
   look: () => {
+    intro.cancel();
     const t = new THREE.Vector3(climber.hip.x * 0.6, climber.hip.y + 0.45, 0);
     camera.position.add(t.clone().sub(controls.target));
     controls.target.copy(t);
