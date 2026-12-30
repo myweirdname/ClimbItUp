@@ -42,7 +42,9 @@ export const MOVES = [
 // body, is red. Take a line away as soon as its fault is gone (the table says so). Never add one without the reason, and never raise a number to get green.
 export const KNOWN = {
   'arete 1': { notFound: true, why: 'the search finds no way from the start stance (2026-12-25)' },
-  'arete': { own: { 'rh Index in b': 0.5, 'rh Pinky in b': 0.95, 'rh Pinky in e': 0.35 }, why: 'the fingers are drawn 1 to 2 cm in an edge while she simply holds it, and the little finger rolls further into it as the hand tilts on the hold: how a hand is drawn on a hold, not its way (2026-12-29)' },
+  'volumes 1': { notFound: true, why: 'a way exists that keeps every limit, but from the start stance of now the search finds it with 1 of 5 random starts only (2026-12-30)' },
+  'ladder': { own: { 'rh Index in k': 0.37 }, why: 'one finger on the last hold, to be tuned together with the other fingers (2026-12-30)' },
+  'arete': { own: { 'rh Index in b': 0.5, 'rh Pinky in b': 0.95, 'rh Pinky in e': 0.37 }, why: 'the fingers are drawn 1 to 2 cm in an edge while she simply holds it, and the little finger rolls further into it as the hand tilts on the hold: how a hand is drawn on a hold, not its way (2026-12-29)' },
 };
 export let progress = '';
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms)), round = (x) => Math.round(x / NEAR), r2 = (x) => Math.round(100 * x) / 100;

@@ -235,7 +235,7 @@ export class StanceService {
   }
 
   // ---- keeping ----
-  #fits(a) { return a && a.wall === (this.wall?.id ?? null) && this.kinds[a.kind]?.version === a.version; }
+  #fits(a) { const id = this.wall?.id ?? null; return a && (a.wall === id || (id !== null && a.wall === id.split('+')[0])) && this.kinds[a.kind]?.version === a.version; }
   #keep(e, result) {
     const a = { key: e.key, kind: e.job.kind, version: this.kinds[e.job.kind].version, wall: this.wall?.id ?? null, result: freeze(result) };
     this.memory.set(e.key, a);

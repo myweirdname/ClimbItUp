@@ -39,9 +39,10 @@ const at = (P, u, v, n = 0) => P.o.clone().addScaledVector(P.U, u).addScaledVect
 // panels) to close off the sides and the top.
 function layoutSections() {
   const out = [];
-  let x = 0;
+  let x = 0, later = false; // later: behind the passage (layout.js)
   for (const s of HALL_DEF.sectionDefs) {
-    const sec = { ...s, panels: [] };
+    if (s.gap) { x += s.gap; later = true; }
+    const sec = { ...s, later, panels: [] };
     if (s.profileDef) {
       sec.faceWidth = s.faceWidth;
       sec.x0 = x;
@@ -252,15 +253,16 @@ export function createHall(scene) {
     sign.position.set(s.x0 + s.faceWidth / 2, topY + 0.35, backZ - 0.05);
     group.add(sign);
     // crash pad: from the wall to 1.8 m beyond the furthest point of the section
-    const depth = maxZ + 1.8, mat = new THREE.Mesh(new THREE.BoxGeometry(s.faceWidth - 0.02, HALL_DEF.mat, depth), matMat);
-    mat.position.set(s.x0 + s.faceWidth / 2, HALL_DEF.mat / 2, 0.03 + depth / 2);
+    const back = s.later && s.topPts ? Math.max(0, ...s.topPts.map((p) => -p[1])) : 0; // (a wide open corner: the pad goes into it, the walls hide the rest)
+    const depth = maxZ + 1.8 + back, mat = new THREE.Mesh(new THREE.BoxGeometry(s.faceWidth - 0.02, HALL_DEF.mat, depth), matMat);
+    mat.position.set(s.x0 + s.faceWidth / 2, HALL_DEF.mat / 2, 0.03 - back + depth / 2);
     mat.receiveShadow = true;
     group.add(mat);
     s.center = v3(s.x0 + s.faceWidth / 2, 1.8, maxZ / 2);
   }
 
   // floor of the hall
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(80, 40), new THREE.MeshStandardMaterial({ color: 0xa9a49c, roughness: 1 }));
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(120, 40), new THREE.MeshStandardMaterial({ color: 0xa9a49c, roughness: 1 }));
   floor.rotation.x = -Math.PI / 2;
   floor.position.z = 10;
   floor.receiveShadow = true;

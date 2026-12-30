@@ -177,7 +177,13 @@ export function hash(s) {
 // The wall as a short text: all faces of its blocks (hallShape.js), else its name (planes). The crash pad is in the situation (floor).
 export function wallKey(shape) {
   if (!shape.blocks) return canon([shape.name, shape.o && arr(shape.o), shape.n && arr(shape.n)]);
-  return hash(canon(shape.blocks.map((B) => B.faces.map((f) => [f.real, f.pts.map(arr)]))));
+  const text = (blocks) => hash(canon(blocks.map((B) => B.faces.map((f) => [f.real, f.pts.map(arr)])))), later = shape.blocks.filter((B) => B.later), first = text(shape.blocks.filter((B) => !B.later));
+  return later.length ? `${first}+${text(later)}@${Math.min(...later.map((B) => B.box.min.x))}` : first; // (later: sections behind the passage, layout.js; '@' = where they begin)
+}
+// The part of the wall that counts for a situation: what stands behind the passage only when the body can come there. So a new section there leaves all other answers valid.
+function wallPart(wall, S) {
+  const [first, from] = wall.split('@'); if (from === undefined) return wall;
+  const R = reachOf(S.body); return LIMBS.some((n) => S.limbs[n] && S.limbs[n].p[0] + R > +from) ? first : first.split('+')[0];
 }
 const BODY_HASH = new WeakMap();
 // The shoe decides where a foot can stand (stancePose.js), so another shoe must give another key. The shoe that the stored answers (hall/moves/*.json,
@@ -196,5 +202,5 @@ export function situationKey(S, { role = 'rest', passive = 'balance', wall, vers
   if (!body) BODY_HASH.set(S.body, body = bodyKey(S.body));
   const { limbs: whole, floor, frame, next, obstacles, stand } = S, limbs = Object.fromEntries(Object.entries(whole).map(([n, { turn, ...L }]) => [n, L])); // (the turn of a hold belongs to its place, and no stance looks at it: not in the key)
   // (stand: how far standing feet may turn, footStance.js; absent = nothing in the key · room: two on one hold, makeRoom.js: answers from before that are not used again; raise it when the making of room changes)
-  return [version, passive, S.body.key, body, wall, role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles, ...(stand && Object.keys(stand).length ? { stand } : {}), ...(duoOf(S) ? { room: 1 } : {}) }))].join('|');
+  return [version, passive, S.body.key, body, wallPart(wall, S), role, hash(canon({ limbs, floor, frame, next: role === 'rest' ? null : next, obstacles, ...(stand && Object.keys(stand).length ? { stand } : {}), ...(duoOf(S) ? { room: 1 } : {}) }))].join('|');
 }

@@ -10,7 +10,7 @@
 //   - an angle that passes ±180°: far too much one way becomes far too much the other way. Here the excess is measured to the nearest end of the range, over whichever side
 //   - upper arm straight across the chest to the other side (rotation), fingers square to the forearm (the other wrist angle): the same as the thigh
 import * as Same from './sameMath.js';
-import { bounds, boundsOf, jointsFor } from './anatomy.js';
+import { bounds, boundsOf, jointsFor, behindOver } from './anatomy.js';
 import { K, view, at } from './kernel.js';
 
 const D = Math.PI / 180, ACROSS = 1 - Same.cos(30 * D), SQUARE = Same.sin(10 * D); // where the angles start to count less: outside what is allowed [30° and 10°: assumption]
@@ -56,7 +56,7 @@ function steady(P, body, n) {
 export function steadyJoints(P, body, limits) {
   for (const n of ['lh', 'rh', 'lf', 'rf']) {
     const s = steady(P, body, n); if (!s) continue;
-    for (const k in s.ends) { const [lo, hi, q] = s.ends[k], x = s.a[k], f = (s.w[k] ?? 1) / 100; if (hi !== undefined) limits.set(q ? `${n} ${q.hi[0]}` : `${n} foot in`, f * (x - hi)); if (lo !== undefined) limits.set(q ? `${n} ${q.lo[0]}` : `${n} foot out`, f * (-x - lo)); }
+    for (const k in s.ends) { const [lo, hi, q] = s.ends[k], x = s.a[k], f = (s.w[k] ?? 1) / 100; if (hi !== undefined) limits.set(q ? `${n} ${q.hi[0]}` : `${n} foot in`, f * (k === 'behind' ? behindOver(s.a, hi) : x - hi)); if (lo !== undefined) limits.set(q ? `${n} ${q.lo[0]}` : `${n} foot out`, f * (-x - lo)); }
   }
 }
 // The pose with the angles of a limb (or back) that breaks its limits held at the end of the range: tendons and strength have no meaning beyond it (their moment grows like eˣ there and would drown

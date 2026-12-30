@@ -126,6 +126,10 @@ export const LITHE = { hipFlex: [130.4, 146], hipExt: [16.1, 23.5], knee: [148.9
 // Tilt of the foot against the shin, degrees [norm, extreme]: inversion (sole inward), eversion. Norm: AAOS 0–35 and 0–15. Extreme: women 42.1 ± 9.0 in total (50 women of 19-25, arthrometer, 4 N·m; PMC3070499), so
 // mean + 2 SD = 60 against 50 for the norm, divided in the same proportion [assumption].
 export const FOOT_TILT = { inv: [35, 42], ev: [15, 18] };
+// HOW FAR THE TOES POINT OUTWARD, seen from the pelvis: the angle between the sole (heel to toes) and straight ahead of the pelvis, degrees [norm, end]: hip, shin and ankle together. Each of them alone kept its range, but bent
+// deep or with a foot high all the outward ends came together: 112 to 114, toes to the back. No study measured the whole leg in those positions. The user judged drawn steps for both: very supple 90 squatting and 97 with a foot
+// high, ordinary 60 and 75; here the middle of each pair [judged by eye, 30-12-2026]. Standing, spread and sitting this end is never reached (89 and less), and no foot that was approved goes beyond it. The same angle also stops toes that point to the back the other way round, turned in across the body.
+export const TOES_OUT = [67.5, 94];
 // Wrist of a hand that can turn about the edge of its hold (stancePose.js HAND), degrees [norm, extreme] bent back and towards the palm. Norm: what climbers do on such a hold: open hand on a cut-in edge, wall
 // leaning over 20 degrees, 11 climbers: 10.2 (SD 9.2) bent back left, 4.4 (7.6) right (Fischer 2024, doi 10.3390/bioengineering11040370, table 5) = together 7.3 (8.9), mean +- 2 SD. The same on steeper walls and on
 // a jug [assumption]. Extreme: that of the wrist itself. It costs as every end of range. On other holds the hand cannot turn and the wrist has to bend: there only the wrist's own range counts, as before.
@@ -139,7 +143,7 @@ export const HOOK_WRIST = { back: [25, LIM.wrist.ext[1]], palm: [10.5, LIM.wrist
 // One SD = half of [norm, extreme], as those pairs were made (mean, mean + 2 SD). For the pairs that were not made so (turn of the foot: Siegler's SD is 7.6 and 6.0, here 5 and 3.5; dorsiflexion; the estimates) it is a measure
 // of the same size [assumption]. Joints apart, because supple hips say nothing about shoulders (Moromizato et al. 2016). Not moved: the sideways play of knee and elbow (measurement error of the model), the straight-leg slope,
 // and the pull of the tendons (body/passive.js, average people of Silder et al. 2007): a stiffer body stops earlier but its tendons do not pull earlier yet.
-export const STANDARD = { lim: LIM, lithe: LITHE, tilt: FOOT_TILT, ends: HIP_ENDS, hook: HOOK_WRIST };
+export const STANDARD = { lim: LIM, lithe: LITHE, tilt: FOOT_TILT, ends: HIP_ENDS, hook: HOOK_WRIST, toes: TOES_OUT };
 const LEAST_REACH = 0.25; // SD: with no room at all between mean and end the limits have no slope [numerical]
 export function jointsOf({ reach = 2, shift = {} } = {}) {
   const by = (group) => (shift.all || 0) + (shift[group] || 0), far = Math.max(LEAST_REACH, reach);
@@ -148,7 +152,7 @@ export function jointsOf({ reach = 2, shift = {} } = {}) {
   const lim = { hip: all(LIM.hip, 'hip'), knee: all(LIM.knee, 'knee', ['hinge']), ankle: all(LIM.ankle, 'ankle'), shoulder: all(LIM.shoulder, 'shoulder'), elbow: all(LIM.elbow, 'elbow', ['hinge']), forearm: all(LIM.forearm, 'elbow'), wrist: all(LIM.wrist, 'wrist'), spine: all(LIM.spine, 'back'), neck: all(LIM.neck, 'neck') };
   const lithe = { ...LITHE, hipFlex: pair(LITHE.hipFlex, 'hip'), hipExt: pair(LITHE.hipExt, 'hip'), knee: pair(LITHE.knee, 'knee'), plantar: pair(LITHE.plantar, 'ankle'), elbow: pair(LITHE.elbow, 'elbow'), pro: pair(LITHE.pro, 'elbow') }; // (every pair ends at `reach` SD, so √Q <= 2 halves of a pair is √(Σ t²) <= reach)
   const { ext, flex } = lim.wrist, hook = { back: [HOOK_WRIST.back[0] * Math.min(1, ext[1] / LIM.wrist.ext[1]), ext[1]], palm: [HOOK_WRIST.palm[0] * Math.min(1, flex[1] / LIM.wrist.flex[1]), flex[1]] };
-  return { lim, lithe, tilt: all(FOOT_TILT, 'ankle'), ends: [HIP_ENDS[0] - (lim.hip.ext[1] - LIM.hip.ext[1]), HIP_ENDS[1] + lim.hip.flex[1] - LIM.hip.flex[1]], hook };
+  return { lim, lithe, tilt: all(FOOT_TILT, 'ankle'), ends: [HIP_ENDS[0] - (lim.hip.ext[1] - LIM.hip.ext[1]), HIP_ENDS[1] + lim.hip.flex[1] - LIM.hip.flex[1]], hook, toes: pair(TOES_OUT, 'hip') }; // (toes: most of that turn comes from the hip, so they go along with it [assumption])
 }
 const TABLES = new WeakMap(); // the table of a body: the same object as long as the body is the same one
 export function jointsFor(body) { if (!body?.limber) return STANDARD; let q = TABLES.get(body); if (!q) TABLES.set(body, q = jointsOf(body.limber)); return q; }
@@ -216,6 +220,9 @@ export function bounds(part, a, J = STANDARD) { // J = the table of the body (jo
     rot: { x: Math.abs(a.rot), hi: [nm + '.twist', R.rot] },
   };
 }
+// The arm behind the body: degrees past the end, without folding back, and the joint itself behind the plane of the shoulder blade (explanation, sources, the same numbers: kernel/angles.ts)
+const JOINT_TOO = true, BLADE = 31.5, JOINT_END = 52, whole = (b, across) => Same.asin(b > 0 && across > 0 ? Math.min(1, Math.sqrt(b * b + across * across)) : Math.max(-1, Math.min(1, b))) * D;
+export const behindOver = (a, end) => { const b = Same.sin(a.behind / D), c = Same.sin(a.cross / D), f = Same.cos(BLADE / D), s = Same.sin(BLADE / D), own = whole(b, c) - end; return JOINT_TOO ? Math.max(own, whole(b * f - c * s, c * f + b * s) - JOINT_END) : own; };
 // How many degrees a limb pose lies beyond the EXTREME range (largest excess over the joints in `a`; angles
 // that are missing do not count). > TOL = "impossible" (violations level 2). Independent of flexibility: the
 // extreme limit is the most a human can do.

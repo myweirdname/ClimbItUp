@@ -113,6 +113,7 @@ function bandBlocks(name, pts2, toWorld, back, e0, e1, inwardOf) {
 export function hallBlocks(secs, volFaces, volPanels, height) {
   const blocks = [];
   for (const s of secs) {
+    const n0 = blocks.length;
     if (s.profilePts) {
       // profile in (z, y); inward normal of segment A → B: (−dy, dz)/len (the climber is at +z / below a roof)
       const inward = (A, B) => { const dz = B[0] - A[0], dy = B[1] - A[1], l = Same.hypot(dz, dy); return [-dy / l, dz / l]; };
@@ -124,6 +125,7 @@ export function hallBlocks(secs, volFaces, volPanels, height) {
       const toWorld = ([x, z], y) => new THREE.Vector3(x, y, z);
       blocks.push(...bandBlocks(s.id, s.topPts, toWorld, [0, -1], 0, height, inward));
     }
+    if (s.later) for (const B of blocks.slice(n0)) B.later = true; // (behind the passage: situation.js wallKey)
   }
   for (const [id, faces] of Object.entries(volFaces)) {
     const P = volPanels[id];
