@@ -74,7 +74,7 @@ const DO = {
 export const doTask = (move, t) => { if (!t.slack) return DO[t.do](move, t); setSlack(t.slack); try { return DO[t.do](move, t); } finally { setSlack(0); } };
 // The check below divided over the workers: every frame (with the fine ones before it) is looked at by one of them, the time follows here, then the frames as they are drawn in between
 const cutOf = (n, part, of) => [Math.floor(n * part / of), Math.floor(n * (part + 1) / of)];
-const slim = ({ phase, u, v, w, leg, P }) => ({ phase, u, v, w, leg, P: { X: P.X, pelvis: P.pelvis, skull: P.skull, ang: P.ang, turn: P.turn } }); // (what `timed` and pathPlanner.js read)
+const slim = ({ phase, u, v, w, leg, lean, P }) => ({ phase, u, v, w, leg, lean, P: { X: P.X, pelvis: P.pelvis, skull: P.skull, ang: P.ang, turn: P.turn } }); // (what `timed` and pathPlanner.js read)
 function judged(move, E) { let wrong = 0, worst = 0, at = '', weak = 0; for (const f of E) { let bad = !Number.isFinite(f.cost), lag = f.phase === 1 && (move.how === 'hold' || touches(move, f.u)) ? f.P.lag || 0 : 0; if (lag > 1e-4) { bad = true; if (lag > worst) { worst = lag; at = 'limb behind'; } } for (const [k, q] of f.limits) { if (!(q <= tolOf(k))) bad = true; if (q > worst) { worst = q; at = k; } } if (bad) wrong++; if (f.tooWeak?.length) weak++; } return { wrong, worst, at, weak }; }
 export async function checkAll(move, C, run) {
   const of = Math.max(1, run.workers || 1), r = await run(Array.from({ length: of }, (_, part) => ({ do: 'frames', C, part, of }))), E = timed(Object.assign(r.flatMap((q) => q.E), { uneven: true }), move.room), n = E.length;

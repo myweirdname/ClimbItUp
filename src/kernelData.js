@@ -69,16 +69,23 @@ let problemNow = null, holdsNow = null;
 const NOWHERE = [0, 0, 0], ANY = [NaN, NaN], put3 = (F, q, p) => { F[q] = p[0]; F[q + 1] = p[1]; F[q + 2] = p[2]; };
 function limbRow(F, q, c) { const nudge = c.nudge || ANY; F[q] = 1; F[q + 1] = c.loose ? 1 : 0; F[q + 2] = c.free ?? NaN; F[q + 3] = c.room ?? NaN; F[q + 4] = c.lean ?? NaN; F[q + 5] = nudge[0]; F[q + 6] = nudge[1]; F[q + 7] = c.spare || 0; F[q + 23] = c.sole ? c.sole.way : NaN; if (c.sole) c.sole.on.forEach((h, i) => limbRow(F, at(K.SOLE_ON) + 32 * i, h)); put3(F, q + 8, c.p); put3(F, q + 11, c.side); put3(F, q + 14, c.up); put3(F, q + 17, c.out); put3(F, q + 20, c.wrist || NOWHERE); }
 export const useSpot = (c) => limbRow(view(), at(K.SPOT), c); // a hold that is no hold of the situation
+// A path goes from one situation to the next and back many times: from the second time on its numbers are kept as they lie in the kernel (`laid`), with the two holds of a foot in the air
+const LAID = 224, SOLES = 64;
 // situation S (stanceCost.js makeProblem), shape = the wall with its crash pad
 export function useProblem(ctx) {
   const { S, shape, scale, leanAt, neck, hooked, role } = ctx; useBody(ctx.forBody); const { w, floor } = placed(shape), F = view(), o = at(K.PB); F[o + L.WALL] = w; F[o + L.FLOOR] = floor; if (problemNow === ctx) return; const m = at(K.MEMO); if (problemNow) (problemNow.memo ||= new Float64Array(64)).set(F.subarray(m, m + 64)); if (ctx.memo) F.set(ctx.memo, m); else F.fill(0, m, m + 64); problemNow = ctx; // (memo: what was found last for this situation, kernel/pose.ts)
-  const put = (i, list) => F.set(list, o + i), G = S.frame, O = S.obstacles || [];
+  const O = S.obstacles || []; if (ctx.laid) { F.set(ctx.laid, o); if (ctx.soles) F.set(ctx.soles, at(K.SOLE_ON)); F[o + L.WALL] = w; F[o + L.FLOOR] = floor; useHolds(F, O); return; }
+  const put = (i, list) => F.set(list, o + i), G = S.frame;
   F[o + L.N_] = scale.length; F[o + L.LEANAT] = leanAt; F[o + L.HASNECKCOST] = neck ? 1 : 0; put(L.LOOK, S.look ? [1, ...S.look] : [0]); put(L.LOOKTO, S.lookTo ? [1, ...S.lookTo[0], S.lookTo[1]] : [0, 0, 0, 0, 0]); put(L.HOOKED, ['lh', 'rh'].map((n) => (hooked.includes(n) ? 1 : 0))); put(L.DUOS, ['h', 'f'].map((k) => ((S.duo || '').includes(k) ? 1 : 0)));
   put(L.FO, [...G.o, ...G.u, ...G.v, ...G.n]); F.fill(0, o + L.SCALE, o + L.SCALE + 24); put(L.SCALE, scale); if (scale.length > 24 || O.length > 4096) throw new Error('kernelData: more than 24 numbers or 4096 holds');
   put(L.STAND, ['lf', 'rf'].flatMap((n) => { const q = S.stand?.[n]; return q ? [1, q.at, q.play] : [0, 0, 0]; })); F[o + L.CARRY] = S.carry ? 1 : 0; put(L.NEXT, role === "A'" ? [LIMBS.indexOf(S.next.n), ...S.next.at] : [-1, 0, 0, 0]); F[o + L.HASDEPTH] = shape.depth ? 1 : 0;
   for (let i = 0; i < 4; i++) { const c = S.limbs[LIMBS[i]], q = o + L.LIMB + 32 * i; if (c) limbRow(F, q, c); else F[q] = 0; }
   F[o + L.BARE] = S.wall ? 1 : 0; F[o + L.LEANV] = S.leanAt ?? 17; put(L.CARRIES, S.carry ? [LIMBS.indexOf(S.carry[0]), LIMBS.indexOf(S.carry[1])] : [-1, -1]); put(L.SLOTS, ['lf', 'rf'].flatMap((n, i) => S.slots?.[n] || [11 + i, 13 + i, 15 + i])); // (places of the numbers of a free leg: legSlots in stancePose.js)
-  if (holdsNow === O) return; holdsNow = O; const q = at(K.OB); O.forEach((h, i) => F.set([...h.p, h.r, LIMBS.reduce((m, n, k) => m | (h.own?.includes(n) ? 1 << k : 0), 0)], q + 6 * i)); F[o + L.NOB] = O.length;
+  F[o + L.NOB] = O.length; useHolds(F, O); if (ctx.met) { ctx.laid = F.slice(o, o + LAID); if (LIMBS.some((n) => S.limbs[n]?.sole)) ctx.soles = F.slice(at(K.SOLE_ON), at(K.SOLE_ON) + SOLES); } ctx.met = true;
+}
+const HELD = new WeakMap(); // list of holds → its numbers in the kernel
+function useHolds(F, O) {
+  if (holdsNow === O) return; holdsNow = O; let q = HELD.get(O); if (!q) { HELD.set(O, q = new Float64Array(6 * O.length)); O.forEach((h, i) => q.set([...h.p, h.r, LIMBS.reduce((m, n, k) => m | (h.own?.includes(n) ? 1 << k : 0), 0)], 6 * i)); } F.set(q, at(K.OB));
 }
 
 // ---- the pose ----

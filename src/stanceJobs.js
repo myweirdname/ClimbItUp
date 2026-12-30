@@ -117,7 +117,7 @@ function remember(run) { // the same run, but a task that was asked before is no
   }, { workers: run.workers });
 }
 const fast = {
-  version: `${COST_VERSION}+fast-10${NET_MARK}`, lead: true,
+  version: `${COST_VERSION}+fast-11${NET_MARK}`, lead: true,
   open: path.open,
   task: (move, t) => (t.do === 'finish' ? Paths.task(move, t) : fastTask(move, t)),
   async plan(job, move, run, note = () => {}) { // (a guess of the net never costs a move: what fails with the guesses is worked out again without them, and that answer counts)

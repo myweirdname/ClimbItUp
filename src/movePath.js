@@ -126,12 +126,15 @@ function inOwn(move, u, P, h) {
   return { deep, part, i, an, tip, room };
 }
 // → Map(name → excess, ≤ 0 = fine; m)
+const BALLS = new WeakMap(), ballsOf = (list) => { let b = BALLS.get(list); if (!b) BALLS.set(list, b = list.map((h) => cone(h.p, h.p, [h.r, h.r]))); return b; }; // the holds as balls
 export function extraLimits(move, phase, P, u) {
   const out = new Map(), L = move.limb; if (phase !== 1) return out;
   const part = L[1] === 'f' ? cone(P.an[L], P.toe[L], FOOT_R) : cone(P.wr[L], P.grip[L], [HAND_R, HAND_R]);
-  for (const [i, h] of move.airObstacles.entries()) {
-    if (h.own.includes(L)) { if (u <= 0 || u >= 1) continue; /* (it is on the hold there: 'limb on its hold') */ const x = inOwn(move, u, P, h); if (x) out.set(`${L} against hold ${i}`, x.deep); continue; }
-    const deep = depthOf(part, cone(h.p, h.p, [h.r, h.r])); if (deep >= -0.3) out.set(`${L} against hold ${i}`, deep - HOLD_HIT);
+  const list = move.airObstacles, balls = ballsOf(list), reach = Math.sqrt(Same.sq(part[3] - part[0]) + Same.sq(part[4] - part[1]) + Same.sq(part[5] - part[2])) + Math.max(part[6], part[7]) + 0.301; // (a hold further from the first end than this and its radius cannot come above −0.3)
+  for (let i = 0; i < list.length; i++) {
+    const h = list[i]; if (h.own.includes(L)) { if (u <= 0 || u >= 1) continue; /* (it is on the hold there: 'limb on its hold') */ const x = inOwn(move, u, P, h); if (x) out.set(`${L} against hold ${i}`, x.deep); continue; }
+    if (Same.sq(h.p[0] - part[0]) + Same.sq(h.p[1] - part[1]) + Same.sq(h.p[2] - part[2]) > Same.sq(reach + h.r)) continue;
+    const deep = depthOf(part, balls[i]); if (deep >= -0.3) out.set(`${L} against hold ${i}`, deep - HOLD_HIT);
   }
   return out;
 }
@@ -152,7 +155,7 @@ export function evalFrame(move, phase, u, v, { open = false, light = false, elas
   w[0] = e.P.xy[0]; w[1] = e.P.xy[1];
   if (phase === 1 && touches(move, u)) more.set('limb on its hold', 100 * e.P.lag - 1e-3); // letting go and grabbing happen on the holds
   sameBody(move, phase, u, e.P, more);
-  return { ...withLimits(e, more, open), w, leg: move.how !== 'hold', lean: move.lean };
+  withLimits(e, more, open); e.w = w; e.leg = move.how !== 'hold'; e.lean = move.lean; return e;
 }
 // Slopes of extraLimits and of 'limb on its hold' → [[name, slopes per typical step]] (J, K = of slopesOf in poseSlopes.js)
 export function extraSlopes(move, P, J, limits, least, u) {
@@ -164,16 +167,17 @@ export function extraSlopes(move, P, J, limits, least, u) {
       const q = inOwn(move, u, P, h), o = move.own[q.i], e = 1e-6, room = q.room?.[q.part] || 0, turns = L === 'lf' ? [13, 15] : [14, 16], step = (A, p, j) => [p[0] + e * A[j], p[1] + e * A[K + j], p[2] + e * A[2 * K + j]], at = (an, tip) => deepIn([limbParts(move, u, an, tip)[q.part]], o.hold)[0], d0 = at(q.an, q.tip), g = new Float64Array(K);
       for (let j = 0; j < K; j++) { const an = step(J.end[L], q.an, j), tip = step(J.tip[L], q.tip, j); g[j] = (at(an, tip) - d0) / e; if (room > 0 && (!foot || turns.includes(j))) { const v = P.v.slice(); v[j] += e; g[j] -= (roomIn(move, o, q.i, u, v, an, tip)[q.part] - room) / e; } }
       out.push([name, per(g)]); continue; }
-    const ball = cone(h.p, h.p, [h.r, h.r]); deepest(part.c, ball); const g = depthSlope(part, { c: ball, a: null, b: null }, DEEP[1], DEEP[2]);
+    const ball = ballsOf(move.airObstacles)[i]; deepest(part.c, ball); const g = depthSlope(part, { c: ball, a: null, b: null }, DEEP[1], DEEP[2]);
     out.push([name, per(g)]);
   }
   const x = limits.get('limb on its hold'); if (x > least) { let g = J.lag[L]; if (g) g = g.slice(); else { g = new Float64Array(K); const a = foot ? P.hip[L] : P.sh[L], b = foot ? P.an[L] : P.wr[L], d = norm(sub(b, a)); addAlong(g, J.end[L], d); addAlong(g, J.root[L], d, -1); } out.push(['limb on its hold', per(g)]); }
   return out;
 }
+// (in place: every evaluation makes an answer and a list of its own)
 export function withLimits(e, more, open) {
   if (!e.limits) return e; // (given up early: certainly above the bound)
   let bad = 0; for (const x of more.values()) if (x > 0) bad += x;
-  return { ...e, limits: new Map([...e.limits, ...more]), ok: e.ok && !bad, can: e.can && !bad, cost: bad && !open ? (e.cost >= LIMIT ? e.cost : LIMIT) + LIMIT * bad : e.cost };
+  for (const [k, x] of more) e.limits.set(k, x); e.ok = e.ok && !bad; e.can = e.can && !bad; if (bad && !open) e.cost = (e.cost >= LIMIT ? e.cost : LIMIT) + LIMIT * bad; return e;
 }
 // The search problem of one of the stances: 'A' rest on the old holds, 'R' letting go (the limb still on its old hold, carries nothing), 'G' just grabbed (on its new hold,
 // carries nothing yet), 'B' rest on the new holds. R and G lie on a border between two phases: allowed on both sides of it.

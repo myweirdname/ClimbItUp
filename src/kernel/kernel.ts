@@ -3,6 +3,7 @@ export { solve, second } from "./poseForces";
 export { ON, wallsClear, wallRoom, wallAdd, wallDist, wallNormal, wallSeg, wallDepth, wallDeepest } from "./wall";
 export { CB, BD, BSHAPE, BHULL, BSKIN, BLINK, BPOINT, BFRONT, PB, OB, PS } from "./data";
 export { limits, LIM_ID, LIM_X, BAD } from "./limits";
+export { discs, DISCS, DISC_AT } from "./reach";
 export { slopesA, slopesB, WANT, HOLDS, LIST, LROW, JM, UOUT, QOUT, GOUT, FLOUT } from "./slopes";
 export { pose, turnLimb, torsoOnly, footSpot, fillAims, angles, forgetPose, SPOT, SOLE_ON, DIRS, MEMO } from "./pose";
 export { loads, evaluate, others, relaxed, given, silder, passive, neckOnly, looser, CF, WAY, RES, RA, RB, M0, M1, TT, F0, U, PM, SHARES } from "./forces"; import { COM } from "./pose"; export { SEG_M, SEG_C } from "./pose"; export const COM_AT = changetype<usize>(COM);
