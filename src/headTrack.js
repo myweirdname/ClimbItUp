@@ -21,7 +21,7 @@ export function slowTrack(t, x, L) { // x: one number per time → at most L per
   for (let i = n - 2; i >= 0; i--) { const d = l * (t[i + 1] - t[i]); low[i] = Math.min(low[i], low[i + 1] + d); high[i] = Math.max(high[i], high[i + 1] - d); }
   return x.map((_, i) => { const a = l * t[i], b = l * (T - t[i]); return Math.max(x[0] - a, x[n - 1] - b, Math.min(x[0] + a, x[n - 1] + b, (low[i] + high[i]) / 2)); });
 }
-function rounded(t, rows) { // smoothed at a fixed step, then back at the times of the frames
+export function rounded(t, rows) { // smoothed at a fixed step, then back at the times of the frames
   const T = t.at(-1), n = Math.max(8, Math.round(T * HZ)), dt = T / n, even = Array.from({ length: n + 1 }, (_, i) => i * dt);
   const at = (list, time, s) => { let i = 1; return s.map((x) => { while (i < list.length - 1 && time[i] < x) i++; const k = time[i] > time[i - 1] ? Math.max(0, Math.min(1, (x - time[i - 1]) / (time[i] - time[i - 1]))) : 1; return list[i - 1].map((y, j) => y + (list[i][j] - y) * k); }); };
   const out = at(smoothRows(at(rows, t, even), dt, SIGMA), even, t); out[0] = rows[0].slice(); out[out.length - 1] = rows.at(-1).slice(); return out;

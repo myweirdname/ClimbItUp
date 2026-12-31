@@ -40,6 +40,13 @@ export function handParts(wr, grip, side, s) { // s = −1 left, 1 right (its th
   const up = g.map((x, i) => (x * GRIP[0] + q[i] * GRIP[1]) / l), out = q.map((x, i) => (x * GRIP[0] - g[i] * GRIP[1]) / l), at = ([x, y, z]) => wr.map((w, i) => w - side[i] * s * x + up[i] * y + out[i] * z);
   return HAND.map(([a, b]) => cone(at(a), at(b), [a[3], b[3]]));
 }
+// The way in which the open hand on a hold comes clear of it soonest, from the two shapes: → a direction (length 1), or null (no way within 20 cm). Down, up, out of the wall and aside, in steps of a quarter
+export function freeWay(c, hold, left) {
+  const parts = handParts(c.wrist, c.p, c.side, left ? -1 : 1); let best = 0.2, way = null;
+  for (let a = -4; a <= 4; a++) for (let b = 0; b <= 4; b++) for (let e = -4; e <= 4; e++) { if (!a && !b && !e) continue; const d = unit([0, 1, 2].map((j) => a * c.up[j] + b * c.out[j] + e * c.side[j]));
+    for (let t = 0; t < best; t += 0.002) if (deepIn(parts.map((p) => shift(p, d[0] * t, d[1] * t, d[2] * t)), hold).every((x) => x <= 0)) { best = t; way = d; break; } }
+  return way;
+}
 export const deepIn = (parts, hold) => parts.map((p) => { let d = -Infinity; for (const h of hold) d = Math.max(d, depthOf(p, h)); return d; });
 // THE WAY ROUND IT. The fixed way of a hand or foot from hold to hold is a straight line with a small arc: to a higher hold it comes from below, through the hold. A climber brings the foot past the front of the hold and sets it
 // down from above, and brings the fingers past the front and over the edge. So the way gets an extra swing near a hold: out of the wall, up and to a side along the hold, the smallest one with which the shoe or the open hand stays clear of

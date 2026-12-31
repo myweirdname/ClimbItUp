@@ -96,7 +96,7 @@ for (const [key, label] of WALLS) wallSel.add(new Option(label, key, false, key 
 wallSel.onchange = () => { params.set('wall', wallSel.value); params.delete('problem'); location.search = params.toString(); };
 
 // Test hall: problem choice (per section) + play beta
-const probSel = document.getElementById('problem');
+const probSel = document.getElementById('problem'), waySel = document.getElementById('way');
 document.getElementById('problemPick').style.display = isHall ? '' : 'none';
 document.getElementById('hallRow').style.display = isHall ? '' : 'none';
 if (isHall) {
@@ -116,10 +116,11 @@ if (isHall) {
     showRoute();
     probSel.blur(); // (else the next key goes to the list)
   };
+  waySel.onchange = () => { waySel.blur(); playBeta(); };
   document.getElementById('betaBtn').addEventListener('click', () => playBeta());
 }
 // do not send Q/E/A/D to the game while a select is open
-for (const el of [wallSel, probSel]) el.addEventListener('keydown', (e) => e.stopPropagation());
+for (const el of [wallSel, probSel, waySel]) el.addEventListener('keydown', (e) => e.stopPropagation());
 const dot = (color) => `<i style="background:#${color.toString(16).padStart(6, '0')}"></i>`;
 // What is said about clicking on holds, on both walls
 const HOW = 'Choose a hand or foot to see what it can reach: bright = yes, faint = maybe, dark = no. She needs a moment to work out a move, now and then minutes; ✕ Stop cancels.';
@@ -132,6 +133,9 @@ function hallLegend() {
   const p = wall.problem;
   document.getElementById('legend').innerHTML = wall.problems.filter((q) => q.sectionId === p.sectionId)
     .map((q) => `<span>${dot(q.colorId)}${q === p ? '<b>' + q.displayName + '</b>' : q.displayName}</span>`).join('');
+  // more than one way up: the player picks which one "show me" plays
+  waySel.replaceChildren(...p.ways.map((w, i) => new Option(w.name, i)));
+  waySel.style.display = p.ways.length > 1 ? '' : 'none';
   document.getElementById('shapes').textContent = `${p.displayName}: ${p.goalText}. Each colour is one route (grey = extra hold), but you may use any hold. ${HOW} ▶ show me plays one way up.`;
 }
 if (isHall) hallLegend();
@@ -203,8 +207,9 @@ let time = 0, best = 0;
 let auto = null, topShown = false, topMsgTimer = 0;
 function playBeta() {
   restart();
-  auto = { beta: wall.betaFor(), i: 0, t: 1.0 };
-  toast(`Beta: ${auto.beta.length} moves`);
+  const ways = wall.waysFor(), way = ways[waySel.value] ?? ways[0];
+  auto = { beta: way.moves, i: 0, t: 1.0 };
+  toast(`${ways.length > 1 ? way.name : 'Beta'}: ${auto.beta.length} moves`);
 }
 // camera on the chosen problem (fixed view per section)
 function aimCamera() {

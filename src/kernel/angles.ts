@@ -47,7 +47,7 @@ function legTerms(a: usize, out: usize): bool {
   legBounds(q, 1); const h1 = g(HI, 1), l1 = g(LO, 1), h2 = g(HI, 2), l2 = g(LO, 2); legBounds(q, 0);
   s(out, 22, T.twist(g(q, 4), k));
   s(out, 23, over(T.hipM - wh, strong(T.HF), strong(T.HE))); s(out, 24, over(T.kneeM - wk, strong(T.KNF), strong(T.KNE))); s(out, 25, over(T.ankleM - wa - shareOf(-d, ANKLE + 4) * strong(T.APL), strong(T.APL), strong(T.ADO)));
-  s(out, 26, over(-share(g(q, 1), g(HI, 1), h1) * strong(T.HAB) + share(-g(q, 1), g(LO, 1), l1) * strong(T.HAD), strong(T.HAB), strong(T.HAD))); s(out, 27, over(-share(g(q, 2), g(HI, 2), h2) * strong(T.HIR) + share(-g(q, 2), g(LO, 2), l2) * strong(T.HER), strong(T.HIR), strong(T.HER)));
+  s(out, 26, over(-T.early(g(q, 1), h1) * strong(T.HAB) + T.early(-g(q, 1), l1) * strong(T.HAD), strong(T.HAB), strong(T.HAD))); s(out, 27, over(-T.early(g(q, 2), h2) * strong(T.HIR) + T.early(-g(q, 2), l2) * strong(T.HER), strong(T.HIR), strong(T.HER)));
   const kk = Math.min(1, k / 90); s(out, 28, share(g(q, 4), cb(KNEE + 2) * kk + cb(ANKLE + 6), cb(KNEE + 3) * kk + cb(ANKLE + 7))); s(out, 29, share(-g(q, 4), cb(KNEE + 4) * kk + cb(YAW_OUT), cb(KNEE + 5) * kk + cb(YAW_OUT + 1)));
   s(out, 30, shareOf(g(a, 6), TILT)); s(out, 31, shareOf(-g(a, 6), TILT + 2)); return broken;
 }
@@ -69,7 +69,7 @@ function armTerms(a: usize, out: usize): bool { // [behind, elev, cross, rot, ef
   if (broken) armHeld(q);
   s(out, 12, T.elbowFlexCurve(g(q, 4))); s(out, 13, T.elbowExtCurve(g(q, 4)));
   const sh = shoulderShare(out0), w = shoulderTurn(g(a, 0), g(a, 1), g(a, 2), g(a, 3)); s(out, 14, sh * w);
-  s(out, 15, sh * (1 - w * w)); s(out, 16, 0); s(out, 17, T.elbowShare(g(q, 4))); s(out, 18, shareOf(g(q, 5), FOREARM)); s(out, 19, shareOf(-g(q, 5), FOREARM + 2)); s(out, 20, shareOf(g(q, 6), WRIST)); s(out, 21, shareOf(-g(q, 6), WRIST + 2)); s(out, 22, shareOf(g(q, 7), WRIST + 4)); s(out, 23, shareOf(-g(q, 7), WRIST + 6));
+  s(out, 15, sh * (1 - w * w)); s(out, 16, 0); s(out, 17, T.elbowShare(g(q, 4))); s(out, 18, T.earlyOf(g(q, 5), FOREARM)); s(out, 19, T.earlyOf(-g(q, 5), FOREARM + 2)); s(out, 20, T.earlyOf(g(q, 6), WRIST)); s(out, 21, T.earlyOf(-g(q, 6), WRIST + 2)); s(out, 22, T.earlyOf(g(q, 7), WRIST + 4)); s(out, 23, T.earlyOf(-g(q, 7), WRIST + 6));
   return broken;
 }
 @inline export function twistEnd(flex: f64): f64 { return cb(SPINE + 7) * (1 - cb(HOLLOW) * Math.min(1, Math.max(0, -flex) / cb(SPINE + 3))); }

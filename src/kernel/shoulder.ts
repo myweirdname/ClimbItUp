@@ -1,5 +1,5 @@
 // The shoulder as one measured whole: degrees outside what half of the people reach (explanation: ../shoulder.js, the same numbers; source and measure: tools/shoulderField.js)
-import { sin, cos } from "./mem"; import { D } from "./data"; import { share, upTo } from "./tissue";
+import { sin, cos } from "./mem"; import { D } from "./data"; import { early, upTo } from "./tissue";
 const HALF = 22, N = 45, TURNS = 36, STEP = 0.1; export const SHOULDER_FIELD = memory.data(45 * 45 * 36); // filled by the page (kernelData.js)
 export const REACH = 20.0;
 const WA = memory.data(8 * 4), WB = memory.data(8 * 4), WC = memory.data(8 * 4);
@@ -14,7 +14,7 @@ export function shoulderOut(behind: f64, elev: f64, cross: f64, rot: f64): f64 {
   return sum;
 }
 // How far on the way from norm (0) to the end (1), as every other end of a range in the cost: stops growing at the end, there is the limit
-@inline export function shoulderShare(out: f64): f64 { return share(upTo(out, REACH), 0, REACH); }
+@inline export function shoulderShare(out: f64): f64 { return early(upTo(out, REACH) + 46, REACH + 46); }
 // How much of that is the turn about the arm itself: 1 = outward, -1 = inward, 0 = the direction of the arm is the end. That part loads the muscles that turn the arm, the rest is only an end of the range
 const H = 0.05;
 export function shoulderTurn(behind: f64, elev: f64, cross: f64, rot: f64): f64 { return Math.max(-1, Math.min(1, (shoulderOut(behind, elev, cross, rot + H) - shoulderOut(behind, elev, cross, rot - H)) / (2 * H))); }

@@ -12,7 +12,7 @@
 //   ok = there is an allowed stance in balance · can = within the strength of every joint too (stanceCost.js) · possible = some stance that was found can ·
 //   near = the different stances within 10 %, cheapest (= v) first: whoever knows the previous stance chooses the smallest movement among them
 // 'first': job as 'stance' → { ok, v, cost, can, blocked, tooWeak, evals }: a stance to START a problem from. The same search with fewer islands (FIRST), nothing to compare it with
-// 'fast': job = { kind, limb, before, after, A, passive } → { ok, why, blocked, C, spans, more, S: { A, R, G, B }, frames, time, … }: a whole move from the stance A she is in (fastMove.js).
+// 'fast': job = { kind, limb, before, after, A, passive } → { ok, why, blocked, C, spans, more, S: { A, R, G, B }, frames, time, … }: a whole move from the stance A she is in (fastMove.js). job.seed: other random starts (tests; the game leaves it out = 1).
 //   lead: its plan computes much itself, so it runs in a worker of its own (planWorker.js)
 // 'path': job = { kind, limb, before, after, A, R, G, B, passive } → what pathPlanner.js gives. before / after = situations R and G of moveSituations (situation.js)
 import * as Same from './sameMath.js';
@@ -104,11 +104,11 @@ const first = {
   },
 };
 async function fastOnce(job, move, run, note, hints) {
-  const r = await fastMove(move, Array.from(job.A), run, { log: (stage) => note({ stage }), hints }), { level, mark } = r; if (!r.ok) return { ok: false, why: r.why, blocked: [...new Set((r.blocked || []).flatMap(([, list]) => list || []))], level, mark };
+  const r = await fastMove(move, Array.from(job.A), run, { seed: job.seed ?? 1, log: (stage) => note({ stage }), hints }), { level, mark } = r; if (!r.ok) return { ok: false, why: r.why, blocked: [...new Set((r.blocked || []).flatMap(([, list]) => list || []))], level, mark };
   const { C, spans, S, J, canB, costB, bestB, weak, seconds, aim } = r, looks = aim ? Object.assign((l) => run(l.map((q) => ({ ...q, aim }))), { workers: run.workers }) : run, t = await Paths.finish(aim ? aimed(move, aim) : move, { C, spans }, looks, { seen: r.seen, jump: true });
   return { ok: !t.wrong, why: t.wrong ? 'path' : null, C, spans, more: t.more, S, J, frames: Paths.FRAMES, time: t.time, wrong: t.wrong, worst: t.worst, jump: t.jump, jumpAt: t.jumpAt, level, mark, canB, costB, bestB, weak, seconds, ...(aim ? { aim } : {}) };
 }
-const ONCE = new Set(['down', 'jump', 'start', 'warm', 'sided', 'crosses', 'guess', 'more', 'full']); // (the large tasks; the answer of a task only depends on the task)
+const ONCE = new Set(['down', 'jump', 'start', 'warm', 'hop', 'sided', 'crosses', 'guess', 'more', 'full']); // (the large tasks; the answer of a task only depends on the task)
 function remember(run) { // the same run, but a task that was asked before is not computed again
   const known = new Map(), key = (t) => (ONCE.has(t.do) ? JSON.stringify(t.do === 'guess' && !t.noise ? { ...t, k: 0 } : t) : null); // (k of a first guess only seeds its noise)
   return Object.assign(async (list) => {
@@ -117,7 +117,7 @@ function remember(run) { // the same run, but a task that was asked before is no
   }, { workers: run.workers });
 }
 const fast = {
-  version: `${COST_VERSION}+fast-12${NET_MARK}`, lead: true,
+  version: `${COST_VERSION}+fast-16${NET_MARK}`, lead: true,
   open: path.open,
   task: (move, t) => (t.do === 'finish' ? Paths.task(t.aim ? aimed(move, t.aim) : move, t) : fastTask(move, t)),
   async plan(job, move, run, note = () => {}) { // (a guess of the net never costs a move: what fails with the guesses is worked out again without them, and that answer counts)

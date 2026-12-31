@@ -5,6 +5,9 @@ export const HF = 0, HE = 1, HAB = 2, HAD = 3, HIR = 4, HER = 5, KNF = 6, KNE = 
 @inline export function strong(i: i32): f64 { return g(BD, STRONG + i); }
 @inline export function c01(t: f64): f64 { return Math.min(1, Math.max(0, t)); }
 @inline export function share(x: f64, p0: f64, p1: f64): f64 { return cb(AT_NORM) * pow(cb(AT_RATIO), (x - p0) / Math.max(1, p1 - p0)); } // genericShare
+// DISCOMFORT STARTS EARLY: 0 in the middle of the range, straight up to the old share at the end; squared in the cost it is a parabola (Cruse et al. 1990: per joint, hardly dependent on the others; joints add up, Rossetti et al. 1994)
+@inline export function early(x: f64, p1: f64): f64 { return x <= 0 ? 0 : cb(AT_NORM) * cb(AT_RATIO) * x / Math.max(1, p1); }
+@inline export function earlyOf(x: f64, i: i32): f64 { return early(x, cb(i + 1)); }
 @inline export function shareOf(x: f64, i: i32): f64 { return share(x, cb(i), cb(i + 1)); } // of the range at place i of the constants
 @inline function e12(x: f64): f64 { return exp(Math.min(12, x)); }
 const ROUND = 2.0; @inline export function upTo(x: f64, end: f64): f64 { const q = x - end + ROUND; return x <= end - ROUND ? x : x >= end + ROUND ? end : x - q * q / (4 * ROUND); }
@@ -41,5 +44,5 @@ export function elbowExtCurve(deg: f64): f64 { return plainElbow(CUBIC + 8, deg)
 @inline function ramp(x: f64): f64 { return x <= -2 ? 0 : x >= 2 ? x : (x + 2) * (x + 2) / 8; }
 export function backFactor(flex: f64): f64 { const slope = (cb(BACKS) - cb(BACKS + 1)) / cb(BACKS + 2), upright = cb(BACKS + 1) + slope * cb(BACKS + 3); return 1 - slope / upright * (ramp(-flex) - ramp(-flex - cb(BACKS + 3))); }
 // the back within the measured range (d: 0 flex, 1 ext, 2 lat, 3 rot), and what costs beyond it
-@inline export function backWithin(d: i32, x: f64): f64 { return trunkMoment(d, upTo(x, trunkEnd(d))); }
-@inline export function backBeyond(d: i32, x: f64): f64 { return d === 1 ? (shareOf(x, SPINE + 2) - shareOf(upTo(x, trunkEnd(1)), SPINE + 2)) * strong(TEX) : trunkMoment(d, x) - backWithin(d, x); }
+@inline export function backWithin(d: i32, x: f64): f64 { return 0; }
+@inline export function backBeyond(d: i32, x: f64): f64 { return trunkMoment(d, x) - backWithin(d, x) + earlyOf(x, SPINE + 2 * d) * strong(d === 0 ? TFL : d === 1 ? TEX : d === 2 ? TLA : TRO); }

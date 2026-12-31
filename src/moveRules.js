@@ -265,7 +265,7 @@ export class MoveRules {
 
   // FREE CLIMBING: the whole answer in one go from the stance she is in (rest = its numbers), by the fast search (fastMove.js, kind 'fast' in stanceJobs.js). Same order as judge(): as it is, and
   // when no stance is found, with a foot off first. Not remembered by holds: it depends on the stance too. onProgress({ drop, key })
-  fast(on, limb, hold, { prio = 0, rest, onProgress = null } = {}) {
+  fast(on, limb, hold, { prio = 0, rest, seed, onProgress = null } = {}) {
     on = { ...on }; const sense = senseCheck(on, limb, hold), opts = { frame: this.frame, floor: this.floor };
     if (sense) return { promise: Promise.resolve(no('sense', sense)), cancel() {} };
     if (isHand(limb) && (hold == null || on[limb] == null)) return { promise: Promise.resolve(no('path', TEXT.path, { unsupported: true })), cancel() {} };
@@ -275,13 +275,13 @@ export class MoveRules {
         if (this.#long(on, limb, hold, drop)) continue;
         const steps = []; let now = on, A = rest, bad = null;
         for (const [n, to] of [...(drop ? [[drop, null]] : []), [limb, hold]]) {
-          const after = { ...now, [n]: to }, s = { limb: n, from: now[n], to, on: after, ...pathSituations(this.body, this.grips, now, { n, hold: to }, opts) }, job = { kind: 'fast', limb: n, before: s.before, after: s.after, A, passive: this.passive };
+          const after = { ...now, [n]: to }, s = { limb: n, from: now[n], to, on: after, ...pathSituations(this.body, this.grips, now, { n, hold: to }, opts) }, job = { kind: 'fast', limb: n, before: s.before, after: s.after, A, passive: this.passive, ...(seed > 1 ? { seed } : {}) };
           const { key } = this.#hold(run, job, prio); onProgress?.({ drop, key }); const a = await this.service.request(job, prio);
           if (!a || run.cancelled) return CANCELLED; if (!a.ok) { bad = a; break; }
           steps.push({ ...s, v: a.S, path: a }); now = after; A = a.S.B;
         }
         if (!bad) return { ...yes(drop, now), steps };
-        failed ||= bad; if (bad.why === 'path') break; // (it could be held: as judge() and path())
+        failed ||= bad; if (bad.why === 'path' && !drop) break; // (it could be held as it is: as judge() and path(). With one foot off it is still worth trying the other one [measured, over40-2 lh:h: no way with the left foot off, a good one with the right foot off])
       }
       return !failed ? no('length', TEXT.length) : failed.why === 'path' ? no('path', TEXT.path) : no('stance', reasonText(failed), { blocked: failed.blocked });
     });

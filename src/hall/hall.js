@@ -3,13 +3,14 @@ import * as THREE from 'three';
 import { holdGeometry } from '../holdShapes.js';
 import { HOLD_TYPES } from '../holds.js';
 import { HALL_DEF } from './layout.js';
+import { WAYS } from './ways.js';
 import { panelHoldFrame } from '../frame.js';
 import { hallBlocks, unionShape } from './hallShape.js';
 
 /*
  * Building the test hall from the data of layout.js: panels, volumes, holds (in the frame of their panel), crash pads,
  * signs. Returns a "wall" object with the same shape as fixedWall.js: { holds, top, startFor, … } + the hall things
- * (problems, setProblem, sections, betaFor).
+ * (problems, setProblem, sections, betaFor, waysFor).
  *
  * Step a2: the hall also has its SHAPE for the body (`hall.shape`, hallShape.js: union of convex blocks built from the same
  * data as the meshes); main.js switches to it with wall.use(hall.shape) (wallShape.js). Holds have their
@@ -220,9 +221,10 @@ function signMesh(text) {
 
 // ---------- Parsing problems ----------
 const LIMB_ORDER = ['lh', 'rh', 'lf', 'rf'];
+const movesOf = (text) => text.trim().split(/\s+/).map((s) => s.split(':'));
 function parseProblem(p) {
   const start = p.start.trim().split(/\s+/);
-  const beta = p.beta.trim().split(/\s+/).map((s) => s.split(':'));
+  const beta = movesOf(p.beta);
   const lastHand = [...beta].reverse().find(([n, g]) => n[1] === 'h' && g !== '-');
   return { start: Object.fromEntries(LIMB_ORDER.map((n, k) => [n, start[k]])), beta, top: p.top || lastHand[1] };
 }
@@ -334,6 +336,7 @@ export function createHall(scene) {
       id: p.id, index: pi, sectionId: sec.id, displayName: p.displayName, goalText: p.goalText, colorId: p.colorId, holds: Object.values(H),
       start: Object.fromEntries(Object.entries(parsed.start).map(([n, k]) => [n, get(k)])),
       beta: parsed.beta.map(([n, k]) => [n, get(k)]),
+      ways: (WAYS[p.id] ?? [['Way 1', p.beta]]).map(([name, moves]) => ({ name, moves: movesOf(moves).map(([n, k]) => [n, get(k)]) })),
       top: get(parsed.top),
     });
   }
@@ -361,6 +364,7 @@ export function createHall(scene) {
     setProblem(id) { cur = problems.find((p) => p.id === id) || cur; return cur; },
     startFor: () => cur.start,
     betaFor: () => cur.beta.map(([n, h]) => [n, h]),
+    waysFor: () => cur.ways, // what "show me" can play (ways.js)
     section: (id) => byId[id],
     // camera for a problem: target = centre of the start holds, position = target + fixed offset per section
     cameraFor(p = cur) {

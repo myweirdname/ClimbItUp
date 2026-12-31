@@ -67,9 +67,9 @@ export function held(): void { // the angles of a limb or back that breaks its l
   const f = g(QA, 36), l = g(QA, 37), r = g(QA, 38), F = cb(M.SPINE + 1), E = cb(M.SPINE + 3), S = cb(M.SPINE + 5), R = cb(M.SPINE + 7); if (spineOn && (f > F || -f > E || Math.abs(l) > S || Math.abs(r) > R)) { s(QA, 36, hold(f, E, F)); s(QA, 37, hold(l, S, S)); s(QA, 38, hold(r, R, R)); } AN = QA;
 }
 @inline function give(row: i32, m: f64, pos: f64, neg: f64): void { if (m != 0 || part !== 0) { const q = PM + <usize>(24 * nPM++); s(q, 0, row); s(q, 1, m); s(q, 2, m < 0 ? pos : neg); } }
-@inline function pair(row: i32, x: f64, hi0: f64, hi1: f64, lo0: f64, lo1: f64, pos: f64, neg: f64): void { give(row, gs == 0 ? 0 : gs * (-share(x, hi0, hi1) * pos + share(-x, lo0, lo1) * neg), pos, neg); }
+@inline function pair(row: i32, x: f64, hi0: f64, hi1: f64, lo0: f64, lo1: f64, pos: f64, neg: f64): void { give(row, gs == 0 ? 0 : gs * (-T.early(x, hi1) * pos + T.early(-x, lo1) * neg), pos, neg); }
 @inline function off(x: f64): void { ends += x * x; s(SHARES, nShare++, x); }
-function back(d: i32, x: f64): f64 { if (d === 1 && (part === 2 || asCost)) return (shareOf(x, M.SPINE + 2) - shareOf(T.upTo(x, T.trunkEnd(1)), M.SPINE + 2)) * strong(T.TEX) + (part === 2 ? 0 : T.trunkMoment(1, T.upTo(x, T.trunkEnd(1)))); if (part === 0) return T.trunkMoment(d, x); const w = T.backWithin(d, x); return part === 1 ? w : T.trunkMoment(d, x) - w; }
+function back(d: i32, x: f64): f64 { return part === 1 ? T.backWithin(d, x) : part === 2 ? T.backBeyond(d, x) : T.backWithin(d, x) + T.backBeyond(d, x); }
 // known: `passive` was asked for the same pose with part = within: its ends of the ranges and its legs are taken over
 export function passive(legs: f64, assumed: f64, which: i32, costs: bool, known: bool): void {
   ls = legs; gs = assumed; part = which; asCost = costs; nPM = 0; if (!known) { nShare = 0; ends = 0; }
@@ -83,7 +83,7 @@ export function passive(legs: f64, assumed: f64, which: i32, costs: bool, known:
   }
   for (let i = 0; i < 2; i++) if (hasAng(i)) {
     const a = an(i), sh = shoulderShare(shoulderOut(g(a, 0), g(a, 1), g(a, 2), g(a, 3))), w = shoulderTurn(g(a, 0), g(a, 1), g(a, 2), g(a, 3)); give(5 + 4 * i, gs == 0 ? 0 : gs * sh * w * (w < 0 ? strong(T.SIR) : strong(T.SER)), strong(T.SIR), strong(T.SER)); if (known) continue; // (the angles count rotation + = outward, the loads + = inward)
-    off(sh * (1 - w * w)); off(0); off(T.elbowShare(g(a, 4))); off(shareOf(g(a, 5), M.FOREARM)); off(shareOf(-g(a, 5), M.FOREARM + 2)); for (let k = 0; k < 2; k++) { off(shareOf(g(a, 6 + k), M.WRIST + 4 * k)); off(shareOf(-g(a, 6 + k), M.WRIST + 4 * k + 2)); }
+    off(sh * (1 - w * w)); off(0); off(T.elbowShare(g(a, 4))); off(T.earlyOf(g(a, 5), M.FOREARM)); off(T.earlyOf(-g(a, 5), M.FOREARM + 2)); for (let k = 0; k < 2; k++) { off(T.earlyOf(g(a, 6 + k), M.WRIST + 4 * k)); off(T.earlyOf(-g(a, 6 + k), M.WRIST + 4 * k + 2)); }
   }
   if (spineOn) { const f = sp(0), l = sp(1), r = sp(2); give(0, ls * (back(1, -f) - back(0, f)), strong(T.TFL), strong(T.TEX)); give(1, ls * (back(2, -l) - back(2, l)), strong(T.TLA), strong(T.TLA)); give(2, ls * (back(3, r) - back(3, -r)), strong(T.TRO), strong(T.TRO)); }
   s(RES, R_NPM, nPM); s(RES, R_NSHARE, nShare); s(RES, R_DISCOMFORT, ends);

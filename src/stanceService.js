@@ -45,7 +45,7 @@ const KEYS = {
   path: (job, wall, version) => ['path', job.limb, situationKey(job.before, { role: 'R', passive: job.passive, wall, version }), hash(situationKey(job.after, { role: 'G', passive: job.passive, wall, version })),
     hash(canon([job.A, job.R, job.G, job.B]))].join('|'),
   first: (job, wall, version) => `first|${situationKey(job.situation, { role: 'rest', passive: job.passive, wall, version })}`,
-  fast: (job, wall, version) => ['fast', job.limb, situationKey(job.before, { role: 'R', passive: job.passive, wall, version }), hash(situationKey(job.after, { role: 'G', passive: job.passive, wall, version })), hash(canon(job.A))].join('|'),
+  fast: (job, wall, version) => ['fast', job.limb, situationKey(job.before, { role: 'R', passive: job.passive, wall, version }), hash(situationKey(job.after, { role: 'G', passive: job.passive, wall, version })), hash(canon(job.A)), ...(job.seed > 1 ? [`seed ${job.seed}`] : [])].join('|'),
 };
 
 export class StanceService {

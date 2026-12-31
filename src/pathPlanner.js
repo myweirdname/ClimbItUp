@@ -11,6 +11,7 @@ import { EASE } from './pathEase.js';
 import { TEMPO } from './pathTempo.js';
 import { suddenStep } from './pathLimits.js';
 import { headTrack, headSpeed } from './headTrack.js';
+import { gazeTurns } from './gaze.js';
 
 export const VERSION = 'sqp-9';
 export const FRAMES = 60; // frames per span with a time (as movePathTest.js and moveSheet.js)
@@ -23,7 +24,7 @@ const PIECES = { ...EASE, ...TEMPO,
   fine: (move, { path, part }) => fineFrames(move, path, FRAMES, part).at,
   frame(move, { phase, u, v, turn }) { // one frame: is it allowed, and what the clock and the head need to know
     const e = evalFrame(move, phase, u, v, { open: true, turn }), { X, pelvis, skull, ang, turn: head, lag } = e.P; let bad = !Number.isFinite(e.cost) || (phase === 1 && (move.how === 'hold' || touches(move, u)) && (lag || 0) > 1e-4), worst = 0; for (const [k, x] of e.limits) { if (!(x <= tolOf(k))) bad = true; if (Number.isFinite(x)) worst = Math.max(worst, x); }
-    return { bad, worst, w: e.w, leg: e.leg, lean: e.lean, P: { X, pelvis, skull, ang, turn: head } };
+    return { bad, worst, can: !!e.can, w: e.w, leg: e.leg, lean: e.lean, P: { X, pelvis, skull, ang, turn: head, chest: e.P.chest, head: e.P.head, ...(move.how === 'off' ? { foot: e.P.an[move.limb] } : {}) } };
   },
   joints: (move, { phase, u, v, turn }) => jointsOf(evalFrame(move, phase, u, v, { open: true, only: true, turn }).P),
 };
@@ -38,7 +39,7 @@ export async function finish(move, path, run, options) {
 // seen (fastMove.js checkAll): the same frames and the ones between them were looked at already, and all allowed · jump: also the most sudden step (pathLimits.js)
 function* finished(move, { C, spans }, { seen = null, jump = false } = {}) { // more = the poses added where a joint moves unevenly within a frame (movePath.js fineFrames); they belong to the path from here on
   const path = { C, spans }, place = ({ phase, u, v, turn }) => ({ phase, u, v, turn }), pose = function* (F) { const r = yield ['frame', F.map(place)]; return F.map((f, i) => ({ ...f, ...r[i] })); };
-  const sum = (all) => ({ wrong: all.filter((f) => f.bad).length, worst: Math.max(0, ...all.map((f) => f.worst)), head: headSpeed(all.sort((a, b) => a.t - b.t)) }); // (head: its top speed, degrees per second, between the frames too: it can jump there and back)
+  const sum = (all) => ({ wrong: all.filter((f) => f.bad).length, worst: Math.max(0, ...all.map((f) => f.worst)), head: headSpeed(all.sort((a, b) => a.t - b.t)), at: all.filter((f) => f.bad).map((f) => f.t) }); // (head: its top speed, degrees per second, between the frames too: it can jump there and back)
   const judge = function* (E) { return sum([...E, ...(yield* pose(placesBetween(E)))]); }; let E, old;
   if (seen) { E = seen.E; path.more = { m: FRAMES, at: seen.at }; old = { wrong: 0, worst: seen.worst, head: headSpeed([...E, ...seen.between].sort((a, b) => a.t - b.t)) }; }
   else { const n = frames(path, FRAMES).length, cut = (i) => Math.floor(n * i / FINE), at = yield ['fine', Array.from({ length: FINE }, (_, i) => ({ path, part: [cut(i), cut(i + 1)] }))]; path.more = { m: FRAMES, at: at.flat() }; const F = frames(path, FRAMES); E = timed(Object.assign(yield* pose(F), { uneven: F.uneven }), move.room); old = yield* judge(E); }
@@ -49,7 +50,9 @@ function* finished(move, { C, spans }, { seen = null, jump = false } = {}) { // 
     if (old.wrong) return { ...old, more: path.more, time: E.map((f) => f.t) };
     const shown = function* (E, now, more) { return { ...now, more, time: E.map((f) => f.t), ...(yield* headOf(E, now.head, more)) }; };
     const headOf = function* (E, head, more) { for (const part of SLOWER) { if (head <= 1.1 * HEAD_RATE) break; const turns = headTrack(E, part)?.map((x) => x.map((y) => Math.round(y * 1e7) / 1e7)); if (!turns) break; // (a tenth: the tempo keeps its speed limits only nearly, pathTempo.js)
-      const now = yield* judge(yield* pose(E.map((f, i) => ({ t: f.t, phase: f.phase, u: f.u, v: f.v, turn: turns[i] })))); if (!now.wrong && now.head < head) { head = now.head; more.turns = turns; } } return { head }; };
+      const now = yield* judge(yield* pose(E.map((f, i) => ({ t: f.t, phase: f.phase, u: f.u, v: f.v, turn: turns[i] })))); if (!now.wrong && now.head < head) { head = now.head; more.turns = turns; } }
+      const S = more.turns ? yield* pose(E.map((f, i) => ({ t: f.t, phase: f.phase, u: f.u, v: f.v, turn: more.turns[i] }))) : 'can' in E[0] && E[0].P.chest ? E : yield* pose(E.map(({ t, phase, u, v }) => ({ t, phase, u, v }))); // (the frames of the full check know less of a pose)
+      const g = yield* gazeTurns(move, S, { pose, judge, now: { head } }); if (g) { more.turns = g.turns; head = g.head; more.gaze = true; } return { head }; };
     // as it is shown: judged the same way, also between its poses; when it breaks a limit there it is smoothed less, and only when no smoothing is allowed is the path shown with the old clock
     for (let p = yield* playOf(move, E); p; p = yield* playOf(move, E, p.sigma)) { const { play } = p, F = yield* pose(play.map(([t, phase, u, ...v]) => ({ t, phase, u, v }))), now = yield* judge(F); if (!now.wrong) return yield* shown(F, now, { ...path.more, play }); }
     return yield* shown(E, old, path.more);

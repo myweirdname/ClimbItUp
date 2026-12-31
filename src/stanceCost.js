@@ -53,7 +53,7 @@ import { shoeOf, forBodyOf } from './bodyPlan.js';
 import { K, LAYOUT as L, view, at } from './kernel.js';
 
 export { strengthFor };
-export const COST_VERSION = 'step1-7.0'; // raise it when the cost of a given stance changes (stored with every saved stance)
+export const COST_VERSION = 'step1-7.1-v2'; // raise it when the cost of a given stance changes (stored with every saved stance)
 const D = Math.PI / 180, LIMBS = ['lh', 'rh', 'lf', 'rf'];
 
 // ---- choices (all metres unless said otherwise; the same as the research prototype) ----
