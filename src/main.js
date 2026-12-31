@@ -7,6 +7,7 @@ import { softLight } from './light.js';
 import { VERSION } from './version.js';
 import { keepFresh } from './fresh.js';
 import { createHall } from './hall/hall.js';
+import { effortBars } from './effortBar.js';
 import { RouteIntro } from './routeIntro.js';
 import { loadFixedWall } from './fixedWall.js';
 import { PlannedClimber } from './plannedClimber.js';
@@ -157,6 +158,7 @@ function toast(text) {
 const timesEl = document.createElement('details');
 timesEl.className = 'panel times'; // (closed until opened)
 timesEl.innerHTML = '<summary>Waiting times</summary><div></div>'; $('hud').appendChild(timesEl);
+const effort = effortBars($('effort'));
 let timesShown = '';
 function showTimes() {
   const name = (id) => { const h = wall.holds.find((q) => q.id === id); return !h ? 'off' : isHall ? h.displayName.replace(`${wall.problem.id}/`, '') : `${HOLD_TYPES[h.type].label} ${id}`; };
@@ -451,6 +453,7 @@ function view(dt) {
   $('height').textContent = isHall ? `${h.toFixed(1)} m` : `${h.toFixed(1)} m / ${(TOP_Y - 1.5).toFixed(0)} m`;
   $('best').textContent = `${best.toFixed(1)} m`;
   $('time').textContent = `${time.toFixed(1)} s`;
+  effort.draw(climber.efforts, isHall ? wall.waysFor() : []);
   for (const n of LIMBS) {
     const l = climber.limbs[n];
     limbEls[n].className = 'limb' + (l.hold ? ' attached' : '') + (l.move ? ' moving' : '') + (selected === n ? ' selected' : '');

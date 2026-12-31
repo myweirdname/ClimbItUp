@@ -336,7 +336,7 @@ export function createHall(scene) {
       id: p.id, index: pi, sectionId: sec.id, displayName: p.displayName, goalText: p.goalText, colorId: p.colorId, holds: Object.values(H),
       start: Object.fromEntries(Object.entries(parsed.start).map(([n, k]) => [n, get(k)])),
       beta: parsed.beta.map(([n, k]) => [n, get(k)]),
-      ways: (WAYS[p.id] ?? [['Way 1', p.beta]]).map(([name, moves]) => ({ name, moves: movesOf(moves).map(([n, k]) => [n, get(k)]) })),
+      ways: (WAYS[p.id] ?? [['Way 1', p.beta]]).map(([name, moves, costs]) => ({ name, moves: movesOf(moves).map(([n, k]) => [n, get(k)]), costs: costs?.split(' ').map(Number) })),
       top: get(parsed.top),
     });
   }

@@ -43,7 +43,7 @@ export class PlannedClimber extends ClimberState {
   constructor(scene, file, { moves, holds, floor, groups = {}, top = null }) {
     super(scene);
     initCharacter(this, scene, file);
-    Object.assign(this, { moves, floor, byId: new Map(holds.map((h) => [h.id, h])), wallHolds: holds, groups, top, noStart: '', turn0: null, rest: null, move: null, next: null, queue: [], notice: '' });
+    Object.assign(this, { moves, floor, byId: new Map(holds.map((h) => [h.id, h])), wallHolds: holds, groups, top, noStart: '', turn0: null, rest: null, move: null, next: null, queue: [], notice: '', efforts: [] }); // (efforts: of every move she made since the start, effortBar.js)
   }
   get phase() { return this.move ? 'moves' : this.next ? 'thinks' : 'rest'; }
   get thinking() { return this.phase === 'thinks' || !!this.starting; }
@@ -56,7 +56,7 @@ export class PlannedClimber extends ClimberState {
   reset(start) {
     if (!this.ready) { this.pendingStart = start; return; }
     this.starting?.cancel(); this.starting = null;
-    this.resetHolds(start); // holds, stance frame
+    this.efforts = []; this.resetHolds(start); // holds, stance frame
     if (!this.data) { this.data = bodyData(this); this.grips = gripsOf(this.wallHolds, this.data.foot); this.wallId = wallKey(wall.shape); }
     this.frame0 = frameData(this.standF); this.reachable = new Map(); this.move = this.next = null; this.queue = []; this.stand = null;
     this.moves.open?.({ body: this.data, grips: this.grips, frame: this.frame0, floor: this.floor, shape: wall.shape, wallId: this.wallId, groups: this.groups });
@@ -155,9 +155,9 @@ export class PlannedClimber extends ClimberState {
   // Stops it: nothing changes, she stays where she is (a movement that is on its way goes on). false = there was nothing to stop
   stopThinking() { if (!this.thinkingAbout) return false; this.next = null; this.moves.cancel?.(); this.notice = SAY.stopped; if (this.base) this.moves.ahead?.(this.base); return true; }
   begin() {
-    const { answer } = this.next; this.next = null; this.queue = answer.steps?.slice() || [answer]; if (answer.drop) this.notice = SAY.foot;
+    const { answer } = this.next; this.next = null; this.queue = answer.steps?.slice() || [answer]; const effort = this.queue.some((q) => q.J == null) ? null : this.queue.reduce((s, q) => s + q.J, 0); if (answer.drop) this.notice = SAY.foot;
     if (!this.step()) { this.queue = []; this.notice = SAY.old; return; }
-    this.moves.ahead?.(this.base);
+    this.efforts.push(effort); this.moves.ahead?.(this.base);
   }
   step() { // the next movement of the queue; false = it does not belong to these holds
     const answer = this.queue.shift(), { limb } = answer, hold = this.byId.get(answer.to) || null, { before, after } = pathSituations(this.data, this.grips, this.rest.on, { n: limb, hold: answer.to }, this.options());

@@ -84,7 +84,7 @@ export class FreeMoves extends SavedMoves {
   }
   #answer({ steps, drop }) {
     const key = (S, role) => situationKey(S, { role, passive: this.passive, wall: this.wallId }), { body, grips, frame, floor } = this.rules;
-    const list = steps.map(({ limb, from, to, on, before, after, v, path: { C, spans, more, aim, frames, time, level, canB, weak, jump, jumpAt, worst } }) => ({ ok: true, level, canB, weak, jump, jumpAt, worst, limb, from, to, keyR: key(before, 'R'), keyG: key(after, 'G'), path: { C, spans, more, ...(aim ? { aim } : {}) }, frames, time,
+    const list = steps.map(({ limb, from, to, on, before, after, v, path: { C, J, spans, more, aim, frames, time, level, canB, weak, jump, jumpAt, worst } }) => ({ ok: true, J, level, canB, weak, jump, jumpAt, worst, limb, from, to, keyR: key(before, 'R'), keyG: key(after, 'G'), path: { C, spans, more, ...(aim ? { aim } : {}) }, frames, time,
       end: { key: key(makeSituation(body, grips, on, { frame, floor }), 'rest'), on, ok: true, v: v.B } }));
     const last = list.at(-1); for (const { end } of list) if (!this.rests.has(end.key)) this.rests.set(end.key, end); return { ...last, drop, steps: list };
   }
